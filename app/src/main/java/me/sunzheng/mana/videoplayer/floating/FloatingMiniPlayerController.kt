@@ -1,0 +1,602 @@
+package me.sunzheng.mana.videoplayer.floating
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.Display
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import me.sunzheng.mana.R
+import kotlin.math.roundToInt
+
+/**
+ * Service-hosted lifecycle controller for the global floating mini player window.
+ * Manages visual WindowContext creation, WindowManager layout params, raw ExoPlayer TextureView
+ * handoff, control interactions, screen rotation remapping, and idempotent teardown.
+ */
+class FloatingMiniPlayerController(
+    private val serviceContext: Context,
+    private val rawPlayer: Player,
+    private val preferences: FloatingWindowPreferences = DefaultFloatingWindowPreferences(serviceContext),
+    private val overlayPermissionChecker: OverlayPermissionChecker = AndroidOverlayPermissionHelper(serviceContext)
+) {
+
+    var isMiniSurfaceOwned: Boolean = false
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayWindowContext: Context? = null
+    private var overlayWindowManager: WindowManager? = null
+    private var displayManager: DisplayManager? = null
+    private var isDisplayListenerRegistered: Boolean = false
+
+    private var miniPlayerView: FloatingMiniPlayerView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var currentSafeBounds: SafeBounds? = null
+    private var currentWindowSize: WindowSize? = null
+    private var currentPosition: WindowPosition? = null
+
+    private var dragStartX: Int = 0
+    private var dragStartY: Int = 0
+    private var controlsVisible: Boolean = true
+    private var hasShownFallbackToastInCurrentBackground: Boolean = false
+    private var isReleased: Boolean = false
+
+    private val progressPollRunnable = object : Runnable {
+        override fun run() {
+            if (isReleased || miniPlayerView == null) {
+                return
+            }
+            renderCurrentState()
+            mainHandler.postDelayed(this, FloatingWindowConfig.PROGRESS_POLL_INTERVAL_MS)
+        }
+    }
+
+    private val controlsAutoHideRunnable = Runnable {
+        if (isReleased || miniPlayerView == null) {
+            return@Runnable
+        }
+        if (isActivelyPlaying()) {
+            controlsVisible = false
+            renderCurrentState()
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                onConfigurationOrDisplayChanged()
+            }
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            onPlaybackStateUpdated()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            onPlaybackStateUpdated()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            onPlaybackStateUpdated()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            handleVideoSizeChanged(videoSize)
+        }
+    }
+
+    private val actionListener = object : FloatingMiniPlayerActionListener {
+        override fun onTogglePlayPause() {
+            togglePlayPause()
+        }
+
+        override fun onMaximizeClicked() {
+            maximizeToFullScreen()
+        }
+
+        override fun onCloseClicked() {
+            closeByUser()
+        }
+
+        override fun onDragStart() {
+            val pos = currentPosition ?: return
+            dragStartX = pos.x
+            dragStartY = pos.y
+            cancelAutoHide()
+        }
+
+        override fun onDragOffset(deltaRawX: Int, deltaRawY: Int) {
+            handleDragOffset(deltaRawX, deltaRawY)
+        }
+
+        override fun onDragEnd() {
+            if (controlsVisible && isActivelyPlaying()) {
+                scheduleAutoHide()
+            }
+        }
+
+        override fun onSingleTapSurface() {
+            handleSingleTap()
+        }
+
+        override fun onDoubleTapSurface() {
+            togglePlayPause()
+        }
+    }
+
+    fun onAppEnteredBackground() {
+        if (isReleased || miniPlayerView != null) {
+            return
+        }
+        val decision = FloatingMiniPlayerPolicy.evaluateEnter(buildEnterDecisionInput())
+        when (decision) {
+            EnterDecision.ENTER_MINI_WINDOW -> showMiniWindow()
+            EnterDecision.FALLBACK_BACKGROUND_AUDIO_NO_PERMISSION -> showNoPermissionFallbackOnce()
+            EnterDecision.DO_NOT_ENTER -> Unit
+        }
+    }
+
+    fun onAppEnteredForeground() {
+        hasShownFallbackToastInCurrentBackground = false
+        dismiss(pausePlayback = false)
+    }
+
+    fun maximizeToFullScreen() {
+        if (isReleased) {
+            return
+        }
+        val snapshot = AppBackgroundTracker.activeSessionSnapshot
+        if (snapshot == null || !snapshot.isValid()) {
+            return
+        }
+        dismiss(pausePlayback = false)
+        overlayPermissionChecker.launchPlayerActivityFromBackground(snapshot)
+    }
+
+    fun closeByUser() {
+        AppBackgroundTracker.markClosedByUserInCurrentBackground()
+        dismiss(pausePlayback = true)
+    }
+
+    fun onConfigurationOrDisplayChanged() {
+        if (isReleased) {
+            return
+        }
+        val view = miniPlayerView ?: return
+        val wm = overlayWindowManager ?: return
+        val params = layoutParams ?: return
+        val oldBounds = currentSafeBounds ?: return
+        val oldSize = currentWindowSize ?: return
+        val oldPos = currentPosition ?: return
+        val windowCtx = overlayWindowContext ?: return
+
+        val newBounds = overlayPermissionChecker.readSafeBounds(wm)
+        if (newBounds == oldBounds) {
+            return
+        }
+        val videoSize = rawPlayer.videoSize
+        val density = windowCtx.resources.displayMetrics.density
+        val newSize = FloatingWindowCompat.computeWindowSize(
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+            safeBounds = newBounds,
+            density = density
+        )
+        val newPos = FloatingWindowCompat.remapPositionOnBoundsChange(
+            oldPos = oldPos,
+            oldSize = oldSize,
+            oldBounds = oldBounds,
+            newSize = newSize,
+            newBounds = newBounds
+        )
+        applyWindowGeometry(wm, view, params, newBounds, newSize, newPos, videoSize)
+    }
+
+    fun release() {
+        isReleased = true
+        dismiss(pausePlayback = false)
+        mainHandler.removeCallbacksAndMessages(null)
+        overlayWindowManager = null
+        overlayWindowContext = null
+        displayManager = null
+    }
+
+    private fun buildEnterDecisionInput(): EnterDecisionInput {
+        return EnterDecisionInput(
+            isBackgroundPlaybackEnabled = preferences.isBackgroundPlaybackEnabled(),
+            isFloatingWindowSwitchEnabled = preferences.isFloatingWindowSwitchChecked(),
+            canDrawOverlays = overlayPermissionChecker.canDrawOverlays(),
+            isAppInBackground = AppBackgroundTracker.isAppInBackground,
+            hasActivePlayerSession = AppBackgroundTracker.activeSessionSnapshot?.isValid() == true,
+            isActivityFinishing = AppBackgroundTracker.isPlayerFinishing,
+            isChangingConfigurations = false,
+            closedByUserInCurrentBackground = AppBackgroundTracker.isClosedByUserInBackground,
+            hasMediaItem = rawPlayer.mediaItemCount > 0,
+            playWhenReady = rawPlayer.playWhenReady,
+            playbackState = rawPlayer.playbackState
+        )
+    }
+
+    private fun showMiniWindow() {
+        val windowCtx = ensureOverlayWindowContext()
+        val wm = ensureOverlayWindowManager(windowCtx) ?: return
+        val safeBounds = overlayPermissionChecker.readSafeBounds(wm)
+        val videoSize = rawPlayer.videoSize
+        val density = windowCtx.resources.displayMetrics.density
+        val windowSize = FloatingWindowCompat.computeWindowSize(
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+            safeBounds = safeBounds,
+            density = density
+        )
+        val marginPx = (FloatingWindowCompat.DEFAULT_EDGE_MARGIN_DP * density).roundToInt()
+        val initialPos = FloatingWindowCompat.defaultInitialPosition(windowSize, safeBounds, marginPx)
+        val params = buildLayoutParams(windowSize, initialPos, keepScreenOn = isActivelyPlaying())
+
+        val themedContext = ContextThemeWrapper(windowCtx, R.style.AppTheme)
+        val view = FloatingMiniPlayerView(themedContext)
+        view.setActionListener(actionListener)
+        view.updateVideoSize(
+            containerWidthPx = windowSize.widthPx,
+            containerHeightPx = windowSize.heightPx,
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+        )
+
+        isMiniSurfaceOwned = true
+        val added = runCatching {
+            wm.addView(view, params)
+            true
+        }.getOrElse { error ->
+            Log.w(TAG, "Failed to add floating mini player view", error)
+            false
+        }
+        if (!added) {
+            isMiniSurfaceOwned = false
+            view.setActionListener(null)
+            return
+        }
+
+        miniPlayerView = view
+        layoutParams = params
+        currentSafeBounds = safeBounds
+        currentWindowSize = windowSize
+        currentPosition = initialPos
+        controlsVisible = true
+
+        runCatching { rawPlayer.setVideoTextureView(view.textureView) }
+        rawPlayer.addListener(playerListener)
+        registerDisplayListener(windowCtx)
+
+        renderCurrentState()
+        startProgressPolling()
+        updateControlsAutoHideSchedule()
+    }
+
+    private fun dismiss(pausePlayback: Boolean) {
+        stopProgressPolling()
+        cancelAutoHide()
+        rawPlayer.removeListener(playerListener)
+        unregisterDisplayListener()
+
+        isMiniSurfaceOwned = false
+        if (pausePlayback) {
+            runCatching { rawPlayer.pause() }
+        }
+
+        val view = miniPlayerView
+        miniPlayerView = null
+        layoutParams = null
+        currentSafeBounds = null
+        currentWindowSize = null
+        currentPosition = null
+
+        if (view != null) {
+            view.setActionListener(null)
+            runCatching { rawPlayer.clearVideoTextureView(view.textureView) }
+            runCatching { overlayWindowManager?.removeViewImmediate(view) }
+        }
+    }
+
+    @SuppressLint("RtlHardcoded")
+    private fun buildLayoutParams(
+        size: WindowSize,
+        position: WindowPosition,
+        keepScreenOn: Boolean
+    ): WindowManager.LayoutParams {
+        val params = WindowManager.LayoutParams(
+            size.widthPx,
+            size.heightPx,
+            FloatingWindowCompat.resolveWindowLayoutType(Build.VERSION.SDK_INT),
+            computeWindowFlags(keepScreenOn),
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.LEFT
+        params.x = position.x
+        params.y = position.y
+        params.alpha = FULL_OPAQUE_ALPHA
+        configureInsetsAndCutout(params)
+        return params
+    }
+
+    private fun configureInsetsAndCutout(params: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.fitInsetsTypes = 0
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+        }
+    }
+
+    private fun computeWindowFlags(keepScreenOn: Boolean): Int {
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        return if (keepScreenOn) {
+            baseFlags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            baseFlags
+        }
+    }
+
+    private fun togglePlayPause() {
+        if (rawPlayer.playbackState == Player.STATE_ENDED) {
+            rawPlayer.seekTo(0L)
+            rawPlayer.play()
+        } else if (rawPlayer.isPlaying || rawPlayer.playWhenReady) {
+            rawPlayer.pause()
+        } else {
+            rawPlayer.play()
+        }
+        controlsVisible = true
+        updateKeepScreenOnFlag()
+        renderCurrentState()
+        updateControlsAutoHideSchedule()
+    }
+
+    private fun handleSingleTap() {
+        controlsVisible = !controlsVisible
+        renderCurrentState()
+        updateControlsAutoHideSchedule()
+    }
+
+    private fun handleDragOffset(deltaRawX: Int, deltaRawY: Int) {
+        val wm = overlayWindowManager ?: return
+        val view = miniPlayerView ?: return
+        val params = layoutParams ?: return
+        val size = currentWindowSize ?: return
+        val bounds = currentSafeBounds ?: return
+
+        val clamped = FloatingWindowCompat.clampPosition(
+            x = dragStartX + deltaRawX,
+            y = dragStartY + deltaRawY,
+            windowSize = size,
+            safeBounds = bounds
+        )
+        if (clamped == currentPosition) {
+            return
+        }
+        currentPosition = clamped
+        params.x = clamped.x
+        params.y = clamped.y
+        runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun onPlaybackStateUpdated() {
+        if (isReleased || miniPlayerView == null) {
+            return
+        }
+        if (!isActivelyPlaying()) {
+            controlsVisible = true
+        }
+        updateKeepScreenOnFlag()
+        renderCurrentState()
+        updateControlsAutoHideSchedule()
+    }
+
+    private fun handleVideoSizeChanged(videoSize: VideoSize) {
+        if (isReleased) {
+            return
+        }
+        val view = miniPlayerView ?: return
+        val wm = overlayWindowManager ?: return
+        val params = layoutParams ?: return
+        val bounds = currentSafeBounds ?: return
+        val pos = currentPosition ?: return
+        val windowCtx = overlayWindowContext ?: return
+
+        val density = windowCtx.resources.displayMetrics.density
+        val newSize = FloatingWindowCompat.computeWindowSize(
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+            safeBounds = bounds,
+            density = density
+        )
+        val clampedPos = FloatingWindowCompat.clampPosition(pos.x, pos.y, newSize, bounds)
+        applyWindowGeometry(wm, view, params, bounds, newSize, clampedPos, videoSize)
+    }
+
+    private fun applyWindowGeometry(
+        wm: WindowManager,
+        view: FloatingMiniPlayerView,
+        params: WindowManager.LayoutParams,
+        bounds: SafeBounds,
+        size: WindowSize,
+        position: WindowPosition,
+        videoSize: VideoSize
+    ) {
+        currentSafeBounds = bounds
+        currentWindowSize = size
+        currentPosition = position
+        params.width = size.widthPx
+        params.height = size.heightPx
+        params.x = position.x
+        params.y = position.y
+        view.updateVideoSize(
+            containerWidthPx = size.widthPx,
+            containerHeightPx = size.heightPx,
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+        )
+        runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun updateKeepScreenOnFlag() {
+        val wm = overlayWindowManager ?: return
+        val view = miniPlayerView ?: return
+        val params = layoutParams ?: return
+        val targetFlags = computeWindowFlags(keepScreenOn = isActivelyPlaying())
+        if (params.flags == targetFlags) {
+            return
+        }
+        params.flags = targetFlags
+        runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun renderCurrentState() {
+        val view = miniPlayerView ?: return
+        val playbackState = rawPlayer.playbackState
+        val isEnded = playbackState == Player.STATE_ENDED
+        val isBuffering = playbackState == Player.STATE_BUFFERING
+        val isPlaying = rawPlayer.playWhenReady && !isEnded &&
+            (rawPlayer.isPlaying || playbackState == Player.STATE_READY || isBuffering)
+        view.render(
+            FloatingMiniPlayerUiState(
+                isShowing = true,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                isEnded = isEnded,
+                controlsVisible = controlsVisible,
+                progressPermille = computeProgressPermille()
+            )
+        )
+    }
+
+    private fun computeProgressPermille(): Int {
+        val duration = rawPlayer.duration
+        if (duration <= 0L || duration == C.TIME_UNSET) {
+            return 0
+        }
+        val position = rawPlayer.currentPosition.coerceAtLeast(0L)
+        return ((position * PROGRESS_SCALE) / duration).toInt().coerceIn(0, PROGRESS_SCALE)
+    }
+
+    private fun isActivelyPlaying(): Boolean {
+        val state = rawPlayer.playbackState
+        return rawPlayer.playWhenReady &&
+            (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+    }
+
+    private fun startProgressPolling() {
+        mainHandler.removeCallbacks(progressPollRunnable)
+        mainHandler.postDelayed(progressPollRunnable, FloatingWindowConfig.PROGRESS_POLL_INTERVAL_MS)
+    }
+
+    private fun stopProgressPolling() {
+        mainHandler.removeCallbacks(progressPollRunnable)
+    }
+
+    private fun scheduleAutoHide() {
+        mainHandler.removeCallbacks(controlsAutoHideRunnable)
+        mainHandler.postDelayed(
+            controlsAutoHideRunnable,
+            FloatingWindowConfig.CONTROLS_AUTO_HIDE_DELAY_MS
+        )
+    }
+
+    private fun cancelAutoHide() {
+        mainHandler.removeCallbacks(controlsAutoHideRunnable)
+    }
+
+    private fun updateControlsAutoHideSchedule() {
+        if (controlsVisible && isActivelyPlaying()) {
+            scheduleAutoHide()
+        } else {
+            cancelAutoHide()
+        }
+    }
+
+    private fun ensureOverlayWindowContext(): Context {
+        val existing = overlayWindowContext
+        if (existing != null) {
+            return existing
+        }
+        val created = overlayPermissionChecker.createOverlayWindowContext(serviceContext)
+        overlayWindowContext = created
+        return created
+    }
+
+    private fun ensureOverlayWindowManager(windowCtx: Context): WindowManager? {
+        val existing = overlayWindowManager
+        if (existing != null) {
+            return existing
+        }
+        val wm = windowCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        overlayWindowManager = wm
+        return wm
+    }
+
+    private fun registerDisplayListener(windowCtx: Context) {
+        if (isDisplayListenerRegistered) {
+            return
+        }
+        val dm = displayManager
+            ?: (windowCtx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                ?.also { displayManager = it }
+            ?: return
+        dm.registerDisplayListener(displayListener, mainHandler)
+        isDisplayListenerRegistered = true
+    }
+
+    private fun unregisterDisplayListener() {
+        if (!isDisplayListenerRegistered) {
+            return
+        }
+        displayManager?.unregisterDisplayListener(displayListener)
+        isDisplayListenerRegistered = false
+    }
+
+    private fun showNoPermissionFallbackOnce() {
+        if (hasShownFallbackToastInCurrentBackground) {
+            return
+        }
+        hasShownFallbackToastInCurrentBackground = true
+        Log.w(TAG, "Overlay permission revoked; falling back to background audio playback")
+        Toast.makeText(
+            serviceContext.applicationContext,
+            R.string.floating_window_permission_revoked_fallback,
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    companion object {
+        private const val TAG = "FloatingMiniPlayerCtrl"
+        private const val FULL_OPAQUE_ALPHA = 1.0f
+        private const val PROGRESS_SCALE = 1000
+    }
+}

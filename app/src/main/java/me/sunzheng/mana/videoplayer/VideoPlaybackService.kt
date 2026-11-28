@@ -3,6 +3,7 @@ package me.sunzheng.mana.videoplayer
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioManager.AUDIOFOCUS_GAIN
@@ -29,6 +30,14 @@ import com.google.common.util.concurrent.SettableFuture
 import java.util.concurrent.Future
 import me.sunzheng.mana.videoplayer.PlayerController
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
+import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
+import me.sunzheng.mana.videoplayer.floating.AppBackgroundTracker
+import me.sunzheng.mana.videoplayer.floating.AppVisibilityListener
+import me.sunzheng.mana.videoplayer.floating.DefaultFloatingWindowPreferences
+import me.sunzheng.mana.videoplayer.floating.FloatingMiniPlayerController
+import me.sunzheng.mana.videoplayer.floating.FloatingSurfaceGatePlayer
+import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
+import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
 
 /**
  * MediaSessionService for background video playback.
@@ -136,20 +145,42 @@ class VideoPlaybackService : MediaSessionService() {
      */
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
+    private var overlayPermissionChecker: OverlayPermissionChecker? = null
+    private var floatingMiniPlayerController: FloatingMiniPlayerController? = null
+    private var appVisibilityListener: AppVisibilityListener? = null
+    private var isResourcesReleased: Boolean = false
+
     override fun onCreate() {
         super.onCreate()
+        isResourcesReleased = false
 
         // Initialize player controller
-        playerController = PlayerController(this)
+        val controller = PlayerController(this)
+        playerController = controller
+        val rawPlayer = controller.player
 
-        // Create MediaSession with custom callback for controller configuration
-        mediaSession = MediaSession.Builder(this, playerController!!.player)
+        // Initialize floating mini player controller and surface ownership gate
+        val permissionHelper = AndroidOverlayPermissionHelper(this)
+        overlayPermissionChecker = permissionHelper
+        val miniController = FloatingMiniPlayerController(
+            serviceContext = this,
+            rawPlayer = rawPlayer,
+            preferences = DefaultFloatingWindowPreferences(this),
+            overlayPermissionChecker = permissionHelper
+        )
+        floatingMiniPlayerController = miniController
+        val gatedPlayer = FloatingSurfaceGatePlayer(rawPlayer) {
+            floatingMiniPlayerController?.isMiniSurfaceOwned == true
+        }
+
+        // Create MediaSession with surface-gated player and custom callback
+        mediaSession = MediaSession.Builder(this, gatedPlayer)
             .setId("${VideoPlayerConfig.MEDIA_SESSION_ID_PREFIX}_${System.currentTimeMillis()}")
             .setCallback(MediaSessionCallback())
             .build()
 
         // Set up player listener to request audio focus when playback starts
-        audioFocusPlayerListener = object : Player.Listener {
+        val focusListener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     // Request audio focus when playback starts
@@ -160,7 +191,31 @@ class VideoPlaybackService : MediaSessionService() {
                 }
             }
         }
-        playerController!!.player.addListener(audioFocusPlayerListener!!)
+        audioFocusPlayerListener = focusListener
+        rawPlayer.addListener(focusListener)
+
+        // Register in-process foreground/background and release listener
+        val visibilityListener = object : AppVisibilityListener {
+            override fun onAppEnteredBackground() {
+                floatingMiniPlayerController?.onAppEnteredBackground()
+            }
+
+            override fun onAppEnteredForeground() {
+                floatingMiniPlayerController?.onAppEnteredForeground()
+            }
+
+            override fun onPlayerSessionSnapshotChanged(snapshot: PlaybackSessionSnapshot?) {
+                updateSessionActivity(snapshot)
+            }
+
+            override fun onPlayerSessionReleaseRequested() {
+                releasePlaybackResources()
+                stopSelf()
+            }
+        }
+        appVisibilityListener = visibilityListener
+        AppBackgroundTracker.registerVisibilityListener(visibilityListener)
+        updateSessionActivity(AppBackgroundTracker.activeSessionSnapshot)
 
         // Create MediaController for this service
         createMediaController()
@@ -202,31 +257,22 @@ class VideoPlaybackService : MediaSessionService() {
         return mediaSession ?: throw IllegalStateException("MediaSession not initialized")
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        floatingMiniPlayerController?.onConfigurationOrDisplayChanged()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        floatingMiniPlayerController?.release()
+        playerController?.pause()
+        AppBackgroundTracker.onPlayerSessionCleared()
+        releasePlaybackResources()
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        releasePlaybackResources()
         super.onDestroy()
-        // Remove player listener to prevent memory leak
-        audioFocusPlayerListener?.let { listener ->
-            playerController?.player?.removeListener(listener)
-        }
-        audioFocusPlayerListener = null
-
-        // Abandon audio focus
-        abandonAudioFocus()
-
-        // Release MediaController
-        controllerFuture?.let { future ->
-            MediaController.releaseFuture(future as Future<out MediaController>)
-        }
-        controllerFuture = null
-        mediaController = null
-
-        mediaSession?.run {
-            player.release()
-            release()
-            mediaSession = null
-        }
-        playerController?.release()
-        playerController = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -280,11 +326,35 @@ class VideoPlaybackService : MediaSessionService() {
 
     /**
      * Handles ACTION_RELEASE request.
-     * Releases MediaController, MediaSession, and PlayerController resources.
-     * Called when VideoPlayerActivity is destroyed.
+     * Releases MediaController, MediaSession, floating window, and PlayerController resources.
      */
     private fun handleRelease() {
         Log.d("VideoPlaybackService", "ACTION_RELEASE: Releasing resources")
+        releasePlaybackResources()
+        Log.d("VideoPlaybackService", "ACTION_RELEASE: Resources released successfully")
+    }
+
+    private fun updateSessionActivity(snapshot: PlaybackSessionSnapshot?) {
+        if (snapshot == null || !snapshot.isValid()) {
+            return
+        }
+        val pendingIntent = overlayPermissionChecker?.buildSessionActivityPendingIntent(snapshot)
+            ?: return
+        mediaSession?.setSessionActivity(pendingIntent)
+    }
+
+    private fun releasePlaybackResources() {
+        if (isResourcesReleased) {
+            return
+        }
+        isResourcesReleased = true
+
+        appVisibilityListener?.let { AppBackgroundTracker.unregisterVisibilityListener(it) }
+        appVisibilityListener = null
+
+        floatingMiniPlayerController?.release()
+        floatingMiniPlayerController = null
+        overlayPermissionChecker = null
 
         // Remove player listener to prevent memory leak
         audioFocusPlayerListener?.let { listener ->
@@ -302,18 +372,13 @@ class VideoPlaybackService : MediaSessionService() {
         controllerFuture = null
         mediaController = null
 
-        // Release MediaSession
-        mediaSession?.run {
-            player.release()
-            release()
-            mediaSession = null
-        }
+        // Release MediaSession before releasing raw ExoPlayer via PlayerController
+        mediaSession?.release()
+        mediaSession = null
 
         // Release PlayerController
         playerController?.release()
         playerController = null
-
-        Log.d("VideoPlaybackService", "ACTION_RELEASE: Resources released successfully")
     }
 
     override fun onBind(intent: Intent?): IBinder? {
