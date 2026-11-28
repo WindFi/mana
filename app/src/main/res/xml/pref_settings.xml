@@ -16,6 +16,12 @@
         android:key="@string/pref_key_background_playback"
         android:summary="@string/pref_description_background_playback"
         android:title="@string/pref_title_background_playback" />
+    <SwitchPreference
+        android:defaultValue="false"
+        android:dependency="@string/pref_key_background_playback"
+        android:key="@string/pref_key_floating_window"
+        android:summary="@string/pref_description_floating_window"
+        android:title="@string/pref_title_floating_window" />
     <ListPreference
         android:defaultValue="2"
         android:entries="@array/download_concurrency_entries"

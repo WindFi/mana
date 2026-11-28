@@ -317,4 +317,18 @@
     <string name="download_error_storage_unavailable">Download folder or storage card is unavailable</string>
     <string name="download_error_file_deleted_externally">Local file was deleted externally</string>
     <string name="download_error_file_modified_externally">Local file was modified externally</string>
+
+    <!-- Floating mini player (MANA-10) -->
+    <string name="pref_key_floating_window" translatable="false">floating_window_playback</string>
+    <string name="pref_title_floating_window">Floating window playback</string>
+    <string name="pref_description_floating_window">Continue playing in a floating mini window when app goes to background</string>
+    <string name="floating_window_permission_dialog_title">Overlay permission required</string>
+    <string name="floating_window_permission_dialog_message">Allow Mana to display over other apps to play video in a floating window while in the background.</string>
+    <string name="floating_window_permission_go_settings">Open settings</string>
+    <string name="floating_window_permission_denied">Overlay permission not granted, floating window playback remains off</string>
+    <string name="floating_window_permission_revoked_fallback">Overlay permission revoked, continuing with background audio playback</string>
+    <string name="mini_player_play">Play</string>
+    <string name="mini_player_pause">Pause</string>
+    <string name="mini_player_maximize">Maximize</string>
+    <string name="mini_player_close">Close</string>
 </resources>

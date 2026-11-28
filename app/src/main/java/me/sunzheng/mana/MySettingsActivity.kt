@@ -1,16 +1,26 @@
 package me.sunzheng.mana
 
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.MenuItem
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.databinding.DataBindingUtil
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.SwitchPreference
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.core.net.v2.routing.RoutingPreferences
 import me.sunzheng.mana.databinding.ActivityMySettingsBinding
 import me.sunzheng.mana.download.config.DownloadPreferences
+import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
+import me.sunzheng.mana.videoplayer.floating.FloatingWindowConfig
+import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -44,6 +54,33 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
     @Inject
     lateinit var downloadPreferences: DownloadPreferences
 
+    private val overlayPermissionChecker: OverlayPermissionChecker by lazy {
+        AndroidOverlayPermissionHelper(requireContext().applicationContext)
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingEnableFloatingWindow: Boolean = false
+    private var isRecheckingOverlayPermission: Boolean = false
+    private var overlayPermissionDialog: AlertDialog? = null
+    private val overlayPermissionRecheckRunnable = Runnable {
+        onOverlayPermissionRecheckFinished()
+    }
+    private val overlaySettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        consumePendingOverlayPermissionResult()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingEnableFloatingWindow =
+            savedInstanceState?.getBoolean(STATE_PENDING_ENABLE_FLOATING_WINDOW, false) ?: false
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_PENDING_ENABLE_FLOATING_WINDOW, pendingEnableFloatingWindow)
+    }
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.pref_settings, rootKey)
         preferenceScreen.findPreference<ListPreference>(getString(R.string.pref_key_dark_theme))
@@ -60,6 +97,7 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
                 setAppCompatDelegateTheme(model)
                 true
             }
+        setupFloatingWindowPreference()
         setupCurrentNodePreference()
         setupDownloadConcurrencyPreference()
     }
@@ -67,6 +105,148 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
     override fun onResume() {
         super.onResume()
         refreshDownloadConcurrencyPreference()
+        if (pendingEnableFloatingWindow) {
+            consumePendingOverlayPermissionResult()
+            return
+        }
+        syncFloatingWindowSwitchWithPermission()
+    }
+
+    override fun onStop() {
+        cancelOverlayPermissionRecheck()
+        super.onStop()
+    }
+
+    override fun onDestroyView() {
+        cancelOverlayPermissionRecheck()
+        overlayPermissionDialog?.dismiss()
+        overlayPermissionDialog = null
+        super.onDestroyView()
+    }
+
+    private fun setupFloatingWindowPreference() {
+        val floatingSwitch = findFloatingWindowSwitch() ?: return
+        floatingSwitch.setOnPreferenceChangeListener { _, newValue ->
+            val targetEnabled = newValue as? Boolean ?: false
+            handleFloatingWindowToggle(targetEnabled)
+        }
+    }
+
+    private fun handleFloatingWindowToggle(targetEnabled: Boolean): Boolean {
+        if (!targetEnabled) {
+            pendingEnableFloatingWindow = false
+            cancelOverlayPermissionRecheck()
+            return true
+        }
+        if (overlayPermissionChecker.canDrawOverlays()) {
+            return true
+        }
+        pendingEnableFloatingWindow = false
+        showOverlayPermissionDialog()
+        return false
+    }
+
+    private fun showOverlayPermissionDialog() {
+        val hostContext = context ?: return
+        overlayPermissionDialog?.dismiss()
+        overlayPermissionDialog = AlertDialog.Builder(hostContext)
+            .setTitle(R.string.floating_window_permission_dialog_title)
+            .setMessage(R.string.floating_window_permission_dialog_message)
+            .setPositiveButton(R.string.floating_window_permission_go_settings) { _, _ ->
+                onGoToOverlaySettingsClicked()
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                pendingEnableFloatingWindow = false
+            }
+            .setOnCancelListener {
+                pendingEnableFloatingWindow = false
+            }
+            .setOnDismissListener {
+                overlayPermissionDialog = null
+            }
+            .show()
+    }
+
+    private fun onGoToOverlaySettingsClicked() {
+        val launched = overlayPermissionChecker.launchManageOverlaySettings(overlaySettingsLauncher)
+        if (launched) {
+            pendingEnableFloatingWindow = true
+            return
+        }
+        pendingEnableFloatingWindow = false
+        setFloatingWindowSwitchChecked(false)
+        showOverlayPermissionDeniedToast()
+    }
+
+    private fun consumePendingOverlayPermissionResult() {
+        if (!pendingEnableFloatingWindow) {
+            return
+        }
+        pendingEnableFloatingWindow = false
+        cancelOverlayPermissionRecheck()
+        if (overlayPermissionChecker.canDrawOverlays()) {
+            setFloatingWindowSwitchChecked(true)
+            return
+        }
+        if (isApi26To27AppOpsDelayAffected()) {
+            isRecheckingOverlayPermission = true
+            mainHandler.postDelayed(
+                overlayPermissionRecheckRunnable,
+                FloatingWindowConfig.OVERLAY_PERMISSION_RECHECK_DELAY_MS
+            )
+            return
+        }
+        setFloatingWindowSwitchChecked(false)
+        showOverlayPermissionDeniedToast()
+    }
+
+    private fun onOverlayPermissionRecheckFinished() {
+        isRecheckingOverlayPermission = false
+        if (!isAdded || view == null) {
+            return
+        }
+        if (overlayPermissionChecker.canDrawOverlays()) {
+            setFloatingWindowSwitchChecked(true)
+            return
+        }
+        setFloatingWindowSwitchChecked(false)
+        showOverlayPermissionDeniedToast()
+    }
+
+    private fun syncFloatingWindowSwitchWithPermission() {
+        if (isRecheckingOverlayPermission) {
+            return
+        }
+        val floatingSwitch = findFloatingWindowSwitch() ?: return
+        if (floatingSwitch.isChecked && !overlayPermissionChecker.canDrawOverlays()) {
+            floatingSwitch.isChecked = false
+        }
+    }
+
+    private fun cancelOverlayPermissionRecheck() {
+        mainHandler.removeCallbacks(overlayPermissionRecheckRunnable)
+        isRecheckingOverlayPermission = false
+    }
+
+    private fun findFloatingWindowSwitch(): SwitchPreference? {
+        return preferenceScreen?.findPreference(FloatingWindowConfig.PREF_KEY_FLOATING_WINDOW)
+    }
+
+    private fun setFloatingWindowSwitchChecked(checked: Boolean) {
+        findFloatingWindowSwitch()?.isChecked = checked
+    }
+
+    private fun showOverlayPermissionDeniedToast() {
+        val hostContext = context ?: return
+        Toast.makeText(
+            hostContext,
+            R.string.floating_window_permission_denied,
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun isApi26To27AppOpsDelayAffected(): Boolean {
+        return Build.VERSION.SDK_INT in Build.VERSION_CODES.O..Build.VERSION_CODES.O_MR1
     }
 
     /** T6: 下载并发数与下载管理页共用 Hilt @Singleton DownloadPreferences, 保证双向实时一致且上限 5. */
@@ -122,5 +302,10 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
 
             else -> getString(R.string.node_auto)
         }
+    }
+
+    companion object {
+        private const val STATE_PENDING_ENABLE_FLOATING_WINDOW =
+            "state_pending_enable_floating_window"
     }
 }

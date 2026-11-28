@@ -179,4 +179,17 @@
     <string name="download_error_storage_unavailable">下载目录或存储卡不可用</string>
     <string name="download_error_file_deleted_externally">本地文件已被外部删除</string>
     <string name="download_error_file_modified_externally">本地文件已被外部修改</string>
+
+    <!-- Floating mini player (MANA-10) -->
+    <string name="pref_title_floating_window">后台小窗播放</string>
+    <string name="pref_description_floating_window">应用切换到后台时以悬浮小窗继续播放视频</string>
+    <string name="floating_window_permission_dialog_title">需要悬浮窗权限</string>
+    <string name="floating_window_permission_dialog_message">开启后台小窗播放需要授予在其他应用上层显示的权限, 请前往系统设置开启.</string>
+    <string name="floating_window_permission_go_settings">去开启</string>
+    <string name="floating_window_permission_denied">未授予悬浮窗权限, 后台小窗播放保持关闭</string>
+    <string name="floating_window_permission_revoked_fallback">悬浮窗权限已关闭, 已自动降级为后台音频播放</string>
+    <string name="mini_player_play">播放</string>
+    <string name="mini_player_pause">暂停</string>
+    <string name="mini_player_maximize">最大化</string>
+    <string name="mini_player_close">关闭</string>
 </resources>

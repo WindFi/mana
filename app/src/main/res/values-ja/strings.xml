@@ -162,4 +162,17 @@
     <string name="download_error_storage_unavailable">保存先フォルダまたはストレージカードが利用できません</string>
     <string name="download_error_file_deleted_externally">ローカルファイルが外部から削除されました</string>
     <string name="download_error_file_modified_externally">ローカルファイルが外部から変更されました</string>
+
+    <!-- Floating mini player (MANA-10) -->
+    <string name="pref_title_floating_window">バックグラウンド小窓再生</string>
+    <string name="pref_description_floating_window">アプリがバックグラウンドに切り替わったときにフローティング小窓で動画を再生し続けます</string>
+    <string name="floating_window_permission_dialog_title">オーバーレイ権限が必要です</string>
+    <string name="floating_window_permission_dialog_message">バックグラウンド小窓再生を有効にするには, 他のアプリの上に重ねて表示する権限を設定画面で許可してください.</string>
+    <string name="floating_window_permission_go_settings">設定を開く</string>
+    <string name="floating_window_permission_denied">オーバーレイ権限が許可されていないため, バックグラウンド小窓再生はオフのままです</string>
+    <string name="floating_window_permission_revoked_fallback">オーバーレイ権限が無効になったため, バックグラウンド音声再生に切り替えました</string>
+    <string name="mini_player_play">再生</string>
+    <string name="mini_player_pause">一時停止</string>
+    <string name="mini_player_maximize">最大化</string>
+    <string name="mini_player_close">閉じる</string>
 </resources>
