@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Foreground service media playback permission for Android 14+ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Floating mini player overlay permission -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Episode 下载: 前台 dataSync 服务与 Android 13+ 通知运行时权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -164,6 +166,9 @@
             tools:node="merge">
             <meta-data
                 android:name="me.sunzheng.mana.account.auth.SessionAccountsInitializer"
+                android:value="androidx.startup" />
+            <meta-data
+                android:name="me.sunzheng.mana.videoplayer.floating.FloatingPlayerInitializer"
                 android:value="androidx.startup" />
         </provider>
     </application>
