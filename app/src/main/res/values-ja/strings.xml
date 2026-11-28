@@ -123,4 +123,43 @@
     <string name="pref_description_download_concurrency">1~5, 既定値 2</string>
 
     <string name="download_concurrency_menu_title">同時ダウンロード数: %1$d</string>
+
+    <!-- Custom download path and storage recovery (MANA-12) -->
+    <string name="pref_title_download_path">ダウンロード保存先</string>
+    <string name="download_menu_path">ダウンロード保存先</string>
+    <string name="download_path_dialog_title">ダウンロード保存先</string>
+    <string name="download_path_option_default">アプリの既定ストレージ</string>
+    <string name="download_path_option_custom">カスタムフォルダ (本体 / SD カード)</string>
+    <string name="download_path_summary_default">アプリの既定ストレージ (空き容量: %1$s)</string>
+    <string name="download_path_summary_custom">カスタム: %1$s (空き容量: %2$s)</string>
+    <string name="download_path_summary_invalid">%1$s (利用不可, タップして修復)</string>
+    <string name="download_storage_bar_default">保存先: 既定 (空き容量: %1$s)</string>
+    <string name="download_storage_bar_custom">保存先: %1$s (空き容量: %2$s)</string>
+    <string name="download_storage_bar_warning_permission">ストレージ権限が未許可または無効です</string>
+    <string name="download_storage_bar_warning_missing">カスタム保存先フォルダが見つからないか利用できません</string>
+    <string name="download_storage_bar_warning_low_space">ストレージ空き容量不足 (空き容量: %1$s)</string>
+    <string name="download_storage_action_change">変更</string>
+    <string name="download_storage_action_fix">修復</string>
+    <string name="download_storage_permission_denied">ストレージ権限が拒否されたため, 元の保存先を維持します</string>
+    <string name="download_storage_permission_settings_title">ストレージ権限が必要です</string>
+    <string name="download_storage_permission_settings_message">ストレージ権限が恒久的に拒否されています. カスタム保存先を使うにはアプリ設定で権限を有効にしてください.</string>
+    <string name="download_storage_permission_go_settings">設定を開く</string>
+    <string name="download_custom_path_canceled">フォルダ選択をキャンセルしました. 元の保存先を維持します</string>
+    <string name="download_custom_path_not_authorized">選択したフォルダの永続アクセス権限を取得できませんでした</string>
+    <string name="download_custom_path_not_writable">選択したフォルダには書き込めません. 別のフォルダを選択してください</string>
+    <string name="download_custom_path_picker_unavailable">この端末ではシステムフォルダ選択機能が利用できません</string>
+    <string name="download_recovery_dialog_title">ダウンロード保存先が利用できません</string>
+    <string name="download_recovery_message_permission">カスタム保存先のストレージ権限がないか取り消されました. フォルダを再許可するか, アプリの既定ストレージに戻して続行してください.</string>
+    <string name="download_recovery_message_missing_dir">カスタム保存先フォルダが削除されたか, ストレージカードが取り外されています. フォルダを再選択するか, アプリの既定ストレージに戻して続行してください.</string>
+    <string name="download_recovery_action_reauthorize">再許可する</string>
+    <string name="download_recovery_action_use_default">既定パスに戻して続行</string>
+    <string name="download_insufficient_space_title">ストレージ容量不足</string>
+    <string name="download_insufficient_space_message">少なくとも %1$s の空き容量が必要ですが, 現在は %2$s しかありません. 空き容量を確保するか保存先を変更してください.</string>
+    <string name="download_insufficient_space_change_path">保存先を変更</string>
+    <string name="download_error_insufficient_storage">ストレージ容量が不足しています</string>
+    <string name="download_error_insufficient_storage_detail">ストレージ容量不足 (必要: %1$s, 空き: %2$s)</string>
+    <string name="download_error_storage_permission">ストレージ権限が未許可または取り消されました</string>
+    <string name="download_error_storage_unavailable">保存先フォルダまたはストレージカードが利用できません</string>
+    <string name="download_error_file_deleted_externally">ローカルファイルが外部から削除されました</string>
+    <string name="download_error_file_modified_externally">ローカルファイルが外部から変更されました</string>
 </resources>
