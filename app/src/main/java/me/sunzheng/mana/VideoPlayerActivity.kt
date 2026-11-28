@@ -55,6 +55,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.core.net.v2.database.VideoFileEntity
 import me.sunzheng.mana.core.net.v2.database.WatchProgressEntity
@@ -71,6 +72,8 @@ import me.sunzheng.mana.core.net.v2.routing.RoutingResolver
 import me.sunzheng.mana.core.net.v2.showToast
 import me.sunzheng.mana.core.net.v2.toUUID
 import me.sunzheng.mana.databinding.FragmentVideoPlayerBinding
+import me.sunzheng.mana.download.engine.DownloadRepository
+import me.sunzheng.mana.download.engine.LocalPlaybackResolver
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager.Global
 import me.sunzheng.mana.videoplayer.GestureActionListener
@@ -163,6 +166,9 @@ class VideoPlayerFragment : Fragment() {
 
     @Inject
     lateinit var routingPreferences: RoutingPreferences
+
+    @Inject
+    lateinit var downloadRepository: DownloadRepository
 
     companion object {
 
@@ -280,8 +286,63 @@ class VideoPlayerFragment : Fragment() {
     /** 触发故障转移的最近一次播放错误（用于失败后保留原有反馈页行为）。 */
     private var lastPlaybackError: PlaybackException? = null
 
+    // ------------------------- T7: 本地优先播放与双阶段回退 -------------------------
+
+    /** 会话级本地回退黑名单(绑定当前 Fragment 生命周期). */
+    private val localPlaybackResolver: LocalPlaybackResolver by lazy {
+        LocalPlaybackResolver { episodeId -> downloadRepository.findTask(episodeId) }
+    }
+
+    /** 当前正在用本地文件播放的剧集; null 表示走在线链路. */
+    private var localPlaybackEpisodeId: UUID? = null
+
+    /** 本地文件对应的 videoFileId(用户切源时用于判断是否需要放弃本地播放). */
+    private var localPlaybackVideoFileId: UUID? = null
+
+    /** 最近一次发起本地探测的剧集, 避免同一集重复探测. */
+    private var probedEpisodeId: UUID? = null
+
+    /** 本地探测进行中: 此期间到达的在线起播先缓存, 待探针结果再决定. */
+    private var localProbePending = false
+
+    /** 本地探测序号: 切集或手动切源时旧探测结果直接丢弃. */
+    private var localProbeToken = 0
+
+    /** controller 尚未连接时缓存本地起播 Uri. */
+    private var pendingLocalPlayback: android.net.Uri? = null
+
+    /** controller 尚未连接时缓存本地起播的保位状态(如多源切回本地). */
+    private var pendingLocalSwitchState: SwitchState? = null
+
+    /** 被本地探测暂时挂起的在线起播动作. */
+    private var deferredOnlineStart: (() -> Unit)? = null
+
+    /** 本地探测期间到达的网络错误提示: 仅在确认未命中本地文件时展示. */
+    private var deferredNetworkErrorToast: String? = null
+
+    /** 最近一次拿到的在线视频源, 供本地播放失败时回退使用. */
+    private var lastVideoFile: VideoFileEntity? = null
+
+    /** 用户是否从片源列表主动切源(主动切源才允许放弃本地播放或切回本地). */
+    private var manualSourceSwitchRequested = false
+
+    /**
+     * 本地播放失败回退但在线源尚未返回时挂起的保位状态;
+     * 待 fetchVideoFiles 返回后保位起播在线源, 仅在线源同样不可用时才跳反馈页.
+     */
+    private var pendingLocalFallback: PendingLocalFallback? = null
+
+    /** 已弹出历史观看进度跳转提示的剧集, 避免本地/在线双路径重复弹出. */
+    private var watchProgressShownEpisodeId: UUID? = null
+
     /** 换源时要保留的位置与播放态；位置在**真正换源的那一刻**现读。 */
     private data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
+
+    private data class PendingLocalFallback(
+        val episodeId: UUID,
+        val switchState: SwitchState,
+        val error: PlaybackException
+    )
 
     private data class PendingManualSwitch(
         val canonicalUrl: String,
@@ -377,128 +438,142 @@ class VideoPlayerFragment : Fragment() {
         // Observe mediaDescription to prepare metadata before setting MediaItem
         viewModel.mediaDescritionLiveData.observe(viewLifecycleOwner) { mediaDescriptionCompat ->
             currentMediaDescription = mediaDescriptionCompat
+            val episodeId = episodeIdOf(mediaDescriptionCompat)
+            if (episodeId != null && episodeId != probedEpisodeId) {
+                probedEpisodeId = episodeId
+                tryPlayLocal(episodeId, mediaDescriptionCompat)
+            }
         }
 
         viewModel.videoFileLiveData.observe(viewLifecycleOwner) { videoFile ->
-            mediaController?.let { p ->
-                dataSourceFactory?.let { factory ->
-                    // Validate and complete video URL using HostUtil
-                    val videoUri = videoFile.url?.let { url ->
-                        try {
-                            // Use HostUtil.makeUp() to validate and complete the URL
-                            val validatedUrl = HostUtil.makeUp(
-                                viewModel.host,
-                                url
-                            )
-                            validatedUrl.toUri()
-                        } catch (e: Exception) {
-                            Log.e("VideoPlayer", "Failed to validate video URL: $url", e)
-                            null
-                        }
-                    }
-
-                    videoUri?.let { canonicalUri ->
-                        val mediaDesc = currentMediaDescription
-                        val canonical = routingManager.canonicalUrlOf(videoFile.url)
-                        if (canonical == null) {
-                            // FR-8 / §11：host 空白 → 不做路由，保持 HostUtil 既有行为
-                            Log.d(ROUTING_LOG_TAG, "skip routing reason=blank-host") // L2
-                            applyPlaybackUri(canonicalUri, null, mediaDesc)
-                            return@let
-                        }
-                        if (canonical != currentCanonicalUrl) {
-                            // 资源变了（切集/切源）：待生效的手动换源作废，新资源会用最新偏好重新解析
-                            pendingManualSwitch = null
-                            switchRequestId++
-                            hasRenderedFrame = false
-                        }
-                        currentCanonicalUrl = canonical
-                        // L1；canonical 变化 = 切集/切源 → 重置排除集与故障转移预算（§6.3）
-                        routingManager.startSession(canonical)
-                        startProbeIfNeeded(canonical)
-                        if (routingManager.needRoute()) { // L7
-                            lifecycleScope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    routingManager.resolveIfNeeded(canonical)
-                                }
-                                val uri = (result as? RouteResult.Routed)
-                                    ?.playbackUrl?.toUri() ?: canonicalUri
-                                applyPlaybackUri(uri, null, mediaDesc)
-                            }
-                        } else {
-                            // FR-5：auto 且正常起播 → 直接用 canonical（与改动前一致，不额外请求、不加延迟）
-                            applyPlaybackUri(canonicalUri, null, mediaDesc)
-                        }
-                    }
-                }
+            lastVideoFile = videoFile
+            val isManualSwitch = manualSourceSwitchRequested
+            manualSourceSwitchRequested = false
+            if (isManualSwitch) {
+                handleManualSourceSwitch(videoFile)
+                return@observe
             }
+            val targetEpisodeId = videoFile.episodeId ?: currentEpisodeId()
+            val fallback = pendingLocalFallback?.takeIf {
+                targetEpisodeId == null || it.episodeId == targetEpisodeId
+            }
+            if (fallback != null) {
+                pendingLocalFallback = null
+                if (!startOnlinePlayback(videoFile, fallback.switchState)) {
+                    navigateToFeedback(fallback.error)
+                }
+                return@observe
+            }
+            if (localProbePending) {
+                // 本地优先探测尚未结束: 先缓存在线起播, 等探针结果再决定是否执行
+                deferredOnlineStart = { startOnlinePlayback(videoFile) }
+                return@observe
+            }
+            startOnlinePlayback(videoFile)
         }
         var bundle = savedInstanceState?.getBundle("args") ?: requireArguments()
         // Get bangumiId from bundle (will be updated from episodeEntity when episode loads)
         val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
         viewModel.bangumiId = initialBangumiId
+        // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
+        val initialEpisodeId: UUID? = bundle.getString(KEY_EPISODE_ID_STR, "")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        initialEpisodeId?.let { episodeId ->
+            probedEpisodeId = episodeId
+            tryPlayLocal(episodeId, null)
+        }
         viewModel.mediaDescritionLiveData.observe(viewLifecycleOwner) { mediaDescriptionCompat ->
             (binding.sourceList.adapter as ArrayAdapter<VideoFileEntity>).clear()
-            viewModel.fetchVideoFiles(mediaDescriptionCompat.mediaId!!.toUUID())
+            binding.toolbar.menu.findItem(R.id.action_source)?.isVisible = false
+            val episodeId = episodeIdOf(mediaDescriptionCompat) ?: return@observe
+            viewModel.fetchVideoFiles(episodeId)
                 .observe(viewLifecycleOwner) {
+                    if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                        return@observe
+                    }
                     when (it.code) {
                         Status.SUCCESS -> {
-                            it.data?.firstOrNull()?.run {
-                                viewModel.videoFileLiveData.postValue(this)
+                            val list = it.data.orEmpty()
+                            updateSourceList(list)
+                            val firstSource = list.firstOrNull()
+                            if (firstSource != null) {
+                                viewModel.videoFileLiveData.postValue(firstSource)
+                            } else {
+                                consumePendingFallbackOnUnavailable(episodeId)
                             }
-                            mediaDescriptionCompat.mediaId?.toUUID()?.run {
-                                viewModel.fetchWatchProgress(this)?.run {
-                                    showWatchprogress(this)
-                                    playbackStateManager?.updateWatchProgressEntity(this)
+                            viewLifecycleOwner.lifecycleScope.launch {
+                                val progress = withContext(Dispatchers.IO) {
+                                    viewModel.fetchWatchProgress(episodeId)
                                 }
-                            }
-                            (binding.sourceList.adapter as ArrayAdapter<VideoFileEntity>).addAll(
-                                it.data!!
-                            )
-                            binding.sourceList.setOnItemClickListener { parent, view, position, id ->
-                                it.data.get(position).run {
-                                    viewModel.videoFileLiveData.postValue(this)
+                                if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                                    return@launch
                                 }
-                            }
-
-                            // Start tracking watch progress for this episode
-                            val episodeEntity =
-                                mediaDescriptionCompat.extras?.getParcelable<EpisodeEntity>("raw")
-                            episodeEntity?.let {
-                                // Fix: Use bangumiId from episodeEntity if available
-                                val bangumiId = it.bangumiId?.toString() ?: viewModel.bangumiId
-                                if (bangumiId.isNotEmpty()) {
-                                    viewModel.bangumiId = bangumiId
+                                if (progress != null) {
+                                    viewModel.watchProgressLiveData?.value = progress
+                                    if (progress.lastWatchPosition > 0f &&
+                                        watchProgressShownEpisodeId != episodeId
+                                    ) {
+                                        watchProgressShownEpisodeId = episodeId
+                                        showWatchprogress(progress)
+                                    }
+                                    playbackStateManager?.updateWatchProgressEntity(progress)
                                 }
-                                playbackStateManager?.startTracking(
-                                    episodeEntity = it,
-                                    watchProgressEntity = viewModel.watchProgressLiveData?.value,
-                                    bangumiId = bangumiId.takeIf { id -> id.isNotEmpty() }
-                                )
+                                ensureWatchProgressTracking(mediaDescriptionCompat, progress)
                             }
-
                         }
 
-                        Status.ERROR -> it?.message?.run {
-                            showToast(this)
+                        Status.ERROR -> {
+                            val cachedList = it.data.orEmpty()
+                            if (cachedList.isNotEmpty()) {
+                                updateSourceList(cachedList)
+                                val firstSource = cachedList.first()
+                                if (lastVideoFile?.episodeId != episodeId) {
+                                    lastVideoFile = firstSource
+                                }
+                                val fallback = pendingLocalFallback?.takeIf { p ->
+                                    p.episodeId == episodeId
+                                }
+                                if (fallback != null) {
+                                    pendingLocalFallback = null
+                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                        navigateToFeedback(fallback.error)
+                                    }
+                                }
+                            } else {
+                                consumePendingFallbackOnUnavailable(episodeId)
+                            }
+                            handleNetworkErrorToast(it?.message)
                         }
 
                         Status.LOADING -> {
-                            if (it.data?.size ?: 0 > 0) {
-                                it.data?.takeIf { list -> list.isNotEmpty() }
-                                    ?.firstOrNull()
-                                    ?.let { videoFile ->
-                                        dataSourceFactory?.let { factory ->
-                                            videoFile.parseExtractorMediaSource(
-                                                viewModel.host,
-                                                factory
-                                            )
-                                        }
+                            val list = it.data.orEmpty()
+                            if (list.isNotEmpty()) {
+                                updateSourceList(list)
+                                val firstSource = list.first()
+                                if (lastVideoFile?.episodeId != episodeId) {
+                                    lastVideoFile = firstSource
+                                }
+                                val fallback = pendingLocalFallback?.takeIf { p ->
+                                    p.episodeId == episodeId
+                                }
+                                if (fallback != null) {
+                                    pendingLocalFallback = null
+                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                        navigateToFeedback(fallback.error)
+                                    }
+                                } else if (!currentPlaybackIsLocal()) {
+                                    dataSourceFactory?.let { factory ->
+                                        firstSource.parseExtractorMediaSource(
+                                            viewModel.host,
+                                            factory
+                                        )
                                     }?.run {
                                         mediaController?.prepare()
                                         binding.toolbar.title = mediaDescriptionCompat.title
                                         binding.player.hideController()
                                     }
+                                }
                             }
                         }
                     }
@@ -514,20 +589,10 @@ class VideoPlayerFragment : Fragment() {
                 viewModel.mediaDescritionLiveData.postValue(model)
 
                 // Update tracking when episode changes
-                val episodeEntity = model.extras?.getParcelable<EpisodeEntity>("raw")
-                episodeEntity?.let {
-                    val bangumiId = it.bangumiId?.toString() ?: viewModel.bangumiId
-                    if (bangumiId.isNotEmpty()) {
-                        viewModel.bangumiId = bangumiId
-                    }
-                    // Stop previous tracking and start new one
-                    playbackStateManager?.stopTracking()
-                    playbackStateManager?.startTracking(
-                        episodeEntity = it,
-                        watchProgressEntity = viewModel.watchProgressLiveData?.value,
-                        bangumiId = bangumiId.takeIf { id -> id.isNotEmpty() }
-                    )
-                }
+                val episodeId = episodeIdOf(model)
+                val progress = viewModel.watchProgressLiveData?.value
+                    ?.takeIf { episodeId != null && it.episodeId == episodeId }
+                ensureWatchProgressTracking(model, progress)
             }
         }
         binding.player.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener {
@@ -575,9 +640,10 @@ class VideoPlayerFragment : Fragment() {
                 }
 
                 Status.ERROR -> {
-                    it.message?.run {
-                        requireActivity().showToast(this)
+                    if (viewModel.mediaDescritionLiveData.value == null) {
+                        consumePendingFallbackOnUnavailable(currentEpisodeId())
                     }
+                    handleNetworkErrorToast(it.message)
                 }
             }
         }
@@ -630,7 +696,7 @@ class VideoPlayerFragment : Fragment() {
         }
         binding.toolbar.inflateMenu(R.menu.video_menu)
         val sourceMenu = binding.toolbar.menu.findItem(R.id.action_source)
-        sourceMenu.isVisible = false
+        sourceMenu.isVisible = (binding.sourceList.adapter?.count ?: 0) > 1
         // FR-1/§7.1：未探测到能力前隐藏"节点"入口；已缓存 yes（上次会话探测过）则先显示
         binding.toolbar.menu.findItem(R.id.action_node)?.isVisible =
             routingPreferences.capability() == RoutingPreferences.CAPABILITY_YES
@@ -745,6 +811,7 @@ class VideoPlayerFragment : Fragment() {
 
     override fun onStop() {
         super.onStop()
+        playbackStateManager?.saveNow()
         val allowBackground = isBackgroundPlaybackEnabled()
         if (!allowBackground) {
             // If background playback is disabled, pause playback when going to background
@@ -793,6 +860,11 @@ class VideoPlayerFragment : Fragment() {
         stallDetector?.cancel()
         stallDetector = null
         pendingManualSwitch = null
+        pendingLocalFallback = null
+        pendingLocalPlayback = null
+        pendingLocalSwitchState = null
+        deferredOnlineStart = null
+        deferredNetworkErrorToast = null
         nodeAdapter = null
 
         // Remove player listener to avoid memory leak
@@ -904,6 +976,28 @@ class VideoPlayerFragment : Fragment() {
 
                 // Set up player listeners
                 setupPlayerListeners()
+
+                // T7: 本地探测早于 controller 连接完成时, 在这里补上 file:// 起播
+                pendingLocalPlayback?.let { uri ->
+                    val switchState = pendingLocalSwitchState
+                    pendingLocalPlayback = null
+                    pendingLocalSwitchState = null
+                    if (localPlaybackEpisodeId != null) {
+                        applyPlaybackUri(uri, switchState, currentMediaDescription)
+                    }
+                }
+                if (localPlaybackEpisodeId == null) {
+                    deferredOnlineStart?.let { deferred ->
+                        deferredOnlineStart = null
+                        deferred.invoke()
+                    }
+                }
+                // T7: controller 就绪后补齐进度追踪(覆盖离线本地播放与快速起播场景)
+                val activeDesc = currentMediaDescription ?: viewModel.mediaDescritionLiveData.value
+                val activeEpisodeId = episodeIdOf(activeDesc)
+                val activeProgress = viewModel.watchProgressLiveData?.value
+                    ?.takeIf { activeEpisodeId != null && it.episodeId == activeEpisodeId }
+                ensureWatchProgressTracking(activeDesc, activeProgress)
             },
             onError = { error ->
                 Log.e(
@@ -1013,6 +1107,62 @@ class VideoPlayerFragment : Fragment() {
                 super.onPlayerError(error)
                 Log.e("VideoPlayerFragment", "Playback error occurred", error)
                 lastPlaybackError = error
+                // T7 双阶段回退: 本地 file:// 播放失败(文件截断/损坏)-> 不跳反馈页,
+                // 保位无缝回退原有在线播放 + 节点路由链路.
+                if (isLocalPlaybackError()) {
+                    val episodeId = localPlaybackEpisodeId ?: currentEpisodeId()
+                    val failedVideoFileId = localPlaybackVideoFileId
+                    episodeId?.let { localPlaybackResolver.markFallback(it) }
+                    val state = SwitchState(
+                        positionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                        playWhenReady = true
+                    )
+                    localPlaybackEpisodeId = null
+                    localPlaybackVideoFileId = null
+                    pendingLocalPlayback = null
+                    pendingLocalSwitchState = null
+                    localProbePending = false
+                    deferredOnlineStart = null
+                    requireActivity().showToast(R.string.download_fallback_to_online)
+                    val videoFile = lastVideoFile?.takeIf {
+                        episodeId == null || it.episodeId == null || it.episodeId == episodeId
+                    }
+                    if (videoFile != null) {
+                        if (!startOnlinePlayback(videoFile, state)) {
+                            navigateToFeedback(error)
+                        }
+                        return
+                    }
+                    if (episodeId == null) {
+                        navigateToFeedback(error)
+                        return
+                    }
+                    // lastVideoFile 未命中当前集时禁止直跳反馈页: 先查本地 Room 缓存(T3-4 已落库),
+                    // 若仍未命中则挂起保位状态, 等待 fetchVideoFiles 返回后起播在线源.
+                    pendingLocalFallback = PendingLocalFallback(episodeId, state, error)
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        val dbFiles = withContext(Dispatchers.IO) {
+                            database.videoFileDao().queryByEpisodeId(episodeId).orEmpty()
+                        }
+                        val pending = pendingLocalFallback
+                        if (pending == null || pending.episodeId != episodeId) return@launch
+                        if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                            pendingLocalFallback = null
+                            return@launch
+                        }
+                        val chosen = failedVideoFileId?.let { id ->
+                            dbFiles.firstOrNull { it.id == id }
+                        } ?: dbFiles.firstOrNull()
+                        if (chosen != null) {
+                            pendingLocalFallback = null
+                            lastVideoFile = chosen
+                            if (!startOnlinePlayback(chosen, pending.switchState)) {
+                                navigateToFeedback(pending.error)
+                            }
+                        }
+                    }
+                    return
+                }
                 // 有待生效的手动换源 → 用户的选择优先，直接换源（不走自动故障转移/反馈页）
                 if (pendingManualSwitch != null) {
                     flushManualSwitch()
@@ -1036,6 +1186,343 @@ class VideoPlayerFragment : Fragment() {
         }
 
         playerListener?.let { mediaController?.addListener(it) }
+    }
+
+    // ==================================== T7: 本地优先播放 ====================================
+
+    /**
+     * 起播前本地探测(IO 线程, 不做主线程文件 IO):
+     * 命中 COMPLETED 且文件有效 -> 直接用 `file://` 起播并跳过在线节点路由;
+     * 未命中/文件失效 -> 执行被挂起的在线起播.
+     */
+    private fun tryPlayLocal(episodeId: UUID, mediaDescriptionCompat: MediaDescriptionCompat?) {
+        val token = ++localProbeToken
+        localProbePending = true
+        deferredOnlineStart = null
+        deferredNetworkErrorToast = null
+        if (localPlaybackEpisodeId != null && localPlaybackEpisodeId != episodeId) {
+            localPlaybackEpisodeId = null
+            localPlaybackVideoFileId = null
+            pendingLocalPlayback = null
+            pendingLocalSwitchState = null
+        }
+        if (pendingLocalFallback != null && pendingLocalFallback?.episodeId != episodeId) {
+            pendingLocalFallback = null
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val resolved = localPlaybackResolver.resolveLocalPlayback(episodeId)
+                val progress = if (resolved != null) viewModel.fetchWatchProgress(episodeId) else null
+                resolved to progress
+            }
+            if (token != localProbeToken) return@launch
+            localProbePending = false
+            val resolved = result.first
+            val watchProgress = result.second
+            if (resolved == null) {
+                localPlaybackEpisodeId = null
+                localPlaybackVideoFileId = null
+                pendingLocalPlayback = null
+                pendingLocalSwitchState = null
+                val pendingToast = deferredNetworkErrorToast
+                deferredNetworkErrorToast = null
+                if (!pendingToast.isNullOrBlank()) {
+                    showToast(pendingToast)
+                }
+                val deferred = deferredOnlineStart
+                deferredOnlineStart = null
+                deferred?.invoke()
+                return@launch
+            }
+            val file = resolved.file
+            val task = resolved.task
+            deferredNetworkErrorToast = null
+            pendingLocalFallback = null
+            localPlaybackEpisodeId = episodeId
+            localPlaybackVideoFileId = task.videoFileId
+            val description = mediaDescriptionCompat
+                ?: currentMediaDescription?.takeIf { episodeIdOf(it) == episodeId }
+                ?: task.toPlaybackMediaDescription()
+            if (description != null) {
+                if (episodeIdOf(currentMediaDescription) != episodeId) {
+                    currentMediaDescription = description
+                    binding.toolbar.title =
+                        if (viewModel.isJaFirst || TextUtils.isEmpty(description.title)) {
+                            description.subtitle
+                        } else {
+                            description.title
+                        }
+                }
+                if (viewModel.mediaDescritionLiveData.value == null) {
+                    viewModel.mediaDescritionLiveData.value = description
+                }
+            }
+            if (watchProgress != null) {
+                viewModel.watchProgressLiveData?.value = watchProgress
+                if (watchProgress.lastWatchPosition > 0f && watchProgressShownEpisodeId != episodeId) {
+                    watchProgressShownEpisodeId = episodeId
+                    showWatchprogress(watchProgress)
+                }
+                playbackStateManager?.updateWatchProgressEntity(watchProgress)
+            }
+            ensureWatchProgressTracking(description, watchProgress)
+            val uri = android.net.Uri.fromFile(file)
+            if (mediaController != null) {
+                deferredOnlineStart = null
+                pendingLocalPlayback = null
+                pendingLocalSwitchState = null
+                applyPlaybackUri(uri, null, description)
+            } else {
+                pendingLocalPlayback = uri
+                pendingLocalSwitchState = null
+            }
+        }
+    }
+
+    /**
+     * 多源片源列表手动切源: 校验所选片源是否命中本地已完成文件,
+     * 命中则保位切回本地 file://, 未命中则切到在线播放链路.
+     */
+    private fun handleManualSourceSwitch(videoFile: VideoFileEntity) {
+        val episodeId = videoFile.episodeId ?: currentEpisodeId()
+        val controller = mediaController
+        val switchState = if (controller != null) {
+            SwitchState(
+                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                playWhenReady = controller.playWhenReady
+            )
+        } else {
+            null
+        }
+        if (episodeId == null) {
+            localPlaybackEpisodeId = null
+            localPlaybackVideoFileId = null
+            pendingLocalPlayback = null
+            pendingLocalSwitchState = null
+            startOnlinePlayback(videoFile, switchState)
+            return
+        }
+        val token = ++localProbeToken
+        localProbePending = true
+        deferredOnlineStart = null
+        viewLifecycleOwner.lifecycleScope.launch {
+            val localFile = withContext(Dispatchers.IO) {
+                localPlaybackResolver.resolveLocalFile(episodeId, videoFile.id)
+            }
+            if (token != localProbeToken) return@launch
+            localProbePending = false
+            if (localFile != null) {
+                val uri = android.net.Uri.fromFile(localFile)
+                val alreadySameLocal =
+                    localPlaybackEpisodeId == episodeId &&
+                        mediaController?.currentMediaItem?.localConfiguration?.uri?.toString() ==
+                        uri.toString()
+                localPlaybackEpisodeId = episodeId
+                localPlaybackVideoFileId = videoFile.id
+                pendingLocalFallback = null
+                if (alreadySameLocal) {
+                    return@launch
+                }
+                if (mediaController != null) {
+                    pendingLocalPlayback = null
+                    pendingLocalSwitchState = null
+                    applyPlaybackUri(uri, switchState, currentMediaDescription)
+                } else {
+                    pendingLocalPlayback = uri
+                    pendingLocalSwitchState = switchState
+                }
+            } else {
+                localPlaybackEpisodeId = null
+                localPlaybackVideoFileId = null
+                pendingLocalPlayback = null
+                pendingLocalSwitchState = null
+                startOnlinePlayback(videoFile, switchState)
+            }
+        }
+    }
+
+    /**
+     * 在线播放链路(由原 `videoFileLiveData` 观察逻辑抽取), 正常上网与本地回退共用.
+     * @return true 表示已接管/延后起播; false 表示在线源无效无法起播.
+     */
+    private fun startOnlinePlayback(videoFile: VideoFileEntity, switch: SwitchState? = null): Boolean {
+        if (isLocalPlaybackCurrent(videoFile)) {
+            // 本地文件正在播: 自动在线链路不要覆盖 file://(本地优先)
+            return true
+        }
+        // 切到了别的剧集: 清掉上一集的本地播放标记(新的在线链路接管)
+        val targetEpisodeId = videoFile.episodeId ?: currentEpisodeId()
+        if (localPlaybackEpisodeId != null && targetEpisodeId != localPlaybackEpisodeId) {
+            localPlaybackEpisodeId = null
+            localPlaybackVideoFileId = null
+            pendingLocalPlayback = null
+            pendingLocalSwitchState = null
+        }
+        if (mediaController == null) {
+            deferredOnlineStart = { startOnlinePlayback(videoFile, switch) }
+            return true
+        }
+        if (dataSourceFactory == null) return false
+
+        val canonicalUri = videoFile.url?.let { url ->
+            try {
+                HostUtil.makeUp(viewModel.host, url).toUri()
+            } catch (e: Exception) {
+                Log.e("VideoPlayer", "Failed to validate video URL: $url", e)
+                null
+            }
+        } ?: return false
+
+        val mediaDesc = currentMediaDescription
+        val canonical = routingManager.canonicalUrlOf(videoFile.url)
+        if (canonical == null) {
+            // FR-8 / section 11: host 空白 -> 不做路由, 保持 HostUtil 既有行为
+            Log.d(ROUTING_LOG_TAG, "skip routing reason=blank-host") // L2
+            applyPlaybackUri(canonicalUri, switch, mediaDesc)
+            return true
+        }
+        if (canonical != currentCanonicalUrl) {
+            // 资源变了(切集/切源): 待生效的手动换源作废, 新资源会用最新偏好重新解析
+            pendingManualSwitch = null
+            switchRequestId++
+            hasRenderedFrame = false
+        }
+        currentCanonicalUrl = canonical
+        // L1; canonical 变化 = 切集/切源 -> 重置排除集与故障转移预算(section 6.3)
+        routingManager.startSession(canonical)
+        startProbeIfNeeded(canonical)
+        if (routingManager.needRoute()) { // L7
+            viewLifecycleOwner.lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    routingManager.resolveIfNeeded(canonical)
+                }
+                val uri = (result as? RouteResult.Routed)?.playbackUrl?.toUri() ?: canonicalUri
+                applyPlaybackUri(uri, switch, mediaDesc)
+            }
+        } else {
+            // FR-5: auto 且正常起播 -> 直接用 canonical(与改动前一致, 不额外请求, 不加延迟)
+            applyPlaybackUri(canonicalUri, switch, mediaDesc)
+        }
+        return true
+    }
+
+    private fun updateSourceList(list: List<VideoFileEntity>) {
+        val adapter = binding.sourceList.adapter as ArrayAdapter<VideoFileEntity>
+        adapter.clear()
+        adapter.addAll(list)
+        binding.toolbar.menu.findItem(R.id.action_source)?.isVisible = list.size > 1
+        binding.sourceList.setOnItemClickListener { _, _, position, _ ->
+            list.getOrNull(position)?.let { selected ->
+                hideViewWithAnimation(binding.sourceListRoot)
+                viewModel.isListShowing.postValue(false)
+                manualSourceSwitchRequested = true
+                viewModel.videoFileLiveData.postValue(selected)
+            }
+        }
+    }
+
+    private fun consumePendingFallbackOnUnavailable(episodeId: UUID?) {
+        val pending = pendingLocalFallback ?: return
+        if (episodeId == null || pending.episodeId == episodeId) {
+            pendingLocalFallback = null
+            navigateToFeedback(pending.error)
+        }
+    }
+
+    private fun handleNetworkErrorToast(message: String?) {
+        if (message.isNullOrBlank()) return
+        val currentId = currentEpisodeId()
+        if (localProbePending && (currentId == null || probedEpisodeId == currentId)) {
+            deferredNetworkErrorToast = message
+            return
+        }
+        if (!currentPlaybackIsLocal()) {
+            showToast(message)
+        }
+    }
+
+    private fun ensureWatchProgressTracking(
+        mediaDescriptionCompat: MediaDescriptionCompat?,
+        watchProgressEntity: WatchProgressEntity?
+    ) {
+        val episodeEntity =
+            mediaDescriptionCompat?.extras?.getParcelable<EpisodeEntity>("raw") ?: return
+        val bangumiId = episodeEntity.bangumiId?.toString()?.takeIf { it.isNotEmpty() }
+            ?: viewModel.bangumiId
+        if (bangumiId.isNotEmpty()) {
+            viewModel.bangumiId = bangumiId
+        }
+        val manager = playbackStateManager ?: return
+        val matchedProgress = watchProgressEntity?.takeIf { it.episodeId == episodeEntity.id }
+        if (manager.getCurrentEpisodeEntity()?.id == episodeEntity.id) {
+            if (matchedProgress != null) {
+                manager.updateWatchProgressEntity(matchedProgress)
+            }
+            return
+        }
+        manager.stopTracking()
+        manager.startTracking(
+            episodeEntity = episodeEntity,
+            watchProgressEntity = matchedProgress,
+            bangumiId = bangumiId.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    /** 判定当前触发 onPlayerError 的媒体项是否为本地 file:// 文件. */
+    private fun isLocalPlaybackError(): Boolean =
+        mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme == "file"
+
+    /** 当前集是否处于本地播放(含本地起播等待 controller 连接与本地探测中). */
+    private fun currentPlaybackIsLocal(): Boolean {
+        val currentId = currentEpisodeId()
+        val localId = localPlaybackEpisodeId
+        if (localId != null && (currentId == null || localId == currentId)) {
+            return pendingLocalPlayback != null ||
+                mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme == "file"
+        }
+        if (localProbePending && (currentId == null || probedEpisodeId == currentId)) {
+            return true
+        }
+        return false
+    }
+
+    private fun isLocalPlaybackCurrent(videoFile: VideoFileEntity): Boolean {
+        val localEpisodeId = localPlaybackEpisodeId ?: return false
+        val episodeId = videoFile.episodeId ?: currentEpisodeId()
+        return episodeId == localEpisodeId
+    }
+
+    private fun currentEpisodeId(): UUID? =
+        episodeIdOf(currentMediaDescription)
+            ?: episodeIdOf(viewModel.mediaDescritionLiveData.value)
+            ?: localPlaybackEpisodeId
+            ?: probedEpisodeId
+
+    private fun episodeIdOf(mediaDescriptionCompat: MediaDescriptionCompat?): UUID? =
+        mediaDescriptionCompat?.mediaId?.let { raw ->
+            runCatching { UUID.fromString(raw) }.getOrNull()
+        }
+
+    /** 离线从管理页进入播放页时, 用下载记录兜底构造播放项. */
+    private fun DownloadTaskEntity.toPlaybackMediaDescription(): MediaDescriptionCompat {
+        val episode = EpisodeEntity(
+            id = episodeId,
+            episodeNo = episodeNo,
+            name = episodeName,
+            nameCn = episodeNameCn,
+            bangumiId = bangumiId
+        )
+        val title = if (viewModel.isJaFirst) {
+            episodeName ?: episodeNameCn
+        } else {
+            episodeNameCn ?: episodeName
+        }
+        return MediaDescriptionCompat.Builder()
+            .setMediaId(episodeId.toString())
+            .setTitle(title)
+            .setSubtitle(episodeName)
+            .setExtras(Bundle().apply { putParcelable("raw", episode) })
+            .build()
     }
 
     fun showControllerUI() {

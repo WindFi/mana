@@ -82,4 +82,62 @@
     <string name="node_fallback_to">你选择的 %1$s 当前不可用，已临时使用 %2$s</string>
     <string name="node_item_content_description">%1$s，地区 %2$s，%3$s %4$s</string>
     <string name="pref_title_current_node">当前节点</string>
+    <!-- Episode download module (MANA-8) -->
+    <string name="pref_key_download_concurrency" translatable="false">download_max_concurrency</string>
+    <string-array name="download_concurrency_entries">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
+    <string-array name="download_concurrency_values">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
+    <string name="title_nav_downloads">下载管理</string>
+    <string name="title_download_manager">下载管理</string>
+    <string name="download_menu_concurrency">最大同时下载数</string>
+    <string name="download_menu_start_all">全部开始</string>
+    <string name="download_menu_pause_all">全部暂停</string>
+    <string name="download_concurrency_title">最大同时下载数</string>
+    <string name="download_concurrency_summary">当前: %1$d</string>
+    <string name="download_status_not_started">未开始</string>
+    <string name="download_status_pending">等待中</string>
+    <string name="download_status_downloading">下载中 %1$d%%</string>
+    <string name="download_status_paused">已暂停</string>
+    <string name="download_status_completed">已完成</string>
+    <string name="download_status_failed">下载失败</string>
+    <string name="download_status_failed_reason">下载失败: %1$s</string>
+    <string name="download_empty">暂无下载任务</string>
+    <string name="download_size_format">%1$s / %2$s</string>
+    <string name="download_size_downloaded">%1$s</string>
+    <string name="download_action_download">下载</string>
+    <string name="download_action_pause">暂停</string>
+    <string name="download_action_resume">继续</string>
+    <string name="download_action_retry">重试</string>
+    <string name="download_action_delete">删除</string>
+    <string name="download_action_play">播放</string>
+    <string name="download_delete_title">删除下载</string>
+    <string name="download_delete_message">确定删除该下载任务及本地文件?</string>
+    <string name="download_delete_confirm">删除</string>
+    <string name="download_cancel">取消</string>
+    <string name="download_notification_channel_name">番剧下载</string>
+    <string name="download_notification_channel_description">正在进行的番剧下载任务</string>
+    <string name="download_notification_title">番剧下载</string>
+    <string name="download_notification_summary">正在下载 %1$d 个剧集 (总进度 %2$d%%)</string>
+    <string name="download_error_no_source">没有可下载的视频源</string>
+    <string name="download_error_invalid_host">服务器域名未配置或无效</string>
+    <string name="download_error_invalid_url">下载地址无效</string>
+    <string name="download_error_http">服务器返回 HTTP %1$d</string>
+    <string name="download_error_io">下载读写错误: %1$s</string>
+    <string name="download_error_unknown">下载失败: %1$s</string>
+    <string name="download_fallback_to_online">本地文件不可用, 已切换为在线播放</string>
+    <string name="pref_title_download_concurrency">最大同时下载数</string>
+    <string name="pref_description_download_concurrency">可选 1~5, 默认 2</string>
+
+    <string name="download_concurrency_menu_title">并发数: %1$d</string>
 </resources>

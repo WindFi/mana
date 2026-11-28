@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_download_concurrency"
+        android:title="@string/download_menu_concurrency"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_download_start_all"
+        android:title="@string/download_menu_start_all"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_download_pause_all"
+        android:title="@string/download_menu_pause_all"
+        app:showAsAction="never" />
+</menu>

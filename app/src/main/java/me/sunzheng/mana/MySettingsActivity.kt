@@ -7,9 +7,13 @@ import androidx.databinding.DataBindingUtil
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.core.net.v2.routing.RoutingPreferences
 import me.sunzheng.mana.databinding.ActivityMySettingsBinding
+import me.sunzheng.mana.download.config.DownloadPreferences
+import javax.inject.Inject
 
+@AndroidEntryPoint
 class MySettingsActivity : AppCompatActivity() {
     val binding: ActivityMySettingsBinding by lazy {
         DataBindingUtil.setContentView(this, R.layout.activity_my_settings)
@@ -34,7 +38,12 @@ class MySettingsActivity : AppCompatActivity() {
     }
 }
 
+@AndroidEntryPoint
 class GeneralSettingsFragment : PreferenceFragmentCompat() {
+
+    @Inject
+    lateinit var downloadPreferences: DownloadPreferences
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.pref_settings, rootKey)
         preferenceScreen.findPreference<ListPreference>(getString(R.string.pref_key_dark_theme))
@@ -52,6 +61,39 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
                 true
             }
         setupCurrentNodePreference()
+        setupDownloadConcurrencyPreference()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshDownloadConcurrencyPreference()
+    }
+
+    /** T6: 下载并发数与下载管理页共用 Hilt @Singleton DownloadPreferences, 保证双向实时一致且上限 5. */
+    private fun setupDownloadConcurrencyPreference() {
+        val key = getString(R.string.pref_key_download_concurrency)
+        val preference = preferenceScreen.findPreference<ListPreference>(key) ?: return
+        refreshDownloadConcurrencyPreference(preference)
+        preference.setOnPreferenceChangeListener { _, newValue ->
+            val limit = DownloadPreferences.clampConcurrency(
+                newValue?.toString()?.toIntOrNull() ?: DownloadPreferences.DEFAULT_CONCURRENCY
+            )
+            downloadPreferences.setMaxConcurrency(limit)
+            preference.value = limit.toString()
+            preference.summary = getString(R.string.download_concurrency_summary, limit)
+            true
+        }
+    }
+
+    private fun refreshDownloadConcurrencyPreference(
+        preference: ListPreference? = preferenceScreen?.findPreference(
+            getString(R.string.pref_key_download_concurrency)
+        )
+    ) {
+        val target = preference ?: return
+        val current = downloadPreferences.getMaxConcurrency()
+        target.value = current.toString()
+        target.summary = getString(R.string.download_concurrency_summary, current)
     }
 
     /**

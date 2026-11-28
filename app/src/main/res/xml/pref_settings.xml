@@ -17,6 +17,15 @@
         android:summary="@string/pref_description_background_playback"
         android:title="@string/pref_title_background_playback" />
     <ListPreference
+        android:defaultValue="2"
+        android:entries="@array/download_concurrency_entries"
+        android:entryValues="@array/download_concurrency_values"
+        android:key="@string/pref_key_download_concurrency"
+        android:persistent="false"
+        android:summary="@string/pref_description_download_concurrency"
+        android:title="@string/pref_title_download_concurrency"
+        app:singleLineTitle="true" />
+    <ListPreference
         android:dialogTitle="@string/title_theme"
         app:defaultValue="0"
         app:entries="@array/theme_choise"

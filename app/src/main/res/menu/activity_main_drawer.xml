@@ -7,6 +7,10 @@
             android:id="@+id/nav_favrioute"
             android:icon="@drawable/ic_menu_recent_history"
             android:title="@string/title_nav_history" />
+        <item
+            android:id="@+id/nav_downloads"
+            android:icon="@drawable/ic_menu_download_24dp"
+            android:title="@string/title_nav_downloads" />
     </group>
     <group
         android:id="@+id/nav_bottom"

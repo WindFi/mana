@@ -1,6 +1,7 @@
 package me.sunzheng.mana.home.bangumi
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Build
@@ -27,9 +28,14 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.VideoPlayerActivity
 import me.sunzheng.mana.core.net.Status
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
+import me.sunzheng.mana.download.db.DownloadTaskEntity
+import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.core.net.v2.loadUrl
 import me.sunzheng.mana.core.net.v2.showToast
 import me.sunzheng.mana.databinding.FragmentBangumidetailsBinding
+import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.download.ui.DownloadManagerActivity
+import me.sunzheng.mana.download.ui.DownloadNotificationPermission
 import me.sunzheng.mana.utils.ArrarysResourceUtils
 import me.sunzheng.mana.utils.PreferenceManager
 import java.util.UUID
@@ -55,6 +61,11 @@ class BangumiDetailsFragment : Fragment() {
     val viewModel by viewModels<BangumiDetailsViewModel>()
     lateinit var args: Bundle
     var isJaFirst: Boolean = false
+
+    private var bangumiEntity: BangumiEntity? = null
+    private var downloadTasks: Map<UUID, DownloadTaskEntity> = emptyMap()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -85,52 +96,99 @@ class BangumiDetailsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        args.getParcelable<BangumiEntity>(ARGS_DATA_PARCELABLE)?.run {
-            initToolbar(view)
-            initContent(view, this)
-            val name = sharedPreferences
-                ?.getString(PreferenceManager.Global.STR_USERNAME, null)!!
+        val entity = args.getParcelable<BangumiEntity>(ARGS_DATA_PARCELABLE) ?: return
+        bangumiEntity = entity
+        initToolbar(view)
+        initContent(view, entity)
+        val name = sharedPreferences
+            ?.getString(PreferenceManager.Global.STR_USERNAME, null)
+            .orEmpty()
 
-            setOriginName(this.airWeekday.toInt(), this.airDate!!)
-            viewModel.fetchEpisodeList(id, name).observe(viewLifecycleOwner) { it ->
-                binding.progressbar.isVisible = it.code == Status.LOADING
-                when (it.code) {
-                    Status.SUCCESS -> {
-                        binding.episodeModels = it.data
-                        val adapter = binding.recyclerView.adapter as EpisodeAdapter
-                        adapter.submitList(it.data?.sortedBy { episode -> episode.episodeEntity.episodeNo }
-                            ?.reversed())
-                        fetchFavriouteState(id)
-                    }
+        setOriginName(entity.airWeekday.toInt(), entity.airDate.orEmpty())
+        viewModel.ensureDownloadsInitialized()
+        viewModel.fetchEpisodeList(entity.id, name).observe(viewLifecycleOwner) { result ->
+            binding.progressbar.isVisible = result.code == Status.LOADING
+            when (result.code) {
+                Status.SUCCESS -> {
+                    binding.episodeModels = result.data
+                    val adapter = ensureAdapter()
+                    adapter.submitList(result.data?.sortedBy { episode -> episode.episodeEntity.episodeNo }
+                        ?.reversed())
+                    adapter.submitDownloadTasks(downloadTasks)
+                    fetchFavriouteState(entity.id)
+                }
 
-                    Status.ERROR -> {
-                        it.message?.run {
-                            showToast(this)
-                        }
-                    }
-
-                    Status.LOADING -> {
-                        binding.episodeModels = it.data
-                        binding.recyclerView.adapter =
-                            EpisodeAdapter { _, position, id, model ->
-                                Handler(Looper.getMainLooper())
-                                    .postDelayed({
-                                        VideoPlayerActivity.newInstance(
-                                            requireContext(),
-                                            bangumiId = this.id,
-                                            episodeId = model.id,
-                                            position
-                                        ).run {
-                                            requireContext().startActivity(this)
-                                        }
-                                    }, 300)
-                            }
-                        val adapter = binding.recyclerView.adapter as EpisodeAdapter
-                        adapter.submitList(it.data)
-                        fetchFavriouteState(id)
+                Status.ERROR -> {
+                    result.message?.run {
+                        showToast(this)
                     }
                 }
+
+                Status.LOADING -> {
+                    binding.episodeModels = result.data
+                    val adapter = ensureAdapter()
+                    adapter.submitList(result.data)
+                    adapter.submitDownloadTasks(downloadTasks)
+                    fetchFavriouteState(entity.id)
+                }
             }
+        }
+        viewModel.observeDownloadTasks(entity.id).observe(viewLifecycleOwner) { tasks ->
+            downloadTasks = tasks ?: emptyMap()
+            (binding.recyclerView.adapter as? EpisodeAdapter)
+                ?.submitDownloadTasks(downloadTasks)
+        }
+    }
+
+    override fun onDestroyView() {
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroyView()
+    }
+
+    private fun ensureAdapter(): EpisodeAdapter {
+        (binding.recyclerView.adapter as? EpisodeAdapter)?.let { return it }
+        val adapter = EpisodeAdapter(
+            onItemClickListener = { _, position, _, model ->
+                mainHandler.postDelayed({
+                    openPlayer(model.id, position)
+                }, 300)
+            },
+            onDownloadClickListener = { episode, task ->
+                onDownloadClicked(episode, task)
+            }
+        )
+        binding.recyclerView.adapter = adapter
+        return adapter
+    }
+
+    private fun onDownloadClicked(episode: EpisodeEntity, task: DownloadTaskEntity?) {
+        if (task?.downloadStatus == DownloadStatus.COMPLETED) {
+            openPlayer(episode.id, positionOf(episode.id))
+            return
+        }
+        val hostActivity = activity ?: return
+        DownloadNotificationPermission.ensure(hostActivity)
+        val bangumi = bangumiEntity ?: return
+        viewModel.toggleDownload(episode, bangumi)
+    }
+
+    private fun positionOf(episodeId: UUID): Int {
+        val adapter = binding.recyclerView.adapter as? EpisodeAdapter ?: return 0
+        return adapter.currentList.indexOfFirst { it.episodeEntity.id == episodeId }
+            .takeIf { it >= 0 } ?: 0
+    }
+
+    private fun openPlayer(episodeId: UUID, position: Int) {
+        if (!isAdded) return
+        val context = context ?: return
+        val bangumi = bangumiEntity ?: return
+        VideoPlayerActivity.newInstance(
+            context,
+            bangumiId = bangumi.id,
+            episodeId = episodeId,
+            position = position
+        ).run {
+            context.startActivity(this)
         }
     }
 
@@ -155,6 +213,19 @@ class BangumiDetailsFragment : Fragment() {
         binding.toolbar.setNavigationOnClickListener {
             requireActivity().onBackPressedDispatcher.onBackPressed()
         }
+        binding.toolbar.inflateMenu(R.menu.bangumi_details_menu)
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_download_manager -> {
+                    startActivity(
+                        Intent(requireContext(), DownloadManagerActivity::class.java)
+                    )
+                    true
+                }
+
+                else -> false
+            }
+        }
     }
 
     private fun initContent(view: View, entity: BangumiEntity) {
@@ -165,7 +236,7 @@ class BangumiDetailsFragment : Fragment() {
         }
         entity.run {
             coverImage?.run {
-                val coverUrl = url?:entity.cover?:""
+                val coverUrl = url ?: entity.cover ?: ""
                 binding.bangumidetailsAblumImageview.loadUrl(coverUrl)
                 binding.bannerImageview.loadUrl(coverUrl)
             }
@@ -226,8 +297,6 @@ class BangumiDetailsFragment : Fragment() {
         val dayInWeek = ArrarysResourceUtils.dayInWeek(requireActivity(), day)
         val resultString =
             requireActivity().getString(R.string.formatter_day_airdate, etc, dayInWeek)
-        //        SpannableStringBuilder spannableStringBuilder=new SpannableStringBuilder(resultString);
-//        spannableStringBuilder.setSpan(new ForegroundColorSpan(color),resultString.indexOf(dayInWeek),resultString.length(),Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         binding.bangumidetailsOriginnameTextview.text = resultString
     }
 

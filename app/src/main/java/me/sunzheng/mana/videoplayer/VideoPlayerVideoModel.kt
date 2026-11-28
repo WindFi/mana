@@ -4,6 +4,10 @@ import android.support.v4.media.MediaDescriptionCompat
 import androidx.lifecycle.*
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import me.sunzheng.mana.core.net.ApiResponse
 import me.sunzheng.mana.core.net.ApiSuccessResponse
 import me.sunzheng.mana.core.net.Resource
@@ -133,6 +137,9 @@ class VideoRepository {
 
     lateinit var watchProgressDao: WatchProgressDao
 
+    private val localWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watchProgressWriteLock = Any()
+
     fun fetchVideoFiles(episodeId: UUID, userName: String) =
         object : NetworkBoundResource<List<VideoFileEntity>?, EpisodeWrapper>() {
             override fun saveCallResult(item: EpisodeWrapper) {
@@ -170,17 +177,34 @@ class VideoRepository {
     fun fetchWatchProgress(userName: String, episodeId: UUID) =
         watchProgressDao.queryByEpisodeId(episodeId, userName)
 
-    fun updateWatchProgresss(userName: String, record: Record) =
-        object : NetworkBoundResource<WatchProgressEntity?, WatchProgressResponse>() {
+    fun updateWatchProgresss(userName: String, record: Record): LiveData<Resource<WatchProgressEntity?>> {
+        // 本地优先落库: 离线或退出页面时无需等待远端同步成功即可持久化观看进度
+        val localSnapshot = record.copy()
+        localWriteScope.launch {
+            persistWatchProgressLocally(userName, localSnapshot)
+        }
+        return object : NetworkBoundResource<WatchProgressEntity?, WatchProgressResponse>() {
             override fun processResponse(response: ApiSuccessResponse<WatchProgressResponse>): WatchProgressResponse {
                 return response.body
             }
 
             override fun saveCallResult(item: WatchProgressResponse) {
-                record.takeIf { item.id != null }?.apply { this.id = item.id!!.toUUID() }?.let {
-                    it.parseWatchProgressEntity()
-                }?.run {
-                    watchProgressDao.insert(this)
+                synchronized(watchProgressWriteLock) {
+                    val serverId = item.id?.let { runCatching { it.toUUID() }.getOrNull() }
+                        ?: return
+                    val episodeId = record.episodeId
+                    if (episodeId != null) {
+                        val existing = watchProgressDao.queryByEpisodeId(episodeId, userName)
+                        if (existing != null && existing.id != serverId) {
+                            runCatching { watchProgressDao.delete(existing) }
+                        }
+                    }
+                    record.id = serverId
+                    val entity = record.parseWatchProgressEntity().apply {
+                        this.id = serverId
+                        this.userName = userName
+                    }
+                    runCatching { watchProgressDao.insert(entity) }
                 }
             }
 
@@ -200,4 +224,21 @@ class VideoRepository {
                 SynchronizeEpisodeHistoryRequest(ArrayList<Record>().apply { this.add(record) })
             )
         }.asLiveData()
+    }
+
+    internal fun persistWatchProgressLocally(userName: String, record: Record): WatchProgressEntity? {
+        val episodeId = record.episodeId ?: return null
+        return synchronized(watchProgressWriteLock) {
+            runCatching {
+                val existing = watchProgressDao.queryByEpisodeId(episodeId, userName)
+                val targetId = record.id ?: existing?.id ?: UUID.randomUUID()
+                val entity = record.parseWatchProgressEntity().apply {
+                    this.id = targetId
+                    this.userName = userName
+                }
+                watchProgressDao.insert(entity)
+                entity
+            }.getOrNull()
+        }
+    }
 }

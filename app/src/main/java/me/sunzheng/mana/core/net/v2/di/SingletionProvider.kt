@@ -176,9 +176,12 @@ object SingletionProvider {
 //            },
                 Migration(6, 7) {
                     it.execSQL("ALTER TABLE `favorite` ADD COLUMN `favorite_update_time` INTEGER NOT NULL DEFAULT 0")
-                }
+                },
+                MIGRATION_7_8
             )
-            .fallbackToDestructiveMigration()  // 如果缺少迁移路径，删除旧数据库并重建（仅用于开发/测试）
+            // 保留兜底仅用于更老的历史版本(< 7)缺少迁移链时的开发/测试场景;
+            // v7 -> v8 由 MIGRATION_7_8 无损迁移, DataBaseTest 对迁移后的数据完整性有断言.
+            .fallbackToDestructiveMigration()
             .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
             .build()
     }
@@ -242,5 +245,47 @@ object SingletionProvider {
                 )
             )
             .build()
+    }
+}
+
+/**
+ * v7 -> v8 无损迁移: 新增 `download_task` 表与 `bangumiId` / `status` 索引
+ * (架构设计文档 section 4.1 的 SQL 契约).
+ *
+ * 只做 CREATE, 不触碰既有 6 张表, 因此收藏 / 观看历史等数据零丢失.
+ */
+internal val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        database.execSQL(
+            """CREATE TABLE IF NOT EXISTS `download_task` (
+                `episodeId` TEXT NOT NULL,
+                `bangumiId` TEXT NOT NULL,
+                `videoFileId` TEXT,
+                `bangumiName` TEXT,
+                `bangumiNameCn` TEXT,
+                `episodeNo` INTEGER NOT NULL DEFAULT 0,
+                `episodeName` TEXT,
+                `episodeNameCn` TEXT,
+                `coverUrl` TEXT,
+                `sourceUrl` TEXT,
+                `localFilePath` TEXT,
+                `tempFilePath` TEXT,
+                `downloadedBytes` INTEGER NOT NULL DEFAULT 0,
+                `totalBytes` INTEGER NOT NULL DEFAULT 0,
+                `etag` TEXT,
+                `lastModified` TEXT,
+                `status` INTEGER NOT NULL DEFAULT 1,
+                `errorMessage` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`episodeId`)
+            )"""
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_download_task_bangumiId` ON `download_task` (`bangumiId`)"
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_download_task_status` ON `download_task` (`status`)"
+        )
     }
 }

@@ -219,4 +219,62 @@
     <!-- 系统账号库的 accountType，规则固定为 <applicationId>.session；
          debug 变体（applicationIdSuffix "debug"）在 src/debug/res/values/strings.xml 里覆盖。 -->
     <string name="session_account_type" translatable="false">me.sunzheng.mana.session</string>
+    <!-- Episode download module (MANA-8) -->
+    <string name="pref_key_download_concurrency" translatable="false">download_max_concurrency</string>
+    <string-array name="download_concurrency_entries">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
+    <string-array name="download_concurrency_values">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
+    <string name="title_nav_downloads">Downloads</string>
+    <string name="title_download_manager">Downloads</string>
+    <string name="download_menu_concurrency">Max concurrent downloads</string>
+    <string name="download_menu_start_all">Start all</string>
+    <string name="download_menu_pause_all">Pause all</string>
+    <string name="download_concurrency_title">Max concurrent downloads</string>
+    <string name="download_concurrency_summary">Current: %1$d</string>
+    <string name="download_status_not_started">Not started</string>
+    <string name="download_status_pending">Waiting</string>
+    <string name="download_status_downloading">Downloading %1$d%%</string>
+    <string name="download_status_paused">Paused</string>
+    <string name="download_status_completed">Completed</string>
+    <string name="download_status_failed">Download failed</string>
+    <string name="download_status_failed_reason">Download failed: %1$s</string>
+    <string name="download_empty">No download tasks</string>
+    <string name="download_size_format">%1$s / %2$s</string>
+    <string name="download_size_downloaded">%1$s</string>
+    <string name="download_action_download">Download</string>
+    <string name="download_action_pause">Pause</string>
+    <string name="download_action_resume">Resume</string>
+    <string name="download_action_retry">Retry</string>
+    <string name="download_action_delete">Delete</string>
+    <string name="download_action_play">Play</string>
+    <string name="download_delete_title">Delete download</string>
+    <string name="download_delete_message">Delete this download task and its local file?</string>
+    <string name="download_delete_confirm">Delete</string>
+    <string name="download_cancel">Cancel</string>
+    <string name="download_notification_channel_name">Episode downloads</string>
+    <string name="download_notification_channel_description">Ongoing episode downloads</string>
+    <string name="download_notification_title">Episode downloads</string>
+    <string name="download_notification_summary">Downloading %1$d episodes (%2$d%%)</string>
+    <string name="download_error_no_source">No downloadable video source</string>
+    <string name="download_error_invalid_host">Server host is not configured or invalid</string>
+    <string name="download_error_invalid_url">Invalid download URL</string>
+    <string name="download_error_http">Server returned HTTP %1$d</string>
+    <string name="download_error_io">Download I/O error: %1$s</string>
+    <string name="download_error_unknown">Download failed: %1$s</string>
+    <string name="download_fallback_to_online">Local file unavailable, switched to online playback</string>
+    <string name="pref_title_download_concurrency">Max concurrent downloads</string>
+    <string name="pref_description_download_concurrency">1 to 5, default 2</string>
+
+    <string name="download_concurrency_menu_title">Concurrent downloads: %1$d</string>
 </resources>

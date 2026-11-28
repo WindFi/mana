@@ -84,5 +84,9 @@
         android:id="@+id/activity_videoplayer"
         android:name="me.sunzheng.mana.VideoPlayerActivity"
         tools:layout="@layout/fragment_video_player" />
+    <activity
+        android:id="@+id/nav_downloads"
+        android:name="me.sunzheng.mana.download.ui.DownloadManagerActivity"
+        tools:layout="@layout/activity_download_manager" />
 
 </navigation>

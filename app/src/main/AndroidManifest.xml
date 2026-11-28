@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Foreground service media playback permission for Android 14+ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Episode 下载: 前台 dataSync 服务与 Android 13+ 通知运行时权限 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.GET_ACCOUNTS"/>
     <uses-permission android:name="android.permission.AUTHENTICATE_ACCOUNTS"/>
 
@@ -86,6 +89,13 @@
         <!-- android:launchMode="singleTask" -->
         <!-- android:screenOrientation="sensorLandscape" -->
         <!-- android:theme="@style/AppTheme.VideoPlayActivity" /> -->
+        <!-- 全局下载管理页: 抽屉 / 详情页顶栏 / 前台通知三入口进入,
+             返回由 onBackPressedDispatcher 自定义处理, 语义上不属于任何单个番剧详情页,
+             因此不声明 parentActivityName. -->
+        <activity
+            android:name=".download.ui.DownloadManagerActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar" />
         <activity
             android:name=".VideoPlayerActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|locale"
@@ -113,6 +123,10 @@
             android:theme="@style/AppTheme.FeedbackActivity"
             android:windowSoftInputMode="adjustResize" />
 
+        <service
+            android:name=".download.service.EpisodeDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service
             android:name=".videoplayer.VideoPlaybackService"
             android:exported="false"

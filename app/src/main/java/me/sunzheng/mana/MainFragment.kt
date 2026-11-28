@@ -126,7 +126,8 @@ class MainFragment : Fragment(),
                 R.id.fragment_main,
                 R.id.nav_favrioute,
                 R.id.nav_settings,
-                R.id.nav_exit
+                R.id.nav_exit,
+                R.id.nav_downloads
             ), binding.drawerLayout
         )
         binding.mainView.toolbar.addMenuProvider(optionMenu)
@@ -203,6 +204,16 @@ class MainFragment : Fragment(),
 
             R.id.nav_favrioute -> {
                 findNavController().navigate(MainFragmentDirections.mainToFavrioute())
+                true
+            }
+
+            R.id.nav_downloads -> {
+                startActivity(
+                    android.content.Intent(
+                        requireContext(),
+                        me.sunzheng.mana.download.ui.DownloadManagerActivity::class.java
+                    )
+                )
                 true
             }
 

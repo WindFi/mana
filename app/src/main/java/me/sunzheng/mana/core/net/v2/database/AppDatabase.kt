@@ -6,13 +6,15 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import com.google.gson.Gson
 import me.sunzheng.mana.core.CoverImage
+import me.sunzheng.mana.download.db.DownloadDao
+import me.sunzheng.mana.download.db.DownloadTaskEntity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.UUID
 
 @Database(
-    entities = [BangumiEntity::class, FavriouteEntity::class, WatchProgressEntity::class, EpisodeEntity::class, VideoFileEntity::class, RelationOnAir::class],
-    version = 7,
+    entities = [BangumiEntity::class, FavriouteEntity::class, WatchProgressEntity::class, EpisodeEntity::class, VideoFileEntity::class, RelationOnAir::class, DownloadTaskEntity::class],
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(UUIDTypeConvert::class, CovertImageConvert::class)
@@ -23,6 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun watchProgressDao(): WatchProgressDao
     abstract fun onAirDao(): OnAirDao
     abstract fun videoFileDao(): VideoFileDao
+    abstract fun downloadDao(): DownloadDao
 }
 
 
