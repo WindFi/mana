@@ -14,7 +14,7 @@ import java.util.UUID
 
 @Database(
     entities = [BangumiEntity::class, FavriouteEntity::class, WatchProgressEntity::class, EpisodeEntity::class, VideoFileEntity::class, RelationOnAir::class, DownloadTaskEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(UUIDTypeConvert::class, CovertImageConvert::class)

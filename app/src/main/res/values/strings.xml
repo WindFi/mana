@@ -277,4 +277,44 @@
     <string name="pref_description_download_concurrency">1 to 5, default 2</string>
 
     <string name="download_concurrency_menu_title">Concurrent downloads: %1$d</string>
+
+    <!-- Custom download path and storage recovery (MANA-12) -->
+    <string name="pref_key_download_path" translatable="false">download_storage_path</string>
+    <string name="pref_title_download_path">Download storage path</string>
+    <string name="download_menu_path">Download storage path</string>
+    <string name="download_path_dialog_title">Download storage path</string>
+    <string name="download_path_option_default">Default app storage</string>
+    <string name="download_path_option_custom">Custom folder (device / SD card)</string>
+    <string name="download_path_summary_default">Default app storage (Available: %1$s)</string>
+    <string name="download_path_summary_custom">Custom: %1$s (Available: %2$s)</string>
+    <string name="download_path_summary_invalid">%1$s (Unavailable, tap to fix)</string>
+    <string name="download_storage_bar_default">Storage: Default (Available: %1$s)</string>
+    <string name="download_storage_bar_custom">Storage: %1$s (Available: %2$s)</string>
+    <string name="download_storage_bar_warning_permission">Storage permission not granted or revoked</string>
+    <string name="download_storage_bar_warning_missing">Custom download folder is unavailable or removed</string>
+    <string name="download_storage_bar_warning_low_space">Low storage space (Available: %1$s)</string>
+    <string name="download_storage_action_change">Change</string>
+    <string name="download_storage_action_fix">Fix</string>
+    <string name="download_storage_permission_denied">Storage permission denied, keeping previous download path</string>
+    <string name="download_storage_permission_settings_title">Storage permission required</string>
+    <string name="download_storage_permission_settings_message">Storage permission was permanently denied. Please enable it in app settings to use a custom download folder.</string>
+    <string name="download_storage_permission_go_settings">Open settings</string>
+    <string name="download_custom_path_canceled">Folder selection canceled, keeping previous download path</string>
+    <string name="download_custom_path_not_authorized">Failed to obtain persistent permission for the selected folder</string>
+    <string name="download_custom_path_not_writable">The selected folder is read-only or not writable</string>
+    <string name="download_custom_path_picker_unavailable">System folder picker is unavailable on this device</string>
+    <string name="download_recovery_dialog_title">Download folder unavailable</string>
+    <string name="download_recovery_message_permission">Storage permission for the custom download folder is missing or revoked. Re-authorize a folder or switch back to default app storage.</string>
+    <string name="download_recovery_message_missing_dir">The custom download folder was removed or the storage card is unmounted. Choose a folder again or switch back to default app storage.</string>
+    <string name="download_recovery_action_reauthorize">Re-authorize folder</string>
+    <string name="download_recovery_action_use_default">Use default path</string>
+    <string name="download_insufficient_space_title">Insufficient storage space</string>
+    <string name="download_insufficient_space_message">At least %1$s is required, but only %2$s is available. Please free up space or change the download path.</string>
+    <string name="download_insufficient_space_change_path">Change download path</string>
+    <string name="download_error_insufficient_storage">Insufficient storage space</string>
+    <string name="download_error_insufficient_storage_detail">Insufficient storage (need %1$s, available %2$s)</string>
+    <string name="download_error_storage_permission">Storage permission not granted or revoked</string>
+    <string name="download_error_storage_unavailable">Download folder or storage card is unavailable</string>
+    <string name="download_error_file_deleted_externally">Local file was deleted externally</string>
+    <string name="download_error_file_modified_externally">Local file was modified externally</string>
 </resources>

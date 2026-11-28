@@ -144,4 +144,97 @@ interface DownloadDao {
 
     @Query("DELETE FROM download_task WHERE episodeId = :episodeId")
     fun deleteByEpisodeId(episodeId: UUID)
+
+    @Query("SELECT * FROM download_task WHERE bangumiId = :bangumiId")
+    fun queryByBangumiId(bangumiId: UUID): List<DownloadTaskEntity>
+
+    @Query("SELECT DISTINCT storageRootUri FROM download_task WHERE storageRootUri IS NOT NULL")
+    fun queryDistinctCustomStorageUris(): List<String>
+
+    @Query(
+        "UPDATE download_task SET videoFileId = :videoFileId, sourceUrl = :sourceUrl, " +
+            "tempFilePath = :tempFilePath, storageRootUri = :storageRootUri, " +
+            "downloadedBytes = :downloadedBytes, fileLastModified = :fileLastModified, " +
+            "updatedAt = :updatedAt WHERE episodeId = :episodeId"
+    )
+    fun updateSourceAndStorage(
+        episodeId: UUID,
+        videoFileId: UUID?,
+        sourceUrl: String?,
+        tempFilePath: String?,
+        storageRootUri: String?,
+        downloadedBytes: Long,
+        fileLastModified: Long,
+        updatedAt: Long
+    )
+
+    @Query(
+        "UPDATE download_task SET downloadedBytes = :downloadedBytes, totalBytes = :totalBytes, " +
+            "fileLastModified = :fileLastModified, status = :status, errorMessage = :errorMessage, " +
+            "updatedAt = :updatedAt WHERE episodeId = :episodeId"
+    )
+    fun updateSnapshotAndStatus(
+        episodeId: UUID,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        fileLastModified: Long,
+        status: Int,
+        errorMessage: String?,
+        updatedAt: Long
+    )
+
+    @Query(
+        "UPDATE download_task SET downloadedBytes = :downloadedBytes, fileLastModified = :fileLastModified, " +
+            "status = :failedStatus, errorMessage = :errorMessage, updatedAt = :updatedAt " +
+            "WHERE episodeId = :episodeId AND status = :expectedStatus"
+    )
+    fun failWithSnapshotIfStatus(
+        episodeId: UUID,
+        expectedStatus: Int,
+        failedStatus: Int,
+        downloadedBytes: Long,
+        fileLastModified: Long,
+        errorMessage: String?,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        "UPDATE download_task SET status = :status, localFilePath = :localFilePath, " +
+            "storageRootUri = :storageRootUri, tempFilePath = NULL, downloadedBytes = :size, " +
+            "totalBytes = :size, fileLastModified = :fileLastModified, errorMessage = NULL, " +
+            "updatedAt = :updatedAt WHERE episodeId = :episodeId"
+    )
+    fun markCompletedWithStorage(
+        episodeId: UUID,
+        status: Int,
+        localFilePath: String,
+        storageRootUri: String?,
+        size: Long,
+        fileLastModified: Long,
+        updatedAt: Long
+    )
+
+    @Query(
+        "UPDATE download_task SET status = :failedStatus, localFilePath = NULL, tempFilePath = NULL, " +
+            "downloadedBytes = 0, fileLastModified = 0, errorMessage = :errorMessage, " +
+            "updatedAt = :updatedAt WHERE episodeId = :episodeId AND status = :expectedCompletedStatus"
+    )
+    fun invalidateCompletedToFailed(
+        episodeId: UUID,
+        expectedCompletedStatus: Int,
+        failedStatus: Int,
+        errorMessage: String?,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        "UPDATE download_task SET tempFilePath = NULL, downloadedBytes = 0, fileLastModified = 0, " +
+            "updatedAt = :updatedAt WHERE episodeId = :episodeId AND status IN (:pausedStatus, :failedStatus)"
+    )
+    fun resetCorruptedPartIfIdle(
+        episodeId: UUID,
+        pausedStatus: Int,
+        failedStatus: Int,
+        updatedAt: Long
+    ): Int
 }

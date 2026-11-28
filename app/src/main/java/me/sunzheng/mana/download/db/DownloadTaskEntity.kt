@@ -10,9 +10,10 @@ import me.sunzheng.mana.download.model.DownloadStatus
 import java.util.UUID
 
 /**
- * 下载任务持久化实体(架构设计文档 section 4.1, 表名 `download_task`, 一集一条记录).
+ * 下载任务持久化实体(架构设计文档 section 3.3.1, 表名 `download_task`, 一集一条记录).
  *
- * Room 版本 v7 -> v8, `MIGRATION_7_8` 的建表 SQL 与本实体的字段顺序/默认值严格一致.
+ * Room 版本 v7 -> v8(`MIGRATION_7_8`) -> v9(`MIGRATION_8_9`),
+ * 迁移 SQL 与本实体的字段类型/可空性/默认值严格一致.
  */
 @Parcelize
 @Entity(
@@ -81,7 +82,15 @@ data class DownloadTaskEntity(
     val createdAt: Long = 0,
 
     @ColumnInfo
-    val updatedAt: Long = 0
+    val updatedAt: Long = 0,
+
+    /** 自定义 SAF 根树 URI 字符串; null 表示默认应用专属目录(File 后端). */
+    @ColumnInfo
+    val storageRootUri: String? = null,
+
+    /** 文件/文档最近一次合法关闭写句柄时的真实 lastModified 毫秒快照; 0 表示历史任务或未落盘. */
+    @ColumnInfo(defaultValue = "0")
+    val fileLastModified: Long = 0L
 ) : Parcelable {
 
     val downloadStatus: DownloadStatus

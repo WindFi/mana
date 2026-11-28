@@ -140,4 +140,43 @@
     <string name="pref_description_download_concurrency">可选 1~5, 默认 2</string>
 
     <string name="download_concurrency_menu_title">并发数: %1$d</string>
+
+    <!-- Custom download path and storage recovery (MANA-12) -->
+    <string name="pref_title_download_path">下载保存路径</string>
+    <string name="download_menu_path">下载保存路径</string>
+    <string name="download_path_dialog_title">下载保存路径</string>
+    <string name="download_path_option_default">应用默认目录</string>
+    <string name="download_path_option_custom">自定义目录 (手机存储 / SD 卡)</string>
+    <string name="download_path_summary_default">应用默认目录 (可用: %1$s)</string>
+    <string name="download_path_summary_custom">自定义: %1$s (可用: %2$s)</string>
+    <string name="download_path_summary_invalid">%1$s (目录不可用, 点击处理)</string>
+    <string name="download_storage_bar_default">保存路径: 默认目录 (可用: %1$s)</string>
+    <string name="download_storage_bar_custom">保存路径: %1$s (可用: %2$s)</string>
+    <string name="download_storage_bar_warning_permission">存储权限未授予或已失效</string>
+    <string name="download_storage_bar_warning_missing">自定义下载目录不存在或不可用</string>
+    <string name="download_storage_bar_warning_low_space">存储空间不足 (可用: %1$s)</string>
+    <string name="download_storage_action_change">更改</string>
+    <string name="download_storage_action_fix">处理</string>
+    <string name="download_storage_permission_denied">未授予存储权限, 已保持原下载路径</string>
+    <string name="download_storage_permission_settings_title">需要存储权限</string>
+    <string name="download_storage_permission_settings_message">存储权限已被永久拒绝, 请前往系统应用设置开启权限后再选择自定义下载目录.</string>
+    <string name="download_storage_permission_go_settings">前往设置</string>
+    <string name="download_custom_path_canceled">已取消选择目录, 保持原下载路径</string>
+    <string name="download_custom_path_not_authorized">未获得所选目录的持久读写权限</string>
+    <string name="download_custom_path_not_writable">所选目录不可写, 请选择其他文件夹</string>
+    <string name="download_custom_path_picker_unavailable">当前系统不支持目录选择器, 将继续使用默认路径</string>
+    <string name="download_recovery_dialog_title">下载目录不可用</string>
+    <string name="download_recovery_message_permission">自定义下载目录的存储权限未授予或已被撤回. 您可以重新授权目录, 或切回应用默认目录并继续.</string>
+    <string name="download_recovery_message_missing_dir">自定义下载目录已丢失或存储卡未挂载. 您可以重新选择目录, 或切回应用默认目录并继续.</string>
+    <string name="download_recovery_action_reauthorize">重新授权</string>
+    <string name="download_recovery_action_use_default">切回默认路径并继续</string>
+    <string name="download_insufficient_space_title">存储空间不足</string>
+    <string name="download_insufficient_space_message">至少需要 %1$s 可用空间, 当前仅剩 %2$s. 请清理存储空间或更改下载路径.</string>
+    <string name="download_insufficient_space_change_path">更改下载路径</string>
+    <string name="download_error_insufficient_storage">存储空间不足</string>
+    <string name="download_error_insufficient_storage_detail">存储空间不足 (需要 %1$s, 可用 %2$s)</string>
+    <string name="download_error_storage_permission">未授权存储权限或权限已撤回</string>
+    <string name="download_error_storage_unavailable">下载目录或存储卡不可用</string>
+    <string name="download_error_file_deleted_externally">本地文件已被外部删除</string>
+    <string name="download_error_file_modified_externally">本地文件已被外部修改</string>
 </resources>
