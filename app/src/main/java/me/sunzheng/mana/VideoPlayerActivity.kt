@@ -52,6 +52,7 @@ import androidx.media3.ui.PlayerView
 import java.io.File
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.core.net.Status
@@ -74,6 +75,8 @@ import me.sunzheng.mana.core.net.v2.toUUID
 import me.sunzheng.mana.databinding.FragmentVideoPlayerBinding
 import me.sunzheng.mana.download.engine.DownloadRepository
 import me.sunzheng.mana.download.engine.LocalPlaybackResolver
+import me.sunzheng.mana.download.storage.CompletedFileVerification
+import me.sunzheng.mana.download.storage.DownloadStorageManager
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager.Global
 import me.sunzheng.mana.videoplayer.GestureActionListener
@@ -93,6 +96,7 @@ import java.util.Formatter
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Named
 
 @AndroidEntryPoint
 class VideoPlayerActivity @Inject constructor() : AppCompatActivity() {
@@ -169,6 +173,13 @@ class VideoPlayerFragment : Fragment() {
 
     @Inject
     lateinit var downloadRepository: DownloadRepository
+
+    @Inject
+    lateinit var downloadStorageManager: DownloadStorageManager
+
+    @Inject
+    @Named("downloadIo")
+    lateinit var downloadIoDispatcher: CoroutineDispatcher
 
     companion object {
 
@@ -288,9 +299,25 @@ class VideoPlayerFragment : Fragment() {
 
     // ------------------------- T7: 本地优先播放与双阶段回退 -------------------------
 
-    /** 会话级本地回退黑名单(绑定当前 Fragment 生命周期). */
+    /** 会话级本地回退黑名单(绑定当前 Fragment 生命周期, 支持 file:// 与 content:// 双协议). */
     private val localPlaybackResolver: LocalPlaybackResolver by lazy {
-        LocalPlaybackResolver { episodeId -> downloadRepository.findTask(episodeId) }
+        LocalPlaybackResolver(
+            taskLookup = { episodeId -> downloadRepository.findTask(episodeId) },
+            verifier = { task -> downloadStorageManager.verifyCompletedTask(task) },
+            uriResolver = { task -> downloadStorageManager.resolveCompletedUri(task) },
+            onInvalidated = { episodeId, verification ->
+                val deleted = verification is CompletedFileVerification.DeletedExternally
+                downloadRepository.onLocalFileExternallyInvalidated(episodeId, deleted)
+                val hostActivity = activity
+                if (hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+                    hostActivity.runOnUiThread {
+                        if (isAdded && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+                            hostActivity.showToast(R.string.download_fallback_to_online)
+                        }
+                    }
+                }
+            }
+        )
     }
 
     /** 当前正在用本地文件播放的剧集; null 表示走在线链路. */
@@ -1107,12 +1134,15 @@ class VideoPlayerFragment : Fragment() {
                 super.onPlayerError(error)
                 Log.e("VideoPlayerFragment", "Playback error occurred", error)
                 lastPlaybackError = error
-                // T7 双阶段回退: 本地 file:// 播放失败(文件截断/损坏)-> 不跳反馈页,
-                // 保位无缝回退原有在线播放 + 节点路由链路.
+                // T7 / MANA-12 双阶段回退: 本地 file:// 或 content:// 播放失败(文件截断/损坏)->
+                // 不跳反馈页, 异步核实并回退 Room 状态, 同时保位无缝回退在线播放 + 节点路由链路.
                 if (isLocalPlaybackError()) {
                     val episodeId = localPlaybackEpisodeId ?: currentEpisodeId()
                     val failedVideoFileId = localPlaybackVideoFileId
-                    episodeId?.let { localPlaybackResolver.markFallback(it) }
+                    episodeId?.let {
+                        localPlaybackResolver.markFallback(it)
+                        downloadRepository.onLocalPlaybackCorrupted(it)
+                    }
                     val state = SwitchState(
                         positionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L,
                         playWhenReady = true
@@ -1141,7 +1171,7 @@ class VideoPlayerFragment : Fragment() {
                     // 若仍未命中则挂起保位状态, 等待 fetchVideoFiles 返回后起播在线源.
                     pendingLocalFallback = PendingLocalFallback(episodeId, state, error)
                     viewLifecycleOwner.lifecycleScope.launch {
-                        val dbFiles = withContext(Dispatchers.IO) {
+                        val dbFiles = withContext(downloadIoDispatcher) {
                             database.videoFileDao().queryByEpisodeId(episodeId).orEmpty()
                         }
                         val pending = pendingLocalFallback
@@ -1191,8 +1221,8 @@ class VideoPlayerFragment : Fragment() {
     // ==================================== T7: 本地优先播放 ====================================
 
     /**
-     * 起播前本地探测(IO 线程, 不做主线程文件 IO):
-     * 命中 COMPLETED 且文件有效 -> 直接用 `file://` 起播并跳过在线节点路由;
+     * 起播前本地探测(@Named("downloadIo") 后台线程, 严禁主线程 Room/SAF 阻塞):
+     * 命中 COMPLETED 且文件有效 -> 直接用 `file://` 或 `content://` 起播并跳过在线节点路由;
      * 未命中/文件失效 -> 执行被挂起的在线起播.
      */
     private fun tryPlayLocal(episodeId: UUID, mediaDescriptionCompat: MediaDescriptionCompat?) {
@@ -1210,7 +1240,7 @@ class VideoPlayerFragment : Fragment() {
             pendingLocalFallback = null
         }
         viewLifecycleOwner.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(downloadIoDispatcher) {
                 val resolved = localPlaybackResolver.resolveLocalPlayback(episodeId)
                 val progress = if (resolved != null) viewModel.fetchWatchProgress(episodeId) else null
                 resolved to progress
@@ -1234,7 +1264,7 @@ class VideoPlayerFragment : Fragment() {
                 deferred?.invoke()
                 return@launch
             }
-            val file = resolved.file
+            val uri = resolved.uri
             val task = resolved.task
             deferredNetworkErrorToast = null
             pendingLocalFallback = null
@@ -1266,7 +1296,6 @@ class VideoPlayerFragment : Fragment() {
                 playbackStateManager?.updateWatchProgressEntity(watchProgress)
             }
             ensureWatchProgressTracking(description, watchProgress)
-            val uri = android.net.Uri.fromFile(file)
             if (mediaController != null) {
                 deferredOnlineStart = null
                 pendingLocalPlayback = null
@@ -1280,8 +1309,8 @@ class VideoPlayerFragment : Fragment() {
     }
 
     /**
-     * 多源片源列表手动切源: 校验所选片源是否命中本地已完成文件,
-     * 命中则保位切回本地 file://, 未命中则切到在线播放链路.
+     * 多源片源列表手动切源: 在 @Named("downloadIo") 后台线程校验所选片源是否命中本地已完成文件,
+     * 命中则保位切回本地 file:// 或 content://, 未命中则切到在线播放链路.
      */
     private fun handleManualSourceSwitch(videoFile: VideoFileEntity) {
         val episodeId = videoFile.episodeId ?: currentEpisodeId()
@@ -1306,17 +1335,16 @@ class VideoPlayerFragment : Fragment() {
         localProbePending = true
         deferredOnlineStart = null
         viewLifecycleOwner.lifecycleScope.launch {
-            val localFile = withContext(Dispatchers.IO) {
-                localPlaybackResolver.resolveLocalFile(episodeId, videoFile.id)
+            val localUri = withContext(downloadIoDispatcher) {
+                localPlaybackResolver.resolveLocalUri(episodeId, videoFile.id)
             }
             if (token != localProbeToken) return@launch
             localProbePending = false
-            if (localFile != null) {
-                val uri = android.net.Uri.fromFile(localFile)
+            if (localUri != null) {
                 val alreadySameLocal =
                     localPlaybackEpisodeId == episodeId &&
                         mediaController?.currentMediaItem?.localConfiguration?.uri?.toString() ==
-                        uri.toString()
+                        localUri.toString()
                 localPlaybackEpisodeId = episodeId
                 localPlaybackVideoFileId = videoFile.id
                 pendingLocalFallback = null
@@ -1326,9 +1354,9 @@ class VideoPlayerFragment : Fragment() {
                 if (mediaController != null) {
                     pendingLocalPlayback = null
                     pendingLocalSwitchState = null
-                    applyPlaybackUri(uri, switchState, currentMediaDescription)
+                    applyPlaybackUri(localUri, switchState, currentMediaDescription)
                 } else {
-                    pendingLocalPlayback = uri
+                    pendingLocalPlayback = localUri
                     pendingLocalSwitchState = switchState
                 }
             } else {
@@ -1468,9 +1496,11 @@ class VideoPlayerFragment : Fragment() {
         )
     }
 
-    /** 判定当前触发 onPlayerError 的媒体项是否为本地 file:// 文件. */
+    /** 判定当前触发 onPlayerError 的媒体项是否为本地 file:// 或 content:// 文件. */
     private fun isLocalPlaybackError(): Boolean =
-        mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme == "file"
+        LocalPlaybackResolver.isLocalPlaybackScheme(
+            mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme
+        )
 
     /** 当前集是否处于本地播放(含本地起播等待 controller 连接与本地探测中). */
     private fun currentPlaybackIsLocal(): Boolean {
@@ -1478,7 +1508,9 @@ class VideoPlayerFragment : Fragment() {
         val localId = localPlaybackEpisodeId
         if (localId != null && (currentId == null || localId == currentId)) {
             return pendingLocalPlayback != null ||
-                mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme == "file"
+                LocalPlaybackResolver.isLocalPlaybackScheme(
+                    mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme
+                )
         }
         if (localProbePending && (currentId == null || probedEpisodeId == currentId)) {
             return true
