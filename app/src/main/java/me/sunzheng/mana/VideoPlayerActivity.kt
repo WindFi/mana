@@ -92,12 +92,19 @@ import me.sunzheng.mana.videoplayer.StallDetector
 import me.sunzheng.mana.videoplayer.VideoPlaybackService
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
 import me.sunzheng.mana.videoplayer.VideoPlayerVideoModel
+import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
+import me.sunzheng.mana.videoplayer.floating.AppBackgroundTracker
+import me.sunzheng.mana.videoplayer.floating.DefaultFloatingWindowPreferences
+import me.sunzheng.mana.videoplayer.floating.FloatingWindowPreferences
+import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
+import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
 import java.util.Formatter
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Named
 
+@OptIn(UnstableApi::class)
 @AndroidEntryPoint
 class VideoPlayerActivity @Inject constructor() : AppCompatActivity() {
     companion object {
@@ -130,31 +137,62 @@ class VideoPlayerActivity @Inject constructor() : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val initialArgs = savedInstanceState?.getBundle("args") ?: intent?.extras
+        if (!hasValidSessionUuids(initialArgs)) {
+            Log.w("VideoPlayerActivity", "Missing or invalid session UUID extras, finishing safely")
+            finish()
+            return
+        }
         setContentView(R.layout.activity_video_player)
-        if (Build.VERSION.SDK_INT >= 26) {
-            if (resources.configuration.isScreenWideColorGamut) {
-                window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
-            }
+        if (Build.VERSION.SDK_INT >= 26 && resources.configuration.isScreenWideColorGamut) {
+            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
         }
         supportFragmentManager.beginTransaction()
             .replace(
                 R.id.fragment_container,
-                VideoPlayerFragment().apply { arguments = intent.extras })
+                VideoPlayerFragment().apply { arguments = initialArgs }
+            )
             .commit()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    override fun onStop() {
+        val playerFragment =
+            supportFragmentManager.findFragmentById(R.id.fragment_container) as? VideoPlayerFragment
+        playerFragment?.onHostPreStop(
+            hostFinishing = isFinishing,
+            hostChangingConfigurations = isChangingConfigurations
+        )
+        super.onStop()
+    }
+
+    override fun finish() {
+        AppBackgroundTracker.onPlayerSessionFinishing()
+        super.finish()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        // Notify Service to release resources when Activity is destroyed
-        // This ensures MediaController, MediaSession, and PlayerController are properly cleaned up
-        val releaseIntent = Intent(this, me.sunzheng.mana.videoplayer.VideoPlaybackService::class.java)
-        releaseIntent.action = me.sunzheng.mana.videoplayer.VideoPlaybackService.ACTION_RELEASE
-        startService(releaseIntent)
-        
-        // Stop the service after releasing resources
-        val stopIntent = Intent(this, me.sunzheng.mana.videoplayer.VideoPlaybackService::class.java)
-        stopIntent.action = me.sunzheng.mana.videoplayer.VideoPlaybackService.ACTION_STOP
-        stopService(stopIntent)
+        if (!isChangingConfigurations) {
+            AppBackgroundTracker.requestPlayerSessionRelease()
+            val stopIntent = Intent(this, VideoPlaybackService::class.java)
+            stopIntent.action = VideoPlaybackService.ACTION_STOP
+            stopService(stopIntent)
+        }
+    }
+
+    private fun hasValidSessionUuids(args: Bundle?): Boolean {
+        if (args == null) {
+            return false
+        }
+        val bangumiId = args.getString(KEY_BANGUMI_ID_STR)
+        val episodeId = args.getString(KEY_EPISODE_ID_STR)
+        return PlaybackSessionSnapshot.isValidUuid(bangumiId) &&
+            PlaybackSessionSnapshot.isValidUuid(episodeId)
     }
 }
 
@@ -220,6 +258,14 @@ class VideoPlayerFragment : Fragment() {
     }
 
     lateinit var binding: FragmentVideoPlayerBinding
+
+    private val floatingWindowPreferences: FloatingWindowPreferences by lazy {
+        DefaultFloatingWindowPreferences(requireContext().applicationContext)
+    }
+
+    private val overlayPermissionChecker: OverlayPermissionChecker by lazy {
+        AndroidOverlayPermissionHelper(requireContext().applicationContext)
+    }
 
     /**
      * Media session manager for connecting to VideoPlaybackService.
@@ -466,6 +512,11 @@ class VideoPlayerFragment : Fragment() {
         viewModel.mediaDescritionLiveData.observe(viewLifecycleOwner) { mediaDescriptionCompat ->
             currentMediaDescription = mediaDescriptionCompat
             val episodeId = episodeIdOf(mediaDescriptionCompat)
+            reportActiveSessionSnapshot(
+                bangumiId = viewModel.bangumiId,
+                episodeId = episodeId?.toString(),
+                position = viewModel.position.value ?: 0
+            )
             if (episodeId != null && episodeId != probedEpisodeId) {
                 probedEpisodeId = episodeId
                 tryPlayLocal(episodeId, mediaDescriptionCompat)
@@ -501,9 +552,12 @@ class VideoPlayerFragment : Fragment() {
         var bundle = savedInstanceState?.getBundle("args") ?: requireArguments()
         // Get bangumiId from bundle (will be updated from episodeEntity when episode loads)
         val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
+        val initialEpisodeIdRaw = bundle.getString(KEY_EPISODE_ID_STR, "")
+        val initialPosition = bundle.getInt(KEY_POSITION_INT, 0)
         viewModel.bangumiId = initialBangumiId
+        reportActiveSessionSnapshot(initialBangumiId, initialEpisodeIdRaw, initialPosition)
         // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
-        val initialEpisodeId: UUID? = bundle.getString(KEY_EPISODE_ID_STR, "")
+        val initialEpisodeId: UUID? = initialEpisodeIdRaw
             ?.takeIf { it.isNotBlank() }
             ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         initialEpisodeId?.let { episodeId ->
@@ -617,6 +671,7 @@ class VideoPlayerFragment : Fragment() {
 
                 // Update tracking when episode changes
                 val episodeId = episodeIdOf(model)
+                reportActiveSessionSnapshot(viewModel.bangumiId, episodeId?.toString(), position)
                 val progress = viewModel.watchProgressLiveData?.value
                     ?.takeIf { episodeId != null && it.episodeId == episodeId }
                 ensureWatchProgressTracking(model, progress)
@@ -821,18 +876,44 @@ class VideoPlayerFragment : Fragment() {
             .getBoolean(getString(R.string.pref_key_background_playback), false)
     }
 
+    internal fun onHostPreStop(
+        hostFinishing: Boolean,
+        hostChangingConfigurations: Boolean
+    ) {
+        if (!::binding.isInitialized) {
+            return
+        }
+        val allowBackground = isBackgroundPlaybackEnabled()
+        if (!allowBackground || hostFinishing || hostChangingConfigurations) {
+            return
+        }
+        val canDraw = overlayPermissionChecker.canDrawOverlays()
+        if (floatingWindowPreferences.isEffectiveFloatingWindowEnabled(canDraw)) {
+            binding.player.player = null
+        }
+    }
+
+    private fun reportActiveSessionSnapshot(
+        bangumiId: String?,
+        episodeId: String?,
+        position: Int
+    ) {
+        val snapshot = PlaybackSessionSnapshot(
+            bangumiId = bangumiId.orEmpty(),
+            episodeId = episodeId.orEmpty(),
+            position = position.coerceAtLeast(0)
+        )
+        if (snapshot.isValid()) {
+            AppBackgroundTracker.onPlayerSessionActive(snapshot)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        val allowBackground = isBackgroundPlaybackEnabled()
-        if (allowBackground) {
-            // If background playback is enabled, playback may already be continuing
-            // Reconnect to service if needed, and ensure playback continues
-            mediaController?.playWhenReady = true
-        } else {
-            // If background playback is disabled, check if auto-play should trigger
-            // Auto-play should only trigger once when player becomes ready (handled in listener)
-            // Here we just ensure we don't interfere with auto-play logic
-            // If player is already ready and hasn't auto-played yet, the listener will handle it
+        mediaController?.let { controller ->
+            if (::binding.isInitialized && binding.player.player !== controller) {
+                binding.player.player = controller
+            }
         }
     }
 
@@ -2138,7 +2219,19 @@ class VideoPlayerFragment : Fragment() {
     }
 
     private fun playState() {
-        viewModel.isPlaying.postValue(viewModel.isPlaying.value?.not())
+        val controller = mediaController
+        if (controller == null) {
+            viewModel.isPlaying.postValue(viewModel.isPlaying.value?.not())
+            return
+        }
+        if (controller.isPlaying || controller.playWhenReady) {
+            viewModel.isPlaying.postValue(false)
+            return
+        }
+        if (controller.playbackState == Player.STATE_ENDED) {
+            controller.seekTo(0L)
+        }
+        viewModel.isPlaying.postValue(true)
     }
 
     /**
