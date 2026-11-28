@@ -33,12 +33,16 @@ import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.core.net.v2.loadUrl
 import me.sunzheng.mana.core.net.v2.showToast
 import me.sunzheng.mana.databinding.FragmentBangumidetailsBinding
+import me.sunzheng.mana.download.engine.DownloadRepository
 import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.download.storage.StoragePermissionGate
 import me.sunzheng.mana.download.ui.DownloadManagerActivity
 import me.sunzheng.mana.download.ui.DownloadNotificationPermission
+import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.utils.ArrarysResourceUtils
 import me.sunzheng.mana.utils.PreferenceManager
 import java.util.UUID
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class BangumiDetailsFragment : Fragment() {
@@ -57,6 +61,14 @@ class BangumiDetailsFragment : Fragment() {
     var sharedPreferences: SharedPreferences? = null
 
     lateinit var binding: FragmentBangumidetailsBinding
+
+    @Inject
+    lateinit var downloadRepository: DownloadRepository
+
+    @Inject
+    lateinit var storagePermissionGate: StoragePermissionGate
+
+    private lateinit var downloadPathController: DownloadPathController
 
     val viewModel by viewModels<BangumiDetailsViewModel>()
     lateinit var args: Bundle
@@ -83,6 +95,11 @@ class BangumiDetailsFragment : Fragment() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        downloadPathController = DownloadPathController(
+            fragment = this,
+            repository = downloadRepository,
+            permissionGate = storagePermissionGate
+        )
         sharedPreferences = requireActivity().getSharedPreferences(
             PreferenceManager.Global.STR_SP_NAME,
             Context.MODE_PRIVATE
@@ -140,6 +157,11 @@ class BangumiDetailsFragment : Fragment() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        bangumiEntity?.id?.let { viewModel.reconcileDownloads(it) }
+    }
+
     override fun onDestroyView() {
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroyView()
@@ -162,14 +184,23 @@ class BangumiDetailsFragment : Fragment() {
     }
 
     private fun onDownloadClicked(episode: EpisodeEntity, task: DownloadTaskEntity?) {
-        if (task?.downloadStatus == DownloadStatus.COMPLETED) {
+        val status = task?.downloadStatus ?: DownloadStatus.NOT_STARTED
+        if (status == DownloadStatus.COMPLETED) {
             openPlayer(episode.id, positionOf(episode.id))
+            return
+        }
+        val bangumi = bangumiEntity ?: return
+        if (status == DownloadStatus.PENDING || status == DownloadStatus.DOWNLOADING) {
+            viewModel.toggleDownload(episode, bangumi)
             return
         }
         val hostActivity = activity ?: return
         DownloadNotificationPermission.ensure(hostActivity)
-        val bangumi = bangumiEntity ?: return
-        viewModel.toggleDownload(episode, bangumi)
+        downloadPathController.runWithPrecheck(listOfNotNull(task)) {
+            if (isAdded) {
+                viewModel.toggleDownload(episode, bangumi)
+            }
+        }
     }
 
     private fun positionOf(episodeId: UUID): Int {

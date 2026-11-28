@@ -6,6 +6,10 @@
         android:title="@string/download_menu_concurrency"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_download_path"
+        android:title="@string/download_menu_path"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_download_start_all"
         android:title="@string/download_menu_start_all"
         app:showAsAction="never" />

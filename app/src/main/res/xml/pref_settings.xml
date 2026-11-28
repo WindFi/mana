@@ -31,6 +31,11 @@
         android:summary="@string/pref_description_download_concurrency"
         android:title="@string/pref_title_download_concurrency"
         app:singleLineTitle="true" />
+    <Preference
+        android:key="@string/pref_key_download_path"
+        android:persistent="false"
+        android:title="@string/pref_title_download_path"
+        app:singleLineTitle="true" />
     <ListPreference
         android:dialogTitle="@string/title_theme"
         app:defaultValue="0"
