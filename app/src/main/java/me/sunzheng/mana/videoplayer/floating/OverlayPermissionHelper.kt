@@ -8,12 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
+import androidx.annotation.RequiresApi
 import androidx.core.net.toUri
 import me.sunzheng.mana.VideoPlayerActivity
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
@@ -125,12 +127,30 @@ class AndroidOverlayPermissionHelper(
         return baseContext
     }
 
-    @SuppressLint("UnspecifiedImmutableFlag")
     override fun buildSessionActivityPendingIntent(snapshot: PlaybackSessionSnapshot?): PendingIntent? {
         if (snapshot == null || !snapshot.isValid()) {
             return null
         }
+        return buildSessionPendingIntent(buildPlayerIntent(snapshot))
+    }
+
+    override fun launchPlayerActivityFromBackground(snapshot: PlaybackSessionSnapshot?): Boolean {
+        if (snapshot == null || !snapshot.isValid()) {
+            return false
+        }
         val playerIntent = buildPlayerIntent(snapshot)
+        val pendingIntent = buildSessionPendingIntent(playerIntent)
+        if (pendingIntent != null && sendSessionPendingIntent(pendingIntent)) {
+            return true
+        }
+        return runCatching {
+            appContext.startActivity(playerIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("UnspecifiedImmutableFlag")
+    private fun buildSessionPendingIntent(playerIntent: Intent): PendingIntent? {
         val flags = FloatingWindowCompat.resolvePendingIntentFlags(Build.VERSION.SDK_INT)
         return PendingIntent.getActivity(
             appContext,
@@ -140,49 +160,32 @@ class AndroidOverlayPermissionHelper(
         )
     }
 
-    override fun launchPlayerActivityFromBackground(snapshot: PlaybackSessionSnapshot?): Boolean {
-        if (snapshot == null || !snapshot.isValid()) {
-            return false
-        }
-        val playerIntent = buildPlayerIntent(snapshot)
-        val pendingIntent = buildSessionActivityPendingIntent(snapshot)
-        if (pendingIntent != null) {
-            val sent = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val options = ActivityOptions.makeBasic()
-                    if (Build.VERSION.SDK_INT >= 36) {
-                        options.setPendingIntentBackgroundActivityStartMode(
-                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        options.setPendingIntentBackgroundActivityStartMode(
-                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        )
-                    }
-                    pendingIntent.send(
-                        appContext,
-                        0,
-                        null,
-                        null,
-                        null,
-                        null,
-                        options.toBundle()
-                    )
-                } else {
-                    pendingIntent.send()
-                }
-                true
-            }.getOrDefault(false)
-            if (sent) {
-                return true
-            }
-        }
-
+    private fun sendSessionPendingIntent(pendingIntent: PendingIntent): Boolean {
         return runCatching {
-            appContext.startActivity(playerIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val optionsBundle = buildBackgroundActivityStartOptions()
+                pendingIntent.send(appContext, 0, null, null, null, null, optionsBundle)
+            } else {
+                pendingIntent.send()
+            }
             true
         }.getOrDefault(false)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun buildBackgroundActivityStartOptions(): Bundle {
+        val options = ActivityOptions.makeBasic()
+        if (Build.VERSION.SDK_INT >= 36) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            )
+        }
+        return options.toBundle()
     }
 
     override fun readSafeBounds(windowManager: WindowManager): SafeBounds {
