@@ -89,6 +89,16 @@ object VideoPlayerConfig {
      * SharedPreferences key for auto-play setting.
      */
     const val PREF_KEY_AUTOPLAY = "isAutoplay"
+
+    /**
+     * SharedPreferences key for background playback setting.
+     */
+    const val PREF_KEY_BACKGROUND_PLAYBACK = "background_playback"
+
+    /**
+     * SharedPreferences key for floating window playback setting.
+     */
+    const val PREF_KEY_FLOATING_WINDOW = "floating_window_playback"
     
     // ==================== Media Session ====================
     
