@@ -4,11 +4,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import me.sunzheng.mana.download.storage.CompletedFileResult
+import me.sunzheng.mana.download.storage.DownloadSpacePolicy
+import me.sunzheng.mana.download.storage.DownloadTarget
+import me.sunzheng.mana.download.storage.FileDownloadTarget
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Named
@@ -18,18 +21,16 @@ import javax.inject.Singleton
 class DownloadHttpException(val code: Int) : IOException("unexpected HTTP status $code")
 
 /**
- * HTTP `Range` 断点续传引擎(架构设计文档 section 5.2-2).
+ * HTTP `Range` 断点续传引擎(架构设计文档 section 3.3.4 / T4).
  *
- * - 以磁盘 `.part` 真实长度作为续传 offset, 配合 `Range` / `If-Range` 请求;
+ * - 面向 [DownloadTarget] 抽象支持默认 `File` 与自定义 SAF 双后端, 同时保留 `File` 参数重载兼容既有调用;
+ * - 以底层 `.part` 真实长度作为续传 offset, 配合 `Range` / `If-Range` 请求;
  * - `206` 追加写, `200` 从 0 覆盖写, `416` 满额判定或清坏重下一次;
- * - 32 KB 缓冲区流式写盘, 进度回调按 `>= 250ms` 或 `>= 1%` 节流;
- * - 正常结束后校验文件长度并原子重命名为正式媒体文件;
- * - 取消 / 失败时**保留** `.part`, 下次可继续.
- *
- * 取消语义(CRer 阻塞项 2): OkHttp 的 `execute()` / socket `read` 是阻塞的, 协程取消
- * 不会自动打断它(最长要等 `readTimeout`). 因此所有请求都经 [executeCancellable] 执行:
- * 当前 Job 完成时立刻 `call.cancel()`, 把阻塞读立即唤醒, 并用 [ensureActive] 把随之
- * 产生的 `IOException` 还原成 `CancellationException`, 避免被上层误记为下载失败.
+ * - 收到 `206` / `200` 响应头算出真实总长后立即执行 [DownloadSpacePolicy.checkPreflight] 空间核算;
+ * - 32 KB 缓冲区流式写盘: 未知长度流每写 4 MB 执行 [DownloadSpacePolicy.checkMidStream],
+ *   进度节流点(`>= 250ms` 或 `>= 1%`)实时校验 `.part` 未被第三方删改;
+ * - 正常结束后经 [DownloadTarget.finalizeToCompleted] 校验并原子转正;
+ * - 取消 / 空间不足 / 权限异常时保留 `.part`, 下次可续传.
  */
 @Singleton
 class HttpRangeDownloader @Inject constructor(
@@ -48,6 +49,9 @@ class HttpRangeDownloader @Inject constructor(
             Regex(CONTENT_RANGE_UNSATISFIED, RegexOption.IGNORE_CASE)
     }
 
+    /**
+     * 兼容既有调用点与存量单测的 `File` 重载, 内部委托给 [FileDownloadTarget].
+     */
     suspend fun download(
         url: String,
         partFile: File,
@@ -56,20 +60,41 @@ class HttpRangeDownloader @Inject constructor(
         savedLastModified: String?,
         onMetadataResolved: (totalBytes: Long, etag: String?, lastModified: String?) -> Unit,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): File = withContext(Dispatchers.IO) {
-        partFile.parentFile?.mkdirs()
-        finalFile.parentFile?.mkdirs()
+    ): File {
+        val result = download(
+            url = url,
+            target = FileDownloadTarget(partFile = partFile, finalFile = finalFile),
+            savedEtag = savedEtag,
+            savedLastModified = savedLastModified,
+            onMetadataResolved = onMetadataResolved,
+            onProgress = onProgress
+        )
+        return File(result.finalLocation)
+    }
 
+    /**
+     * 面向 [DownloadTarget] 的主下载入口(支持默认 `File` 与自定义 SAF 双后端).
+     */
+    suspend fun download(
+        url: String,
+        target: DownloadTarget,
+        savedEtag: String?,
+        savedLastModified: String?,
+        activePeersRemainingBytes: () -> Long = { 0L },
+        onMetadataResolved: (totalBytes: Long, etag: String?, lastModified: String?) -> Unit,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): CompletedFileResult = withContext(Dispatchers.IO) {
         var forceFullRestart = false
         var attempt = 0
         while (true) {
             attempt++
             if (attempt > 2) throw IOException("download retry exhausted")
 
-            if (forceFullRestart && partFile.exists()) {
-                partFile.delete()
+            if (forceFullRestart) {
+                target.deletePart()
             }
-            val offset = if (partFile.exists()) partFile.length() else 0L
+            val currentSnapshot = target.currentPartSnapshot()
+            val offset = if (currentSnapshot.exists) currentSnapshot.length else 0L
 
             val requestBuilder = Request.Builder().url(url).get()
             if (offset > 0L) {
@@ -96,9 +121,18 @@ class HttpRangeDownloader @Inject constructor(
                         val lastModified = response.header("Last-Modified") ?: savedLastModified
                         verifiedTotal = total
                         onMetadataResolved(total, etag, lastModified)
-                        streamToPartFile(
-                            body.byteStream(),
-                            partFile,
+
+                        val remaining = if (total > 0L) (total - offset).coerceAtLeast(0L) else 0L
+                        DownloadSpacePolicy.checkPreflight(
+                            availableBytes = target.queryAvailableBytes(),
+                            knownRemainingBytes = remaining,
+                            activePeersRemainingBytes = activePeersRemainingBytes(),
+                            migrationBytes = 0L
+                        )
+
+                        streamToPart(
+                            input = body.byteStream(),
+                            target = target,
                             append = true,
                             initialBytes = offset,
                             totalBytes = total,
@@ -108,16 +142,24 @@ class HttpRangeDownloader @Inject constructor(
                     }
 
                     200 -> {
-                        // 服务端不支持分段(或文件已更新): 从 0 覆盖写, 避免拼接损坏.
+                        // 服务端不支持分段(或文件已更新): 先核空间再从 0 覆盖写, 空间不足时完好保留原 .part.
                         val body = response.body() ?: throw IOException("empty 200 body")
                         val total = body.contentLength().takeIf { it > 0L } ?: UNKNOWN_TOTAL_BYTES
                         val etag = response.header("ETag") ?: savedEtag
                         val lastModified = response.header("Last-Modified") ?: savedLastModified
                         verifiedTotal = total
                         onMetadataResolved(total, etag, lastModified)
-                        streamToPartFile(
-                            body.byteStream(),
-                            partFile,
+
+                        DownloadSpacePolicy.checkPreflight(
+                            availableBytes = target.queryAvailableBytes(),
+                            knownRemainingBytes = total,
+                            activePeersRemainingBytes = activePeersRemainingBytes(),
+                            migrationBytes = 0L
+                        )
+
+                        streamToPart(
+                            input = body.byteStream(),
+                            target = target,
                             append = false,
                             initialBytes = 0L,
                             totalBytes = total,
@@ -128,7 +170,8 @@ class HttpRangeDownloader @Inject constructor(
 
                     416 -> {
                         val total = parseUnsatisfiedTotal(response.header("Content-Range"))
-                        if (total > 0L && partFile.exists() && partFile.length() >= total) {
+                        val snap = target.currentPartSnapshot()
+                        if (total > 0L && snap.exists && snap.length >= total) {
                             verifiedTotal = total
                             // 校验值优先取本次响应(可能已刷新), 缺失再回退旧值;
                             // 否则续传时携带的 If-Range 可能永远停留在一个过期值上.
@@ -137,7 +180,7 @@ class HttpRangeDownloader @Inject constructor(
                                 response.header("ETag") ?: savedEtag,
                                 response.header("Last-Modified") ?: savedLastModified
                             )
-                            onProgress(partFile.length(), total)
+                            onProgress(snap.length, total)
                         } else {
                             needFullRestart = true
                         }
@@ -152,15 +195,16 @@ class HttpRangeDownloader @Inject constructor(
                 continue
             }
 
-            val partLength = if (partFile.exists()) partFile.length() else 0L
+            val completedSnapshot = target.currentPartSnapshot()
+            val partLength = if (completedSnapshot.exists) completedSnapshot.length else 0L
             if (verifiedTotal > 0L && partLength != verifiedTotal) {
                 throw IOException("incomplete download: $partLength/$verifiedTotal")
             }
-            if (!partFile.exists() || partLength <= 0L) {
+            if (!completedSnapshot.exists || partLength <= 0L) {
                 throw IOException("empty download result")
             }
             onProgress(partLength, if (verifiedTotal > 0L) verifiedTotal else partLength)
-            return@withContext atomicMove(partFile, finalFile)
+            return@withContext target.finalizeToCompleted(verifiedTotal)
         }
         @Suppress("UNREACHABLE_CODE")
         throw IllegalStateException("unreachable")
@@ -168,15 +212,6 @@ class HttpRangeDownloader @Inject constructor(
 
     /**
      * 执行一次 OkHttp 调用及其响应体的阻塞读写, 并把"协程取消"翻译成 `Call.cancel()`.
-     *
-     * 实现要点(CRer 阻塞项 2): `Job.invokeOnCompletion` 只在 Job **结束**时才回调,
-     * 无法在取消发生时中断阻塞读; 而 [suspendCancellableCoroutine] 的 continuation 在
-     * `initCancellability()` 阶段就注册为父 Job 的子节点, Job 取消会**同步**触发
-     * `invokeOnCancellation`, 所以即使当前线程正阻塞在 socket `read` 上,
-     * `call.cancel()` 也能立刻把读唤醒.
-     *
-     * 阻塞读返回后统一用 [CancellableContinuation.isActive] 判定:
-     * 已取消就还原成 `CancellationException`, 避免把"取消"记成下载失败.
      */
     private suspend fun <T> executeCancellable(
         request: Request,
@@ -194,7 +229,7 @@ class HttpRangeDownloader @Inject constructor(
             continuation.resumeWith(Result.success(result))
         } catch (e: Throwable) {
             // 取消诱导的 IO 异常 / CancellationException 一律按取消语义结束, 不记失败.
-            if (continuation.isCancelled) {
+            if (continuation.isCancelled || e is CancellationException) {
                 continuation.cancel(e)
             } else {
                 continuation.resumeWith(Result.failure(e))
@@ -203,30 +238,32 @@ class HttpRangeDownloader @Inject constructor(
     }
 
     /**
-     * 32 KB 缓冲流式写盘(阻塞实现, 运行在 `Dispatchers.IO`).
-     *
-     * 写盘前, 写盘后, 回调进度前都检查 [isActive]: 取消一旦发生就立刻停手,
-     * 不再写 `.part`, 也不再回写进度(否则暂停态会被迟到回调写回 DOWNLOADING).
+     * 32 KB 缓冲流式写盘(阻塞实现, 运行在 IO 线程):
+     * - 未知总长流每累计写入 4 MB 复检 32 MB 安全水位;
+     * - 每次进度节流点调用 [me.sunzheng.mana.download.storage.PartWriteSession.checkAliveAndIntegrity]
+     *   实时检测第三方删改 `.part`.
      */
-    private fun streamToPartFile(
+    private fun streamToPart(
         input: java.io.InputStream,
-        partFile: File,
+        target: DownloadTarget,
         append: Boolean,
         initialBytes: Long,
         totalBytes: Long,
         isActive: () -> Boolean,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ) {
-        var written = if (append) initialBytes else 0L
+        val startOffset = if (append) initialBytes else 0L
+        var written = startOffset
         var lastCallbackAt = 0L
         var lastPercent = -1
+        var bytesSinceSpaceCheck = 0L
         val buffer = ByteArray(BUFFER_SIZE)
 
         fun checkActive() {
             if (!isActive()) throw CancellationException("download cancelled")
         }
 
-        FileOutputStream(partFile, append).use { output ->
+        target.openPartSession(append = append, expectedOffset = startOffset).use { session ->
             input.use { stream ->
                 while (true) {
                     checkActive()
@@ -234,23 +271,45 @@ class HttpRangeDownloader @Inject constructor(
                     if (read == -1) break
                     // 取消可能就发生在上面这次阻塞读期间: 读返回后立刻检查.
                     checkActive()
-                    output.write(buffer, 0, read)
-                    written += read
+                    val nextWritten = written + read
                     val percent =
-                        if (totalBytes > 0L) ((written * 100L) / totalBytes).toInt() else -1
+                        if (totalBytes > 0L) ((nextWritten * 100L) / totalBytes).toInt() else -1
                     val now = System.currentTimeMillis()
-                    val finished = totalBytes > 0L && written >= totalBytes
-                    if (now - lastCallbackAt >= PROGRESS_INTERVAL_MS ||
+                    val finished = totalBytes > 0L && nextWritten >= totalBytes
+                    val shouldThrottleEmit = now - lastCallbackAt >= PROGRESS_INTERVAL_MS ||
                         percent != lastPercent ||
                         finished
-                    ) {
-                        output.flush()
+
+                    // 写盘前在节流点核验底层 .part 存活与长度, 防止外部截断后非追加句柄写入制造稀疏空洞.
+                    if (shouldThrottleEmit && written > startOffset) {
+                        session.checkAliveAndIntegrity(written)
+                    }
+
+                    session.write(buffer, 0, read)
+                    written = nextWritten
+
+                    if (totalBytes <= UNKNOWN_TOTAL_BYTES) {
+                        bytesSinceSpaceCheck += read
+                        if (bytesSinceSpaceCheck >= DownloadSpacePolicy.STREAM_SPACE_CHECK_BYTES) {
+                            bytesSinceSpaceCheck = 0L
+                            session.flush()
+                            checkActive()
+                            DownloadSpacePolicy.checkMidStream(target.queryAvailableBytes())
+                        }
+                    }
+
+                    if (shouldThrottleEmit) {
+                        session.flush()
                         checkActive()
+                        session.checkAliveAndIntegrity(written)
                         onProgress(written, totalBytes)
                         lastCallbackAt = now
                         lastPercent = percent
                     }
                 }
+                session.flush()
+                checkActive()
+                session.checkAliveAndIntegrity(written)
             }
         }
     }
@@ -265,16 +324,4 @@ class HttpRangeDownloader @Inject constructor(
             ?.toLongOrNull()
             ?.takeIf { it > 0L }
             ?: UNKNOWN_TOTAL_BYTES
-
-    private fun atomicMove(partFile: File, finalFile: File): File {
-        if (finalFile.exists() && !finalFile.delete()) {
-            throw IOException("cannot delete existing target ${finalFile.name}")
-        }
-        if (partFile.renameTo(finalFile)) return finalFile
-        // 某些文件系统(外置存储)rename 会失败, 退化为复制后删除.
-        partFile.copyTo(finalFile, overwrite = true)
-        // Android 进程没有 JVM 退出钩子, deleteOnExit() 永远不会执行, 直接删.
-        partFile.delete()
-        return finalFile
-    }
 }

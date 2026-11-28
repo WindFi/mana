@@ -6,20 +6,32 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.sunzheng.mana.download.net.HttpRangeDownloader
+import me.sunzheng.mana.download.storage.DownloadSpacePolicy
+import me.sunzheng.mana.download.storage.DownloadTarget
+import me.sunzheng.mana.download.storage.ExternalFileTamperedException
+import me.sunzheng.mana.download.storage.FileDownloadTarget
+import me.sunzheng.mana.download.storage.InsufficientStorageClassifier
+import me.sunzheng.mana.download.storage.InsufficientStorageException
+import me.sunzheng.mana.download.storage.PartWriteSession
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -280,6 +292,278 @@ class HttpRangeDownloaderTest {
         assertTrue(reportedProgressTotals.none { it < 0L })
         assertEquals(full.size.toLong(), reportedProgressTotals.last())
         assertArrayEquals(full, downloaded.readBytes())
+    }
+
+    @Test(timeout = 20_000)
+    fun `response header preflight blocks insufficient space and preserves existing part`() {
+        val full = content(200_000)
+        val offset = 40_000
+        val prefix = full.copyOfRange(0, offset)
+        val part = partFile()
+        part.writeBytes(prefix)
+
+        serve { _, output ->
+            val rest = full.copyOfRange(offset, full.size)
+            output.writeResponse(
+                status = 206,
+                headers = mapOf(
+                    "Content-Range" to "bytes $offset-${full.size - 1}/${full.size}",
+                    "ETag" to "\"v1\""
+                ),
+                body = rest
+            )
+        }
+
+        val lowSpaceBytes = 10L * 1024L * 1024L
+        val target = FileDownloadTarget(
+            partFile = part,
+            finalFile = finalFile(),
+            availableBytesProvider = { lowSpaceBytes }
+        )
+
+        try {
+            runBlocking {
+                downloader.download(
+                    url = urlRef.get(),
+                    target = target,
+                    savedEtag = null,
+                    savedLastModified = null,
+                    onMetadataResolved = { _, _, _ -> },
+                    onProgress = { _, _ -> }
+                )
+            }
+            fail("Expected InsufficientStorageException on response header preflight")
+        } catch (e: InsufficientStorageException) {
+            assertEquals(lowSpaceBytes, e.availableBytes)
+            assertTrue(e.requiredBytes > lowSpaceBytes)
+        }
+
+        assertTrue("Existing .part must be preserved on low space preflight", part.exists())
+        assertArrayEquals(prefix, part.readBytes())
+        assertFalse(finalFile().exists())
+    }
+
+    @Test(timeout = 30_000)
+    fun `unknown length stream triggers 4MB mid stream low space check and keeps part`() {
+        val totalStreamSize = (5L * 1024L * 1024L).toInt()
+        val chunk = ByteArray(64 * 1024) { 0x3A }
+        val part = partFile()
+        val availableBytes = AtomicLong(100L * 1024L * 1024L)
+
+        serve { _, output ->
+            val headers = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Connection: close\r\n")
+                append("Transfer-Encoding: chunked\r\n\r\n")
+            }
+            output.write(headers.toByteArray(Charsets.ISO_8859_1))
+            var sent = 0
+            while (sent < totalStreamSize) {
+                val len = minOf(chunk.size, totalStreamSize - sent)
+                output.write("${Integer.toHexString(len)}\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.write(chunk, 0, len)
+                output.write("\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+                sent += len
+            }
+            output.write("0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+        }
+
+        val target = FileDownloadTarget(
+            partFile = part,
+            finalFile = finalFile(),
+            availableBytesProvider = {
+                // 写入超过 3 MB 后模拟剩余空间跌破 32 MB 安全水位, 触发 4 MB 流式巡检拦截
+                if (part.exists() && part.length() >= 3L * 1024L * 1024L) {
+                    10L * 1024L * 1024L
+                } else {
+                    availableBytes.get()
+                }
+            }
+        )
+
+        try {
+            runBlocking {
+                downloader.download(
+                    url = urlRef.get(),
+                    target = target,
+                    savedEtag = null,
+                    savedLastModified = null,
+                    onMetadataResolved = { _, _, _ -> },
+                    onProgress = { _, _ -> }
+                )
+            }
+            fail("Expected InsufficientStorageException during 4MB unknown-length space check")
+        } catch (e: InsufficientStorageException) {
+            assertEquals(DownloadSpacePolicy.SAFETY_RESERVE_BYTES, e.requiredBytes)
+            assertEquals(10L * 1024L * 1024L, e.availableBytes)
+        }
+
+        assertTrue(part.exists())
+        assertTrue(
+            "Part file should keep >= 4MB already written bytes, got ${part.length()}",
+            part.length() >= DownloadSpacePolicy.STREAM_SPACE_CHECK_BYTES
+        )
+        assertTrue(part.length() < totalStreamSize.toLong())
+        assertFalse(finalFile().exists())
+    }
+
+    @Test(timeout = 20_000)
+    fun `mid stream ENOSPC write failure preserves already written part bytes`() {
+        val full = content(200_000)
+        val part = partFile()
+        val failAfterBytes = 64 * 1024L
+
+        serve { _, output ->
+            output.writeResponse(status = 200, body = full)
+        }
+
+        val delegate = FileDownloadTarget(
+            partFile = part,
+            finalFile = finalFile(),
+            availableBytesProvider = { 500L * 1024L * 1024L }
+        )
+        val enospcTarget = object : DownloadTarget by delegate {
+            override fun openPartSession(append: Boolean, expectedOffset: Long): PartWriteSession {
+                val baseSession = delegate.openPartSession(append, expectedOffset)
+                return object : PartWriteSession by baseSession {
+                    private var writtenCount = 0L
+
+                    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                        val remainingAllowed = failAfterBytes - writtenCount
+                        if (remainingAllowed <= 0L) {
+                            throw IOException("write failed: ENOSPC (No space left on device)")
+                        }
+                        val toWrite = minOf(length.toLong(), remainingAllowed).toInt()
+                        baseSession.write(buffer, offset, toWrite)
+                        writtenCount += toWrite
+                        if (toWrite < length) {
+                            baseSession.flush()
+                            throw IOException("write failed: ENOSPC (No space left on device)")
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            runBlocking {
+                downloader.download(
+                    url = urlRef.get(),
+                    target = enospcTarget,
+                    savedEtag = null,
+                    savedLastModified = null,
+                    onMetadataResolved = { _, _, _ -> },
+                    onProgress = { _, _ -> }
+                )
+            }
+            fail("Expected IOException simulating ENOSPC")
+        } catch (e: IOException) {
+            assertTrue(InsufficientStorageClassifier.isInsufficientStorage(e))
+        }
+
+        assertTrue(part.exists())
+        assertEquals(failAfterBytes, part.length())
+        assertArrayEquals(full.copyOfRange(0, failAfterBytes.toInt()), part.readBytes())
+        assertFalse(finalFile().exists())
+    }
+
+    @Test(timeout = 20_000)
+    fun `mid stream external deletion and truncation abort with ExternalFileTamperedException`() {
+        val full = content(300_000)
+
+        // 子场景 1: 下载进行中第三方删除 .part -> 立即抛 ExternalFileTamperedException(deleted = true)
+        val deletedPart = File(File(tempDir, "ep-tamper-del"), "video.part").apply {
+            parentFile?.mkdirs()
+        }
+        val deletedFinal = File(deletedPart.parentFile, "video.mp4")
+        val deletedOnce = AtomicBoolean(false)
+
+        serve { _, output ->
+            output.writeResponseHeaders(status = 200, contentLength = full.size.toLong())
+            var sent = 0
+            while (sent < full.size) {
+                val len = minOf(32_768, full.size - sent)
+                output.write(full, sent, len)
+                output.flush()
+                sent += len
+                Thread.sleep(30)
+            }
+        }
+
+        try {
+            runBlocking {
+                downloader.download(
+                    url = urlRef.get(),
+                    target = FileDownloadTarget(
+                        partFile = deletedPart,
+                        finalFile = deletedFinal,
+                        availableBytesProvider = { 500L * 1024L * 1024L }
+                    ),
+                    savedEtag = null,
+                    savedLastModified = null,
+                    onMetadataResolved = { _, _, _ -> },
+                    onProgress = { downloaded, _ ->
+                        if (downloaded > 0L && deletedOnce.compareAndSet(false, true)) {
+                            deletedPart.delete()
+                        }
+                    }
+                )
+            }
+            fail("Expected ExternalFileTamperedException on external delete")
+        } catch (e: ExternalFileTamperedException) {
+            assertTrue(e.deleted)
+        }
+        assertFalse(deletedFinal.exists())
+        server.close()
+
+        // 子场景 2: 下载进行中第三方截断 .part -> 立即抛 ExternalFileTamperedException(deleted = false)
+        val truncatedPart = File(File(tempDir, "ep-tamper-trunc"), "video.part").apply {
+            parentFile?.mkdirs()
+        }
+        val truncatedFinal = File(truncatedPart.parentFile, "video.mp4")
+        val truncatedOnce = AtomicBoolean(false)
+
+        serve { _, output ->
+            output.writeResponseHeaders(status = 200, contentLength = full.size.toLong())
+            var sent = 0
+            while (sent < full.size) {
+                val len = minOf(32_768, full.size - sent)
+                output.write(full, sent, len)
+                output.flush()
+                sent += len
+                Thread.sleep(30)
+            }
+        }
+
+        try {
+            runBlocking {
+                downloader.download(
+                    url = urlRef.get(),
+                    target = FileDownloadTarget(
+                        partFile = truncatedPart,
+                        finalFile = truncatedFinal,
+                        availableBytesProvider = { 500L * 1024L * 1024L }
+                    ),
+                    savedEtag = null,
+                    savedLastModified = null,
+                    onMetadataResolved = { _, _, _ -> },
+                    onProgress = { downloaded, _ ->
+                        if (downloaded >= 32_768L && truncatedOnce.compareAndSet(false, true)) {
+                            FileOutputStream(truncatedPart, false).use { ext ->
+                                ext.write(ByteArray(16) { 0x01 })
+                                ext.flush()
+                            }
+                        }
+                    }
+                )
+            }
+            fail("Expected ExternalFileTamperedException on external truncation")
+        } catch (e: ExternalFileTamperedException) {
+            assertFalse(e.deleted)
+        }
+        assertFalse(truncatedFinal.exists())
     }
 
     // ------------------------------------------------------------------ 极简 HTTP 服务

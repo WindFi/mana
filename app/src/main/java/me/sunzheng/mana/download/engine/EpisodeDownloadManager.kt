@@ -1,14 +1,17 @@
 package me.sunzheng.mana.download.engine
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
+import android.net.Uri
+import android.text.format.Formatter
 import android.util.Log
 import com.google.gson.Gson
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
@@ -16,10 +19,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.database.VideoFileEntity
+import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.config.DownloadPreferences
 import me.sunzheng.mana.download.db.DownloadDao
 import me.sunzheng.mana.download.db.DownloadTaskEntity
@@ -30,19 +33,38 @@ import me.sunzheng.mana.download.net.DownloadHttpException
 import me.sunzheng.mana.download.net.DownloadUrlResolver
 import me.sunzheng.mana.download.net.HttpRangeDownloader
 import me.sunzheng.mana.download.service.EpisodeDownloadService
+import me.sunzheng.mana.download.storage.CompletedFileVerification
+import me.sunzheng.mana.download.storage.DownloadSpacePolicy
+import me.sunzheng.mana.download.storage.DownloadStorageManager
+import me.sunzheng.mana.download.storage.DownloadTarget
+import me.sunzheng.mana.download.storage.ExternalFileTamperedException
+import me.sunzheng.mana.download.storage.FileIntegrityPolicy
+import me.sunzheng.mana.download.storage.InsufficientStorageClassifier
+import me.sunzheng.mana.download.storage.InsufficientStorageException
+import me.sunzheng.mana.download.storage.IsolatedDeletionHandle
+import me.sunzheng.mana.download.storage.PartReconcileAction
+import me.sunzheng.mana.download.storage.PartSnapshotResult
+import me.sunzheng.mana.download.storage.StorageHealth
+import me.sunzheng.mana.download.storage.StorageIssueReason
+import me.sunzheng.mana.download.storage.StoragePermissionOrUnavailableException
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 
 /**
- * 下载调度核心(架构设计文档 section 5.2-3 / T3).
+ * 下载调度核心(架构设计文档 section 3.3 / T4).
  *
- * 线程模型: 所有对 [jobs] 登记表 / 数据库状态的变更都在 [mutex] 内串行执行, 保证快速连点,
- * 并发扩缩容, 暂停/删除之间的幂等性; 真正的网络/磁盘 IO 在 [scope](`Dispatchers.IO`)里跑.
- * 状态机迁移规则见 [DownloadTransitions], 并发补位/让位决策见 [DownloadScheduler],
- * "同一集最多一个活动 Job"的不变式由 [DownloadJobRegistry] 强制.
+ * 线程与并发契约:
+ * 1. 所有对 [jobs] 登记表, 任务状态迁移及路径切换提交的变更均在 [mutex] 内串行执行;
+ * 2. 路径切换经 [selectCustomSafPath] / [resetToDefaultPath] 串行收口: 锁外先做 SAF 写探针,
+ *    锁内同步完成 `pauseAllLocked()` 与偏好写入, 严禁通过监听 `DownloadPreferences` 异步驱动暂停(B-02);
+ * 3. 暂停 / 缩容 / 冷启动 / 对账统一调用 [DownloadStorageManager.snapshotPart], 显式区分
+ *    "存储暂不可达(保留断点)"与"存储可达但被外部删改(归零重试)"(B-01);
+ * 4. 所有 Room DAO 写操作均防护 [SQLiteException](含 `SQLiteFullException`), 确保极限 0B 满盘零崩溃.
  */
 @Singleton
 class EpisodeDownloadManager @Inject constructor(
@@ -52,7 +74,9 @@ class EpisodeDownloadManager @Inject constructor(
     private val apiFactory: DownloadEpisodeApiFactory,
     private val downloader: HttpRangeDownloader,
     private val preferences: DownloadPreferences,
-    private val urlResolver: DownloadUrlResolver
+    private val urlResolver: DownloadUrlResolver,
+    private val storageManager: DownloadStorageManager,
+    @Named("downloadIo") private val downloadIoDispatcher: CoroutineDispatcher
 ) {
 
     companion object {
@@ -60,13 +84,11 @@ class EpisodeDownloadManager @Inject constructor(
         const val DOWNLOAD_ROOT_DIR = "episode_downloads"
         private const val TRASH_PREFIX = ".trash-"
         private const val MAX_ERROR_MESSAGE_LENGTH = 160
-        private val EXTENSION_REGEX = Regex("[a-z0-9]{1,5}")
 
         /**
          * 将待删任务的目录/文件原子重命名到独立 `.trash-*` 路径, 供调度锁外安全递归删盘.
          *
-         * 这样在删除 DB 记录并释放调度锁后, 即使用户立刻重新下载同一集, 新任务写入
-         * `episode_downloads/<episodeId>/` 时与旧清理路径完全隔离, 不会出现删新文件竞态.
+         * 保留既有签名不变以兼容 `EpisodeDownloadFileIsolationTest`.
          */
         internal fun isolateFilesForDeletion(
             downloadRoot: File,
@@ -82,7 +104,6 @@ class EpisodeDownloadManager @Inject constructor(
                 if (episodeDir.renameTo(trashDir)) {
                     targets.add(trashDir)
                 } else {
-                    // 极少数文件系统 rename 失败时同步清理, 确保同路径不遗留冲突文件.
                     runCatching { episodeDir.deleteRecursively() }
                 }
             }
@@ -114,7 +135,7 @@ class EpisodeDownloadManager @Inject constructor(
             return targets
         }
 
-        /** 冷启动时清理上次进程异常退出残留的 `.trash-*` 孤儿目录/文件. */
+        /** 冷启动时清理上次进程异常退出残留的 `.trash-*` 孤儿目录/文件(保留既有签名). */
         internal fun cleanupOrphanedTrash(downloadRoot: File) {
             if (!downloadRoot.isDirectory) return
             downloadRoot.listFiles { _, name -> name.startsWith(TRASH_PREFIX) }
@@ -124,12 +145,8 @@ class EpisodeDownloadManager @Inject constructor(
         }
     }
 
-    /**
-     * 调度作用域: 所有入口都是"投递即返回"(UI 不阻塞), 因此必须兜住未捕获异常,
-     * 否则磁盘满 / 数据库异常会走默认 uncaught handler 直接崩进程.
-     */
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+        SupervisorJob() + downloadIoDispatcher + CoroutineExceptionHandler { _, throwable ->
             Log.e(TAG, "uncaught exception in download scope", throwable)
         }
     )
@@ -137,20 +154,8 @@ class EpisodeDownloadManager @Inject constructor(
     private val initMutex = Mutex()
     private val gson = Gson()
 
-    /**
-     * 每集的下载 Job 登记表.
-     *
-     * 值必须按 [Job] 身份比较: `cancel()` 是异步的, 被取消的旧 Job 仍可能在网络读,
-     * 甚至进入收尾逻辑; 只有"当前登记的同一 Job"才有资格回收槽位 / 回写状态.
-     * 登记表同时记录每集**所有仍然存活的 Job**, 同一集再次启动前先 `join()` 掉它们
-     * (在锁外等待), 确保旧协程都已经关闭 `.part` 的写句柄.
-     */
     private val jobs = DownloadJobRegistry()
-
-    /** 正在执行删除清理的剧集集合: 锁外 join 期间禁止 rebalance 捞起, 并串行化立即重下请求. */
     private val removingIds = mutableSetOf<UUID>()
-
-    /** 删除退场期间若用户立刻重下同一集, 暂存请求待旧文件隔离与旧行删除后再入队. */
     private val pendingReenqueue = mutableMapOf<UUID, EpisodeDownloadRequest>()
 
     @Volatile
@@ -167,35 +172,76 @@ class EpisodeDownloadManager @Inject constructor(
         preferences.addOnConcurrencyChangedListener(concurrencyListener)
     }
 
-    // ------------------------------------------------------------------ 初始化
+    // ------------------------------------------------------------------ 初始化与冷启动恢复
 
-    /** 冷启动惰性恢复: 把遗留的活跃/排队任务归位 `PAUSED`, 并用磁盘 `.part` 真实长度校准进度. */
+    /**
+     * 冷启动惰性恢复: 把遗留活跃任务归位 `PAUSED`, 并在存储可达时以磁盘 `.part` 真实快照校准;
+     * 若外置卡未挂载或权限被撤回(`SKIP_STORAGE_UNAVAILABLE`), 严禁清空原断点记录(B-01).
+     */
     suspend fun ensureInitialized() {
         if (initialized) return
         initMutex.withLock {
             if (initialized) return
-            withContext(Dispatchers.IO) {
+            withContext(downloadIoDispatcher) {
                 val now = System.currentTimeMillis()
-                downloadDao.queryActiveTasks(
-                    DownloadStatus.DOWNLOADING.code,
-                    DownloadStatus.PENDING.code
-                ).forEach { task ->
-                    val bytes = actualPartLength(task)
-                    downloadDao.updateProgress(
-                        task.episodeId,
-                        bytes,
-                        task.totalBytes,
-                        task.status,
+                val activeTasks = safeDaoQuery("queryActiveTasksOnColdStart", emptyList()) {
+                    downloadDao.queryActiveTasks(
+                        DownloadStatus.DOWNLOADING.code,
+                        DownloadStatus.PENDING.code
+                    )
+                }
+                activeTasks.forEach { task ->
+                    val snapResult = storageManager.snapshotPart(task)
+                    when (FileIntegrityPolicy.reconcileColdStartPart(snapResult, task.totalBytes)) {
+                        PartReconcileAction.SKIP_STORAGE_UNAVAILABLE -> {
+                            // 撤权/拔卡期间保留原 tempFilePath / downloadedBytes / fileLastModified
+                        }
+
+                        PartReconcileAction.KEEP -> {
+                            if (snapResult is PartSnapshotResult.Accessible) {
+                                val snap = snapResult.snapshot
+                                safeDaoWrite("coldStartCalibratePart") {
+                                    downloadDao.updateSnapshotAndStatus(
+                                        episodeId = task.episodeId,
+                                        downloadedBytes = snap.length,
+                                        totalBytes = task.totalBytes,
+                                        fileLastModified = snap.lastModified,
+                                        status = task.status,
+                                        errorMessage = task.errorMessage,
+                                        updatedAt = now
+                                    )
+                                }
+                            }
+                        }
+
+                        PartReconcileAction.RESET_DELETED,
+                        PartReconcileAction.RESET_MODIFIED -> {
+                            storageManager.deletePartFileOnly(task)
+                            safeDaoWrite("coldStartResetCorruptedPart") {
+                                downloadDao.updateSourceAndStorage(
+                                    episodeId = task.episodeId,
+                                    videoFileId = task.videoFileId,
+                                    sourceUrl = task.sourceUrl,
+                                    tempFilePath = null,
+                                    storageRootUri = task.storageRootUri,
+                                    downloadedBytes = 0L,
+                                    fileLastModified = 0L,
+                                    updatedAt = now
+                                )
+                            }
+                        }
+                    }
+                }
+                safeDaoWrite("resetActiveTasksOnColdStart") {
+                    downloadDao.resetActiveTasksOnColdStart(
+                        DownloadStatus.DOWNLOADING.code,
+                        DownloadStatus.PENDING.code,
+                        DownloadStatus.PAUSED.code,
                         now
                     )
                 }
-                downloadDao.resetActiveTasksOnColdStart(
-                    DownloadStatus.DOWNLOADING.code,
-                    DownloadStatus.PENDING.code,
-                    DownloadStatus.PAUSED.code,
-                    now
-                )
-                cleanupOrphanedTrash(downloadRootDir())
+                storageManager.cleanupOrphanedTrash()
+                storageManager.pruneUnusedPersistedPermissions()
             }
             initialized = true
         }
@@ -205,7 +251,329 @@ class EpisodeDownloadManager @Inject constructor(
         scope.launch { ensureInitialized() }
     }
 
-    // ------------------------------------------------------------------ 对外操作
+    // ------------------------------------------------------------------ 锁内无竞态路径切换与健康查询
+
+    /**
+     * 切换自定义 SAF 路径(B-02):
+     * 1. 锁外执行写探针校验(失败直接返回, 不打断现有活跃下载);
+     * 2. 校验通过后获取调度 `mutex`, 同步挂起活跃任务并保存 `.part` 快照;
+     * 3. 锁内提交偏好并回收闲置权限, 释放锁后返回新配置.
+     */
+    suspend fun selectCustomSafPath(treeUri: Uri): Result<DownloadPathConfig> {
+        ensureInitialized()
+        val validated = storageManager.probeCustomTree(treeUri).getOrElse { error ->
+            return Result.failure(error)
+        }
+        val newConfig = withContext(downloadIoDispatcher) {
+            mutex.withLock {
+                pauseAllLocked()
+                storageManager.commitCustomSafPath(validated)
+            }
+        }
+        return Result.success(newConfig)
+    }
+
+    /**
+     * 切回默认应用专属路径(B-02): 在调度 `mutex` 内同步挂起活跃任务后再提交默认偏好.
+     */
+    suspend fun resetToDefaultPath(): DownloadPathConfig {
+        ensureInitialized()
+        return withContext(downloadIoDispatcher) {
+            mutex.withLock {
+                pauseAllLocked()
+                storageManager.commitDefaultStorage()
+            }
+        }
+    }
+
+    suspend fun inspectStorageHealth(): StorageHealth = storageManager.inspectCurrentStorage()
+
+    /**
+     * 核算目标存储根下其他并发活跃任务(DOWNLOADING / PENDING)的待写字节,
+     * 包含尚未完成跨根迁移的待启动同伴 `.part` 迁入占用(B-03).
+     */
+    suspend fun queryActivePeersRemainingBytes(
+        storageRootUri: String?,
+        excludeEpisodeId: UUID? = null
+    ): Long = withContext(downloadIoDispatcher) {
+        computeActivePeersRemainingBytesSync(storageRootUri, excludeEpisodeId)
+    }
+
+    private fun computeActivePeersRemainingBytesSync(
+        storageRootUri: String?,
+        excludeEpisodeId: UUID?
+    ): Long {
+        val activeConfigRoot = preferences.getPathConfig().activeStorageRootUri
+        val activeTasks = safeDaoQuery("queryActivePeers", emptyList()) {
+            downloadDao.queryActiveTasks(
+                DownloadStatus.DOWNLOADING.code,
+                DownloadStatus.PENDING.code
+            )
+        }
+        var total = 0L
+        activeTasks.forEach { peer ->
+            if (peer.episodeId == excludeEpisodeId) return@forEach
+            val peerRemaining = if (peer.totalBytes > 0L) {
+                (peer.totalBytes - peer.downloadedBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            if (peer.storageRootUri == storageRootUri) {
+                total += peerRemaining
+            } else if (storageRootUri == activeConfigRoot && peer.downloadStatus == DownloadStatus.PENDING) {
+                val peerMigration = if (!peer.tempFilePath.isNullOrBlank() && peer.downloadedBytes > 0L) {
+                    peer.downloadedBytes.coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                total += peerMigration + peerRemaining
+            }
+        }
+        return total.coerceAtLeast(0L)
+    }
+
+    // ------------------------------------------------------------------ 生命周期对账与播放器失效回调
+
+    fun reconcileAllTasksAsync() {
+        scope.launch {
+            ensureInitialized()
+            val tasks = safeDaoQuery("reconcileAllQuery", emptyList()) { downloadDao.queryAll() }
+            reconcileTasks(tasks)
+        }
+    }
+
+    fun reconcileBangumiTasksAsync(bangumiId: UUID) {
+        scope.launch {
+            ensureInitialized()
+            val tasks = safeDaoQuery("reconcileBangumiQuery", emptyList()) {
+                downloadDao.queryByBangumiId(bangumiId)
+            }
+            reconcileTasks(tasks)
+        }
+    }
+
+    /**
+     * 播放器起播前发现本地视频文件已被外部删除/修改时调用:
+     * 清理残损文件并将 Room `COMPLETED` 状态原子回退为可重试的 `FAILED`.
+     */
+    fun onLocalFileExternallyInvalidated(episodeId: UUID, deleted: Boolean) {
+        scope.launch {
+            ensureInitialized()
+            mutex.withLock {
+                if (jobs.isActive(episodeId) || episodeId in removingIds) return@withLock
+                val task = safeDaoQuery("onLocalFileExternallyInvalidatedQuery", null) {
+                    downloadDao.queryByEpisodeId(episodeId)
+                } ?: return@withLock
+                if (task.downloadStatus != DownloadStatus.COMPLETED) return@withLock
+                val message = context.getString(
+                    if (deleted) {
+                        R.string.download_error_file_deleted_externally
+                    } else {
+                        R.string.download_error_file_modified_externally
+                    }
+                )
+                var updated = 0
+                safeDaoWrite("invalidateCompletedOnPlaybackPrecheck") {
+                    updated = downloadDao.invalidateCompletedToFailed(
+                        episodeId = episodeId,
+                        expectedCompletedStatus = DownloadStatus.COMPLETED.code,
+                        failedStatus = DownloadStatus.FAILED.code,
+                        errorMessage = message,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+                if (updated > 0 && !deleted) {
+                    storageManager.deleteCompletedFileOnly(task)
+                }
+            }
+        }
+    }
+
+    /**
+     * 播放器播放期遇到本地媒体解码异常时调用:
+     * 先在后台核实非权限/拔卡不可达(`StorageUnavailable`)后, 锁内先更新状态再清理残损文件.
+     */
+    fun onLocalPlaybackCorrupted(episodeId: UUID) {
+        scope.launch {
+            ensureInitialized()
+            val task = safeDaoQuery("onLocalPlaybackCorruptedQuery", null) {
+                downloadDao.queryByEpisodeId(episodeId)
+            } ?: return@launch
+            if (task.downloadStatus != DownloadStatus.COMPLETED) return@launch
+            val verification = storageManager.verifyCompletedTask(task)
+            if (verification is CompletedFileVerification.StorageUnavailable) {
+                return@launch
+            }
+            val deleted = verification is CompletedFileVerification.DeletedExternally
+            val message = context.getString(
+                if (deleted) {
+                    R.string.download_error_file_deleted_externally
+                } else {
+                    R.string.download_error_file_modified_externally
+                }
+            )
+            mutex.withLock {
+                if (jobs.isActive(episodeId) || episodeId in removingIds) return@withLock
+                val current = safeDaoQuery("onLocalPlaybackCorruptedRecheck", null) {
+                    downloadDao.queryByEpisodeId(episodeId)
+                } ?: return@withLock
+                if (current.downloadStatus != DownloadStatus.COMPLETED ||
+                    current.localFilePath != task.localFilePath ||
+                    current.storageRootUri != task.storageRootUri
+                ) {
+                    return@withLock
+                }
+                var updated = 0
+                safeDaoWrite("invalidateCompletedOnPlaybackCorrupted") {
+                    updated = downloadDao.invalidateCompletedToFailed(
+                        episodeId = episodeId,
+                        expectedCompletedStatus = DownloadStatus.COMPLETED.code,
+                        failedStatus = DownloadStatus.FAILED.code,
+                        errorMessage = message,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+                if (updated > 0 && !deleted) {
+                    storageManager.deleteCompletedFileOnly(current)
+                }
+            }
+        }
+    }
+
+    private suspend fun reconcileTasks(tasks: List<DownloadTaskEntity>) {
+        val now = System.currentTimeMillis()
+        tasks.forEach { task ->
+            val skip = mutex.withLock {
+                jobs.isActive(task.episodeId) || task.episodeId in removingIds
+            }
+            if (skip) return@forEach
+
+            when (task.downloadStatus) {
+                DownloadStatus.COMPLETED -> {
+                    when (storageManager.verifyCompletedTask(task)) {
+                        is CompletedFileVerification.Valid,
+                        is CompletedFileVerification.StorageUnavailable -> {
+                            // 文件完整或存储暂不可达(撤权/拔卡): 严格保护 COMPLETED 记录
+                        }
+
+                        CompletedFileVerification.DeletedExternally -> {
+                            mutex.withLock {
+                                if (jobs.isActive(task.episodeId) || task.episodeId in removingIds) {
+                                    return@withLock
+                                }
+                                val current = safeDaoQuery("reconcileCompletedDeletedRecheck", null) {
+                                    downloadDao.queryByEpisodeId(task.episodeId)
+                                } ?: return@withLock
+                                if (current.downloadStatus != DownloadStatus.COMPLETED ||
+                                    current.localFilePath != task.localFilePath ||
+                                    current.storageRootUri != task.storageRootUri
+                                ) {
+                                    return@withLock
+                                }
+                                safeDaoWrite("reconcileCompletedDeleted") {
+                                    downloadDao.invalidateCompletedToFailed(
+                                        episodeId = task.episodeId,
+                                        expectedCompletedStatus = DownloadStatus.COMPLETED.code,
+                                        failedStatus = DownloadStatus.FAILED.code,
+                                        errorMessage = context.getString(
+                                            R.string.download_error_file_deleted_externally
+                                        ),
+                                        updatedAt = now
+                                    )
+                                }
+                            }
+                        }
+
+                        CompletedFileVerification.ModifiedExternally -> {
+                            mutex.withLock {
+                                if (jobs.isActive(task.episodeId) || task.episodeId in removingIds) {
+                                    return@withLock
+                                }
+                                val current = safeDaoQuery("reconcileCompletedModifiedRecheck", null) {
+                                    downloadDao.queryByEpisodeId(task.episodeId)
+                                } ?: return@withLock
+                                if (current.downloadStatus != DownloadStatus.COMPLETED ||
+                                    current.localFilePath != task.localFilePath ||
+                                    current.storageRootUri != task.storageRootUri
+                                ) {
+                                    return@withLock
+                                }
+                                var updated = 0
+                                safeDaoWrite("reconcileCompletedModified") {
+                                    updated = downloadDao.invalidateCompletedToFailed(
+                                        episodeId = task.episodeId,
+                                        expectedCompletedStatus = DownloadStatus.COMPLETED.code,
+                                        failedStatus = DownloadStatus.FAILED.code,
+                                        errorMessage = context.getString(
+                                            R.string.download_error_file_modified_externally
+                                        ),
+                                        updatedAt = now
+                                    )
+                                }
+                                if (updated > 0) {
+                                    storageManager.deleteCompletedFileOnly(current)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                DownloadStatus.PAUSED,
+                DownloadStatus.FAILED -> {
+                    val snapResult = storageManager.snapshotPart(task)
+                    val action = FileIntegrityPolicy.reconcilePausedOrFailedPart(
+                        result = snapResult,
+                        recordedDownloadedBytes = task.downloadedBytes,
+                        expectedTotalBytes = task.totalBytes,
+                        recordedLastModified = task.fileLastModified
+                    )
+                    when (action) {
+                        PartReconcileAction.KEEP,
+                        PartReconcileAction.SKIP_STORAGE_UNAVAILABLE -> {
+                            // 分片有效或存储不可达(B-01): 保留断点与 tempFilePath 不清零
+                        }
+
+                        PartReconcileAction.RESET_DELETED,
+                        PartReconcileAction.RESET_MODIFIED -> {
+                            mutex.withLock {
+                                if (jobs.isActive(task.episodeId) || task.episodeId in removingIds) {
+                                    return@withLock
+                                }
+                                val current = safeDaoQuery("reconcilePartRecheck", null) {
+                                    downloadDao.queryByEpisodeId(task.episodeId)
+                                } ?: return@withLock
+                                if ((current.downloadStatus != DownloadStatus.PAUSED &&
+                                        current.downloadStatus != DownloadStatus.FAILED) ||
+                                    current.tempFilePath != task.tempFilePath ||
+                                    current.storageRootUri != task.storageRootUri ||
+                                    current.downloadedBytes != task.downloadedBytes ||
+                                    current.fileLastModified != task.fileLastModified
+                                ) {
+                                    return@withLock
+                                }
+                                var updated = 0
+                                safeDaoWrite("reconcileResetCorruptedPart") {
+                                    updated = downloadDao.resetCorruptedPartIfIdle(
+                                        episodeId = task.episodeId,
+                                        pausedStatus = DownloadStatus.PAUSED.code,
+                                        failedStatus = DownloadStatus.FAILED.code,
+                                        updatedAt = now
+                                    )
+                                }
+                                if (updated > 0) {
+                                    storageManager.deletePartFileOnly(current)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 对外任务调度操作
 
     /** 详情页 / 管理页统一入口: 未开始 -> 入队; 排队/下载中 -> 暂停; 暂停/失败 -> 继续. */
     fun enqueueOrToggle(request: EpisodeDownloadRequest) {
@@ -213,11 +581,12 @@ class EpisodeDownloadManager @Inject constructor(
             ensureInitialized()
             mutex.withLock {
                 if (request.episodeId in removingIds) {
-                    // 该集正在删除退场: 记录立即重下请求, 待旧目录隔离与旧记录删除后无缝入队.
                     pendingReenqueue[request.episodeId] = request
                     return@withLock
                 }
-                val existing = downloadDao.queryByEpisodeId(request.episodeId)
+                val existing = safeDaoQuery("enqueueOrToggleQuery", null) {
+                    downloadDao.queryByEpisodeId(request.episodeId)
+                }
                 when (DownloadTransitions.actionForStatus(existing?.status ?: DownloadStatus.NOT_STARTED.code)) {
                     DownloadAction.ENQUEUE -> {
                         enqueueNewTaskLocked(request)
@@ -234,23 +603,27 @@ class EpisodeDownloadManager @Inject constructor(
 
     private fun enqueueNewTaskLocked(request: EpisodeDownloadRequest) {
         val now = System.currentTimeMillis()
-        downloadDao.insertOrReplace(
-            DownloadTaskEntity(
-                episodeId = request.episodeId,
-                bangumiId = request.bangumiId,
-                videoFileId = request.videoFileId,
-                bangumiName = request.bangumiName,
-                bangumiNameCn = request.bangumiNameCn,
-                episodeNo = request.episodeNo,
-                episodeName = request.episodeName,
-                episodeNameCn = request.episodeNameCn,
-                coverUrl = request.coverUrl,
-                sourceUrl = request.sourceUrl,
-                status = DownloadStatus.PENDING.code,
-                createdAt = now,
-                updatedAt = now
+        safeDaoWrite("enqueueNewTask") {
+            downloadDao.insertOrReplace(
+                DownloadTaskEntity(
+                    episodeId = request.episodeId,
+                    bangumiId = request.bangumiId,
+                    videoFileId = request.videoFileId,
+                    bangumiName = request.bangumiName,
+                    bangumiNameCn = request.bangumiNameCn,
+                    episodeNo = request.episodeNo,
+                    episodeName = request.episodeName,
+                    episodeNameCn = request.episodeNameCn,
+                    coverUrl = request.coverUrl,
+                    sourceUrl = request.sourceUrl,
+                    status = DownloadStatus.PENDING.code,
+                    createdAt = now,
+                    updatedAt = now,
+                    storageRootUri = preferences.getPathConfig().activeStorageRootUri,
+                    fileLastModified = 0L
+                )
             )
-        )
+        }
     }
 
     fun pause(episodeId: UUID) {
@@ -281,12 +654,19 @@ class EpisodeDownloadManager @Inject constructor(
             ensureInitialized()
             mutex.withLock {
                 val now = System.currentTimeMillis()
-                (
+                val candidates = safeDaoQuery("resumeAllQuery", emptyList()) {
                     downloadDao.queryByStatusOrderByCreatedAsc(DownloadStatus.PAUSED.code) +
                         downloadDao.queryByStatusOrderByCreatedAsc(DownloadStatus.FAILED.code)
-                    ).filterNot { it.episodeId in removingIds }
-                    .forEach { task ->
-                    downloadDao.updateStatus(task.episodeId, DownloadStatus.PENDING.code, null, now)
+                }
+                candidates.filterNot { it.episodeId in removingIds }.forEach { task ->
+                    safeDaoWrite("resumeAllUpdateStatus") {
+                        downloadDao.updateStatus(
+                            task.episodeId,
+                            DownloadStatus.PENDING.code,
+                            null,
+                            now
+                        )
+                    }
                 }
                 rebalanceLocked()
             }
@@ -294,12 +674,8 @@ class EpisodeDownloadManager @Inject constructor(
     }
 
     /**
-     * 删除任务并清盘.
-     *
-     * 关键点:
-     * 1. `removingIds` 在锁内立即登记, 阻止锁外 `join()` 期间被 `rebalanceLocked()` 再次捞起;
-     * 2. 旧协程退出并关闭 `.part` 写句柄后, 在锁内将旧目录/文件原子重命名到 `.trash-*` 再删库,
-     *    确保用户删除后立即重下同一集(TC-CON-010)时新旧文件路径彻底隔离, 锁外异步删盘无竞态.
+     * 删除任务并容错清盘(M-05):
+     * 即使 SAF 权限已被撤回或外置卡已移除, 仍保证正常删除 Room 记录并在锁外回收闲置 URI 权限.
      */
     fun remove(episodeId: UUID) {
         scope.launch {
@@ -312,19 +688,22 @@ class EpisodeDownloadManager @Inject constructor(
                 pendingReenqueue.remove(episodeId)
                 jobs.retire(episodeId)
             }
-            var cleanupTargets: List<File> = emptyList()
+            var cleanupHandle = IsolatedDeletionHandle()
             try {
-                // 锁外等待: 旧协程关闭 .part 写句柄后再隔离文件, 避免边写边删.
                 retired.forEach { it.join() }
                 mutex.withLock {
-                    val task = downloadDao.queryByEpisodeId(episodeId)
-                    cleanupTargets = isolateFilesForDeletion(
-                        downloadRoot = downloadRootDir(),
-                        episodeId = episodeId,
-                        tempFilePath = task?.tempFilePath,
-                        localFilePath = task?.localFilePath
-                    )
-                    downloadDao.deleteByEpisodeId(episodeId)
+                    val task = safeDaoQuery("removeQuery", null) {
+                        downloadDao.queryByEpisodeId(episodeId)
+                    }
+                    cleanupHandle = runCatching {
+                        storageManager.isolateTaskForDeletion(task, episodeId)
+                    }.onFailure { e ->
+                        Log.w(TAG, "isolateTaskForDeletion error episodeId=$episodeId", e)
+                    }.getOrDefault(IsolatedDeletionHandle())
+
+                    safeDaoWrite("deleteByEpisodeId") {
+                        downloadDao.deleteByEpisodeId(episodeId)
+                    }
                     removingIds.remove(episodeId)
                     val reenqueue = pendingReenqueue.remove(episodeId)
                     if (reenqueue != null) {
@@ -339,22 +718,10 @@ class EpisodeDownloadManager @Inject constructor(
                 }
                 throw t
             }
-            // 实际递归删盘放到调度锁外执行, 不阻塞下载队列, 也不影响已隔离的新任务.
-            if (cleanupTargets.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    cleanupTargets.forEach { target ->
-                        runCatching {
-                            if (target.exists()) target.deleteRecursively()
-                        }.onFailure {
-                            Log.w(TAG, "delete file failed: ${target.absolutePath}", it)
-                        }
-                    }
-                }
-            }
+            storageManager.executeIsolatedCleanup(cleanupHandle)
         }
     }
 
-    /** 并发数变更: 写配置并立即重平衡(扩容补位 / 缩容无损退回排队). */
     fun updateMaxConcurrency(limit: Int) {
         preferences.setMaxConcurrency(limit)
         scope.launch {
@@ -363,7 +730,6 @@ class EpisodeDownloadManager @Inject constructor(
         }
     }
 
-    /** 前台服务达到系统时限(Android 15+ `dataSync` 累计 6h): 保存断点并全部挂起. */
     fun onServiceTimeout() {
         scope.launch {
             ensureInitialized()
@@ -371,38 +737,39 @@ class EpisodeDownloadManager @Inject constructor(
         }
     }
 
-    // ------------------------------------------------------------------ 内部实现
+    // ------------------------------------------------------------------ 内部调度与执行
 
     private suspend fun pauseLocked(episodeId: UUID) {
         if (episodeId in removingIds) return
         jobs.retire(episodeId)
-        val task = downloadDao.queryByEpisodeId(episodeId)
+        val task = safeDaoQuery("pauseLockedQuery", null) {
+            downloadDao.queryByEpisodeId(episodeId)
+        }
         if (task != null && task.downloadStatus != DownloadStatus.COMPLETED) {
-            downloadDao.updateProgress(
-                episodeId,
-                actualPartLength(task),
-                task.totalBytes,
-                DownloadStatus.PAUSED.code,
-                System.currentTimeMillis()
+            persistTaskSnapshotLocked(
+                task = task,
+                targetStatus = DownloadStatus.PAUSED.code,
+                errorMessage = task.errorMessage,
+                now = System.currentTimeMillis()
             )
         }
-        // 让出的槽位立即补位, 不再依赖被取消 Job 的迟到收尾(那条路径现在只做身份校验).
         rebalanceLocked()
     }
 
     private suspend fun resumeLocked(episodeId: UUID) {
         if (episodeId in removingIds) return
-        val task = downloadDao.queryByEpisodeId(episodeId) ?: return
-        // 幂等(CRer 复核阻塞项): 只有 PAUSED / FAILED 才允许续传.
-        // 快速双击"继续"时第二次读到的是 PENDING / DOWNLOADING, 这里直接返回;
-        // 否则会把正在下载的任务改回 PENDING, 并在同一集上启动第二个 Job.
+        val task = safeDaoQuery("resumeLockedQuery", null) {
+            downloadDao.queryByEpisodeId(episodeId)
+        } ?: return
         if (DownloadTransitions.actionForStatus(task.status) != DownloadAction.RESUME) return
-        downloadDao.updateStatus(
-            episodeId,
-            DownloadStatus.PENDING.code,
-            null,
-            System.currentTimeMillis()
-        )
+        safeDaoWrite("resumeLockedUpdateStatus") {
+            downloadDao.updateStatus(
+                episodeId,
+                DownloadStatus.PENDING.code,
+                null,
+                System.currentTimeMillis()
+            )
+        }
         rebalanceLocked()
     }
 
@@ -411,46 +778,45 @@ class EpisodeDownloadManager @Inject constructor(
             jobs.retire(id)
         }
         val now = System.currentTimeMillis()
-        downloadDao.queryActiveTasks(
-            DownloadStatus.DOWNLOADING.code,
-            DownloadStatus.PENDING.code
-        ).forEach { task ->
-            downloadDao.updateProgress(
-                task.episodeId,
-                actualPartLength(task),
-                task.totalBytes,
-                DownloadStatus.PAUSED.code,
-                now
+        val activeTasks = safeDaoQuery("pauseAllQuery", emptyList()) {
+            downloadDao.queryActiveTasks(
+                DownloadStatus.DOWNLOADING.code,
+                DownloadStatus.PENDING.code
+            )
+        }
+        activeTasks.forEach { task ->
+            persistTaskSnapshotLocked(
+                task = task,
+                targetStatus = DownloadStatus.PAUSED.code,
+                errorMessage = task.errorMessage,
+                now = now
             )
         }
         updateServiceStateLocked()
     }
 
-    /**
-     * 并发重平衡:
-     * 1. 超出上限的活跃任务按"后进先出"无损退回 `PENDING`(保留 `.part` 与进度);
-     * 2. 按 `createdAt ASC` 从 `PENDING` 补位;
-     * 3. 根据最终是否有活跃/排队任务启停前台服务.
-     */
     private suspend fun rebalanceLocked() {
         val limit = preferences.getMaxConcurrency()
+        val now = System.currentTimeMillis()
 
         DownloadScheduler.selectActiveToPause(jobs.activeIds, limit).forEach { id ->
             jobs.retire(id)
-            val task = downloadDao.queryByEpisodeId(id)
+            val task = safeDaoQuery("rebalanceDemoteQuery", null) {
+                downloadDao.queryByEpisodeId(id)
+            }
             if (task != null && task.downloadStatus != DownloadStatus.COMPLETED) {
-                downloadDao.updateProgress(
-                    id,
-                    actualPartLength(task),
-                    task.totalBytes,
-                    DownloadStatus.PENDING.code,
-                    System.currentTimeMillis()
+                persistTaskSnapshotLocked(
+                    task = task,
+                    targetStatus = DownloadStatus.PENDING.code,
+                    errorMessage = null,
+                    now = now
                 )
             }
         }
 
-        val pendingTasks = downloadDao.queryByStatusOrderByCreatedAsc(DownloadStatus.PENDING.code)
-        // 已在跑或正在删除退场的任务不得再次启动(否则同一个 `.part` 会有并发读写/删盘冲突).
+        val pendingTasks = safeDaoQuery("rebalancePendingQuery", emptyList()) {
+            downloadDao.queryByStatusOrderByCreatedAsc(DownloadStatus.PENDING.code)
+        }
         val toStart = DownloadScheduler.selectPendingToStart(
             pendingTasks.map { it.episodeId }
                 .filterNot { jobs.isActive(it) || it in removingIds },
@@ -458,13 +824,18 @@ class EpisodeDownloadManager @Inject constructor(
             limit
         )
         toStart.forEach { id ->
-            val task = downloadDao.queryByEpisodeId(id) ?: return@forEach
-            downloadDao.updateStatus(
-                id,
-                DownloadStatus.DOWNLOADING.code,
-                null,
-                System.currentTimeMillis()
-            )
+            val task = safeDaoQuery("rebalanceStartQuery", null) {
+                downloadDao.queryByEpisodeId(id)
+            } ?: return@forEach
+            if (task.downloadStatus != DownloadStatus.PENDING) return@forEach
+            safeDaoWrite("rebalanceMarkDownloading") {
+                downloadDao.updateStatus(
+                    id,
+                    DownloadStatus.DOWNLOADING.code,
+                    null,
+                    System.currentTimeMillis()
+                )
+            }
             startTask(id)
         }
 
@@ -472,16 +843,11 @@ class EpisodeDownloadManager @Inject constructor(
     }
 
     private fun startTask(episodeId: UUID) {
-        // 同一集可能刚被暂停 / 缩容取消: 先等旧协程真正退出(锁外 join),
-        // 确保它已经关闭 `.part` 的写句柄, 否则同一集会出现两个协程并发写盘.
         var predecessors: List<Job> = emptyList()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             predecessors.forEach { it.join() }
             executeTask(episodeId)
         }
-        // 兜底不变式: 该集已有活动 Job(典型场景是管理页快速双击"继续",
-        // 两次点击都基于旧快照)时直接拒绝本次启动, 绝不能覆盖登记,
-        // 否则旧 Job 会失去跟踪并和新 Job 并发 append 同一个 `.part`.
         val pending = jobs.register(episodeId, job)
         if (pending == null) {
             Log.w(TAG, "duplicate start ignored episodeId=$episodeId")
@@ -489,7 +855,6 @@ class EpisodeDownloadManager @Inject constructor(
             return
         }
         predecessors = pending
-        // 使用 invokeOnCompletion 回收槽位: 即使 job 在进入协程体前即被取消, 也必能清理 live 登记.
         job.invokeOnCompletion {
             scope.launch {
                 mutex.withLock {
@@ -501,14 +866,17 @@ class EpisodeDownloadManager @Inject constructor(
     }
 
     private suspend fun executeTask(episodeId: UUID) {
-        val task = downloadDao.queryByEpisodeId(episodeId)
+        val task = safeDaoQuery("executeTaskQuery", null) {
+            downloadDao.queryByEpisodeId(episodeId)
+        }
         if (task == null || task.downloadStatus != DownloadStatus.DOWNLOADING) {
             return
         }
+        var preparedTarget: DownloadTarget? = null
         try {
             val videoFile = resolveVideoFile(task)
             if (videoFile == null) {
-                fail(episodeId, context.getString(R.string.download_error_no_source))
+                failPreservingPartSnapshot(episodeId, context.getString(R.string.download_error_no_source))
                 return
             }
             val resolvedUrl = when (
@@ -520,75 +888,133 @@ class EpisodeDownloadManager @Inject constructor(
             ) {
                 is DownloadUrlResolver.Result.Success -> result.url
                 is DownloadUrlResolver.Result.Failure -> {
-                    fail(episodeId, reasonMessage(result.reason))
+                    failPreservingPartSnapshot(episodeId, reasonMessage(result.reason))
                     return
                 }
             }
 
-            val files = buildFileLayout(
-                episodeId = episodeId,
+            val currentRoot = preferences.getPathConfig().activeStorageRootUri
+            val peersRemaining = computeActivePeersRemainingBytesSync(currentRoot, episodeId)
+            val prepared = storageManager.prepareDownloadTarget(
+                task = task,
                 videoFileId = videoFile.id,
                 fileName = videoFile.fileName,
-                url = resolvedUrl
+                resolvedUrl = resolvedUrl,
+                activePeersRemainingBytes = peersRemaining
             )
-            downloadDao.updateSource(
-                episodeId,
-                videoFile.id,
-                videoFile.url ?: videoFile.downloadUrl,
-                files.partFile.absolutePath,
-                System.currentTimeMillis()
-            )
+            preparedTarget = prepared.target
 
-            val finalFile = downloader.download(
+            // 先落库 updateSourceAndStorage, 确认提交成功后再清理已迁移的旧存储根 .part (B-03)
+            val sourceCommitted = safeDaoWrite("updateSourceAndStorage") {
+                downloadDao.updateSourceAndStorage(
+                    episodeId = episodeId,
+                    videoFileId = videoFile.id,
+                    sourceUrl = videoFile.url ?: videoFile.downloadUrl,
+                    tempFilePath = prepared.target.partLocation,
+                    storageRootUri = prepared.target.storageRootUri,
+                    downloadedBytes = prepared.initialBytes,
+                    fileLastModified = prepared.initialLastModified,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+            if (sourceCommitted) {
+                prepared.cleanupMigratedOldSource()
+            }
+
+            val completed = downloader.download(
                 url = resolvedUrl,
-                partFile = files.partFile,
-                finalFile = files.finalFile,
+                target = prepared.target,
                 savedEtag = task.etag,
                 savedLastModified = task.lastModified,
+                activePeersRemainingBytes = {
+                    computeActivePeersRemainingBytesSync(prepared.target.storageRootUri, episodeId)
+                },
                 onMetadataResolved = { totalBytes, etag, lastModified ->
-                    downloadDao.updateMetadata(
-                        episodeId,
-                        totalBytes,
-                        etag,
-                        lastModified,
-                        System.currentTimeMillis()
-                    )
+                    safeDaoWrite("updateMetadata") {
+                        downloadDao.updateMetadata(
+                            episodeId,
+                            totalBytes,
+                            etag,
+                            lastModified,
+                            System.currentTimeMillis()
+                        )
+                    }
                 },
                 onProgress = { downloadedBytes, totalBytes ->
-                    // 条件更新: 任务已被暂停 / 缩容 / 删除时, 迟到的进展回调不得把状态写回下载中.
-                    downloadDao.updateProgressIfStatus(
-                        episodeId,
-                        downloadedBytes,
-                        totalBytes,
-                        DownloadStatus.DOWNLOADING.code,
-                        System.currentTimeMillis()
-                    )
+                    safeDaoWrite("updateProgressIfStatus") {
+                        downloadDao.updateProgressIfStatus(
+                            episodeId,
+                            downloadedBytes,
+                            totalBytes,
+                            DownloadStatus.DOWNLOADING.code,
+                            System.currentTimeMillis()
+                        )
+                    }
                 }
             )
 
-            downloadDao.markCompleted(
-                episodeId,
-                DownloadStatus.COMPLETED.code,
-                finalFile.absolutePath,
-                finalFile.length(),
-                System.currentTimeMillis()
-            )
-            Log.i(TAG, "task completed episodeId=$episodeId size=${finalFile.length()}")
+            safeDaoWrite("markCompletedWithStorage") {
+                downloadDao.markCompletedWithStorage(
+                    episodeId = episodeId,
+                    status = DownloadStatus.COMPLETED.code,
+                    localFilePath = completed.finalLocation,
+                    storageRootUri = prepared.target.storageRootUri,
+                    size = completed.size,
+                    fileLastModified = completed.lastModified,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+            Log.i(TAG, "task completed episodeId=$episodeId size=${completed.size}")
         } catch (e: CancellationException) {
-            // 暂停 / 并发缩容 / 删除: 保留 .part, 状态由调用方写入, 这里不记失败.
             Log.d(TAG, "task cancelled episodeId=$episodeId")
             throw e
+        } catch (e: ExternalFileTamperedException) {
+            coroutineContext.ensureActive()
+            Log.w(TAG, "part tampered externally episodeId=$episodeId deleted=${e.deleted}", e)
+            runCatching { preparedTarget?.deletePart() }
+            val message = context.getString(
+                if (e.deleted) {
+                    R.string.download_error_file_deleted_externally
+                } else {
+                    R.string.download_error_file_modified_externally
+                }
+            )
+            failResettingPart(episodeId, message)
+        } catch (e: InsufficientStorageException) {
+            coroutineContext.ensureActive()
+            Log.w(TAG, "insufficient storage episodeId=$episodeId", e)
+            failPreservingPartSnapshot(episodeId, insufficientStorageMessage(e))
+        } catch (e: StoragePermissionOrUnavailableException) {
+            coroutineContext.ensureActive()
+            Log.w(TAG, "storage unavailable episodeId=$episodeId reason=${e.reason}", e)
+            failPreservingPartSnapshot(episodeId, storageIssueMessage(e.reason))
+        } catch (e: SecurityException) {
+            coroutineContext.ensureActive()
+            Log.w(TAG, "storage security exception episodeId=$episodeId", e)
+            failPreservingPartSnapshot(
+                episodeId,
+                context.getString(R.string.download_error_storage_permission)
+            )
         } catch (e: Exception) {
-            // 取消触发的 IO 异常(OkHttp call.cancel())必须按"取消"处理, 不能落成 FAILED.
             coroutineContext.ensureActive()
             Log.e(TAG, "task failed episodeId=$episodeId", e)
-            fail(episodeId, errorMessage(e))
+            val latestAvail = runCatching {
+                preparedTarget?.queryAvailableBytes() ?: DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
+            }.getOrDefault(DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES)
+            val message = if (InsufficientStorageClassifier.isInsufficientStorage(e, latestAvail)) {
+                context.getString(R.string.download_error_insufficient_storage)
+            } else {
+                errorMessage(e)
+            }
+            failPreservingPartSnapshot(episodeId, message)
         }
     }
 
-    /** 先查本地 `VideoFile` 缓存, 缺失时后台拉取一次并落库(T3-4). */
+    /** 先查本地 `VideoFile` 缓存, 缺失时后台拉取一次并落库. */
     private suspend fun resolveVideoFile(task: DownloadTaskEntity): VideoFileEntity? {
-        val cached = database.videoFileDao().queryByEpisodeId(task.episodeId).orEmpty()
+        val cached = safeDaoQuery("queryVideoFiles", emptyList()) {
+            database.videoFileDao().queryByEpisodeId(task.episodeId).orEmpty()
+        }
         val preferred = task.videoFileId?.let { id -> cached.firstOrNull { it.id == id } }
         val chosen = preferred ?: cached.firstOrNull()
         if (chosen != null) {
@@ -596,7 +1022,6 @@ class EpisodeDownloadManager @Inject constructor(
             return chosen
         }
 
-        // 无本地 VideoFile 缓存时需走 Retrofit 拉取片源, 前置校验 Host 避免抛出原始 IllegalArgumentException.
         if (!urlResolver.isValidHost(preferences.getHost())) {
             throw InvalidHostException()
         }
@@ -609,70 +1034,128 @@ class EpisodeDownloadManager @Inject constructor(
             gson.fromJson(gson.toJson(videoFile), VideoFileEntity::class.java)
         }.orEmpty()
         if (entities.isEmpty()) return null
-        entities.forEach { database.videoFileDao().insert(it) }
+        entities.forEach { entity ->
+            safeDaoWrite("insertVideoFile") { database.videoFileDao().insert(entity) }
+        }
         applySourceIfMissing(task, entities.first())
         return entities.first()
     }
 
     private fun applySourceIfMissing(task: DownloadTaskEntity, videoFile: VideoFileEntity) {
         if (task.videoFileId == videoFile.id && !task.sourceUrl.isNullOrBlank()) return
-        downloadDao.updateSource(
-            task.episodeId,
-            videoFile.id,
-            videoFile.url ?: videoFile.downloadUrl,
-            task.tempFilePath,
-            System.currentTimeMillis()
-        )
+        safeDaoWrite("applySourceIfMissing") {
+            downloadDao.updateSource(
+                task.episodeId,
+                videoFile.id,
+                videoFile.url ?: videoFile.downloadUrl,
+                task.tempFilePath,
+                System.currentTimeMillis()
+            )
+        }
     }
 
-    private fun downloadRootDir(): File = File(
-        context.getExternalFilesDir(null) ?: context.filesDir,
-        DOWNLOAD_ROOT_DIR
-    )
-
-    private fun buildFileLayout(
-        episodeId: UUID,
-        videoFileId: UUID,
-        fileName: String?,
-        url: String
-    ): TaskFiles {
-        val dir = File(downloadRootDir(), episodeId.toString())
-        dir.mkdirs()
-        val extension = resolveExtension(fileName, url)
-        return TaskFiles(
-            partFile = File(dir, "$videoFileId.part"),
-            finalFile = File(dir, "$videoFileId.$extension")
-        )
+    /**
+     * 统一快照持久化:
+     * - 存储不可达([PartSnapshotResult.Unavailable])时保留库内原 `downloadedBytes` / `fileLastModified`;
+     * - 存储可达([PartSnapshotResult.Accessible])时写入真实磁盘长度(不存在归 0)与 `lastModified`.
+     */
+    private fun persistTaskSnapshotLocked(
+        task: DownloadTaskEntity,
+        targetStatus: Int,
+        errorMessage: String?,
+        now: Long
+    ) {
+        val (bytes, mtime) = resolvePersistedPartMetrics(task)
+        safeDaoWrite("persistTaskSnapshot") {
+            downloadDao.updateSnapshotAndStatus(
+                episodeId = task.episodeId,
+                downloadedBytes = bytes,
+                totalBytes = task.totalBytes,
+                fileLastModified = mtime,
+                status = targetStatus,
+                errorMessage = errorMessage,
+                updatedAt = now
+            )
+        }
     }
 
-    private fun resolveExtension(fileName: String?, url: String?): String {
-        val fromName = fileName?.substringAfterLast('/')
-            ?.substringAfterLast('.')
-            ?.lowercase()
-            ?.takeIf { it.matches(EXTENSION_REGEX) }
-        if (fromName != null) return fromName
-        val fromUrl = url?.substringBefore('?')
-            ?.substringAfterLast('/')
-            ?.substringAfterLast('.', "")
-            ?.lowercase()
-            ?.takeIf { it.matches(EXTENSION_REGEX) }
-        return fromUrl ?: "mp4"
+    private fun failPreservingPartSnapshot(episodeId: UUID, message: String) {
+        val now = System.currentTimeMillis()
+        val task = safeDaoQuery("failSnapshotQuery", null) {
+            downloadDao.queryByEpisodeId(episodeId)
+        }
+        val (bytes, mtime) = if (task != null) {
+            resolvePersistedPartMetrics(task)
+        } else {
+            0L to 0L
+        }
+        safeDaoWrite("failWithSnapshotIfStatus") {
+            downloadDao.failWithSnapshotIfStatus(
+                episodeId = episodeId,
+                expectedStatus = DownloadStatus.DOWNLOADING.code,
+                failedStatus = DownloadStatus.FAILED.code,
+                downloadedBytes = bytes,
+                fileLastModified = mtime,
+                errorMessage = message.take(MAX_ERROR_MESSAGE_LENGTH),
+                updatedAt = now
+            )
+        }
     }
 
-    private fun actualPartLength(task: DownloadTaskEntity): Long {
-        val part = task.tempFilePath?.let { File(it) }
-        return if (part != null && part.exists()) part.length() else task.downloadedBytes
+    private fun failResettingPart(episodeId: UUID, message: String) {
+        val now = System.currentTimeMillis()
+        var updatedRows = 0
+        safeDaoWrite("failResettingPartStatus") {
+            updatedRows = downloadDao.failWithSnapshotIfStatus(
+                episodeId = episodeId,
+                expectedStatus = DownloadStatus.DOWNLOADING.code,
+                failedStatus = DownloadStatus.FAILED.code,
+                downloadedBytes = 0L,
+                fileLastModified = 0L,
+                errorMessage = message.take(MAX_ERROR_MESSAGE_LENGTH),
+                updatedAt = now
+            )
+        }
+        if (updatedRows > 0) {
+            safeDaoWrite("failResettingPartClearTemp") {
+                downloadDao.resetCorruptedPartIfIdle(
+                    episodeId = episodeId,
+                    pausedStatus = DownloadStatus.PAUSED.code,
+                    failedStatus = DownloadStatus.FAILED.code,
+                    updatedAt = now
+                )
+            }
+        }
     }
 
-    /** 只有"仍在下载中"的任务才允许落成失败, 避免取消竞态把已暂停的项目标成 FAILED. */
-    private fun fail(episodeId: UUID, message: String) {
-        downloadDao.updateStatusIfStatus(
-            episodeId,
-            DownloadStatus.DOWNLOADING.code,
-            DownloadStatus.FAILED.code,
-            message.take(MAX_ERROR_MESSAGE_LENGTH),
-            System.currentTimeMillis()
-        )
+    private fun resolvePersistedPartMetrics(task: DownloadTaskEntity): Pair<Long, Long> {
+        return when (val snapResult = storageManager.snapshotPart(task)) {
+            is PartSnapshotResult.Unavailable -> task.downloadedBytes to task.fileLastModified
+            is PartSnapshotResult.Accessible -> {
+                val snap = snapResult.snapshot
+                if (snap.exists) snap.length to snap.lastModified else 0L to 0L
+            }
+        }
+    }
+
+    private fun insufficientStorageMessage(error: InsufficientStorageException): String {
+        if (error.requiredBytes > 0L && error.availableBytes >= 0L) {
+            val req = Formatter.formatShortFileSize(context, error.requiredBytes)
+            val avail = Formatter.formatShortFileSize(context, error.availableBytes)
+            return context.getString(R.string.download_error_insufficient_storage_detail, req, avail)
+        }
+        return context.getString(R.string.download_error_insufficient_storage)
+    }
+
+    private fun storageIssueMessage(reason: StorageIssueReason): String = when (reason) {
+        StorageIssueReason.RUNTIME_PERMISSION_DENIED,
+        StorageIssueReason.SAF_PERMISSION_REVOKED ->
+            context.getString(R.string.download_error_storage_permission)
+
+        StorageIssueReason.DIRECTORY_MISSING,
+        StorageIssueReason.NOT_WRITABLE,
+        StorageIssueReason.MEDIA_UNMOUNTED ->
+            context.getString(R.string.download_error_storage_unavailable)
     }
 
     private fun reasonMessage(reason: String): String = when (reason) {
@@ -698,38 +1181,49 @@ class EpisodeDownloadManager @Inject constructor(
         else -> context.getString(R.string.download_error_unknown, error.message ?: "")
     }
 
-    /**
-     * 任务协程结束后的统一收尾: 回收槽位, 补一次"取消竞态"兜底(取消瞬间的进度回调
-     * 可能把状态又写回 DOWNLOADING), 再重平衡队列.
-     *
-     * 必须做 **Job 身份校验**(CRer 阻塞项 1): 该集可能已被"暂停->恢复 / 缩容->扩容 /
-     * 删除->重下"接管为新 Job, 此时旧 Job 的迟到收尾若直接回收槽位,
-     * 会把新 Job 摘掉(却不取消它), 把状态写回 PAUSED, 再让 rebalance 起第三个 Job,
-     * 最终两个协程并发 append 同一个 `.part`.
-     */
     private suspend fun onTaskJobFinishedLocked(episodeId: UUID, finishedJob: Job?) {
         if (finishedJob == null) return
         if (!jobs.onFinished(episodeId, finishedJob)) {
+            // 退场协程彻底关闭写句柄后补刷一次真实 .part 快照, 消除 pause/pauseAll/缩容
+            // 早于关流落库导致的 downloadedBytes/fileLastModified 偏差(CR-03).
+            if (!jobs.isActive(episodeId) && episodeId !in removingIds) {
+                val pausedOrPending = safeDaoQuery("onRetiredJobFinishedQuery", null) {
+                    downloadDao.queryByEpisodeId(episodeId)
+                }
+                if (pausedOrPending != null &&
+                    (pausedOrPending.downloadStatus == DownloadStatus.PAUSED ||
+                        pausedOrPending.downloadStatus == DownloadStatus.PENDING)
+                ) {
+                    persistTaskSnapshotLocked(
+                        task = pausedOrPending,
+                        targetStatus = pausedOrPending.status,
+                        errorMessage = pausedOrPending.errorMessage,
+                        now = System.currentTimeMillis()
+                    )
+                }
+            }
             Log.d(TAG, "stale job finished, skip cleanup episodeId=$episodeId")
             return
         }
-        val task = downloadDao.queryByEpisodeId(episodeId)
+        val task = safeDaoQuery("onTaskJobFinishedQuery", null) {
+            downloadDao.queryByEpisodeId(episodeId)
+        }
         if (task != null && task.downloadStatus == DownloadStatus.DOWNLOADING) {
-            downloadDao.updateProgress(
-                episodeId,
-                actualPartLength(task),
-                task.totalBytes,
-                DownloadStatus.PAUSED.code,
-                System.currentTimeMillis()
+            persistTaskSnapshotLocked(
+                task = task,
+                targetStatus = DownloadStatus.PAUSED.code,
+                errorMessage = task.errorMessage,
+                now = System.currentTimeMillis()
             )
         }
         rebalanceLocked()
     }
 
     private fun updateServiceStateLocked() {
-        val hasWork = jobs.activeCount > 0 ||
+        val pendingIds = safeDaoQuery("updateServiceStateQuery", emptyList()) {
             downloadDao.queryByStatusOrderByCreatedAsc(DownloadStatus.PENDING.code)
-                .any { it.episodeId !in removingIds }
+        }
+        val hasWork = jobs.activeCount > 0 || pendingIds.any { it.episodeId !in removingIds }
         if (hasWork) {
             EpisodeDownloadService.start(context)
         } else {
@@ -737,7 +1231,25 @@ class EpisodeDownloadManager @Inject constructor(
         }
     }
 
-    private class InvalidHostException : IllegalStateException("invalid host")
+    /** 极限 0B 满盘下防护 `SQLiteFullException` 等数据库写异常, 杜绝崩溃. */
+    private inline fun safeDaoWrite(operation: String, block: () -> Unit): Boolean {
+        return try {
+            block()
+            true
+        } catch (e: SQLiteException) {
+            Log.e(TAG, "SQLite write failed ($operation)", e)
+            false
+        }
+    }
 
-    private data class TaskFiles(val partFile: File, val finalFile: File)
+    private inline fun <T> safeDaoQuery(operation: String, fallback: T, block: () -> T): T {
+        return try {
+            block()
+        } catch (e: SQLiteException) {
+            Log.e(TAG, "SQLite query failed ($operation)", e)
+            fallback
+        }
+    }
+
+    private class InvalidHostException : IllegalStateException("invalid host")
 }
