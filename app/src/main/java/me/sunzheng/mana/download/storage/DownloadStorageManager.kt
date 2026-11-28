@@ -8,6 +8,7 @@ import android.provider.DocumentsContract
 import android.util.Log
 import android.webkit.MimeTypeMap
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -192,6 +193,8 @@ class DownloadStorageManager @Inject constructor(
                         displayLabel = label
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SecurityException) {
                 Log.w(TAG, "SAF write probe permission error: $treeUri", e)
                 Result.failure(
@@ -199,8 +202,8 @@ class DownloadStorageManager @Inject constructor(
                 )
             } catch (e: StoragePermissionOrUnavailableException) {
                 Result.failure(e)
-            } catch (t: Throwable) {
-                Log.w(TAG, "SAF write probe failed: $treeUri", t)
+            } catch (e: Exception) {
+                Log.w(TAG, "SAF write probe failed: $treeUri", e)
                 Result.failure(
                     StoragePermissionOrUnavailableException(StorageIssueReason.NOT_WRITABLE)
                 )
@@ -734,8 +737,8 @@ class DownloadStorageManager @Inject constructor(
                 StorageIssueReason.DIRECTORY_MISSING
             }
             SafTreeRootCheck(rootDocUri = null, issue = reason)
-        } catch (t: Throwable) {
-            Log.w(TAG, "inspectSafTreeRoot unexpected error: $treeUri", t)
+        } catch (e: Exception) {
+            Log.w(TAG, "inspectSafTreeRoot unexpected error: $treeUri", e)
             SafTreeRootCheck(rootDocUri = null, issue = StorageIssueReason.DIRECTORY_MISSING)
         }
     }
@@ -759,7 +762,7 @@ class DownloadStorageManager @Inject constructor(
             }
         } catch (e: SecurityException) {
             StorageIssueReason.SAF_PERMISSION_REVOKED
-        } catch (t: Throwable) {
+        } catch (e: Exception) {
             if (isLikelyUnmountedRemovableTree(treeUri)) {
                 StorageIssueReason.MEDIA_UNMOUNTED
             } else {
@@ -824,7 +827,7 @@ class DownloadStorageManager @Inject constructor(
             } else {
                 DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
             }
-        } catch (t: Throwable) {
+        } catch (e: Exception) {
             DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
         } finally {
             if (statProbe != null) {
@@ -912,7 +915,8 @@ class DownloadStorageManager @Inject constructor(
             episodeDirUri = episodeDirUri,
             partDisplayName = partName,
             finalDisplayName = finalName,
-            finalMimeType = mimeType
+            finalMimeType = mimeType,
+            fallbackAvailableBytesProvider = { querySafTreeAvailableBytes(treeUri, rootDocUri) }
         )
     }
 
@@ -998,7 +1002,7 @@ class DownloadStorageManager @Inject constructor(
             is FileNotFoundException,
             is UnsupportedOperationException,
             is IOException -> Log.w(TAG, message, error)
-            else -> Log.w(TAG, message, error)
+            else -> Log.e(TAG, "unexpected storage cleanup error: $message", error)
         }
     }
 }

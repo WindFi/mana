@@ -241,7 +241,10 @@ internal class SafDownloadTarget(
     private val partDisplayName: String,
     private val finalDisplayName: String,
     private val finalMimeType: String,
-    initialPartDocUri: Uri? = null
+    initialPartDocUri: Uri? = null,
+    private val fallbackAvailableBytesProvider: () -> Long = {
+        DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
+    }
 ) : DownloadTarget {
 
     companion object {
@@ -266,7 +269,7 @@ internal class SafDownloadTarget(
     }
 
     override fun deletePart() {
-        val docUri = resolveExistingPartDocUri()
+        val docUri = runCatching { resolveExistingPartDocUri() }.getOrNull()
         currentPartDocUri = null
         if (docUri != null) {
             runCatching {
@@ -278,8 +281,14 @@ internal class SafDownloadTarget(
     }
 
     override fun queryAvailableBytes(): Long {
-        val docUri = resolveExistingPartDocUri() ?: return DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
-        return SafDocumentHelper.queryAvailableBytesFromDocument(contentResolver, docUri)
+        val docUri = runCatching { resolveExistingPartDocUri() }.getOrNull()
+        if (docUri != null) {
+            val bytes = SafDocumentHelper.queryAvailableBytesFromDocument(contentResolver, docUri)
+            if (bytes >= 0L) {
+                return bytes
+            }
+        }
+        return fallbackAvailableBytesProvider()
     }
 
     override fun openPartSession(append: Boolean, expectedOffset: Long): PartWriteSession {
@@ -383,9 +392,9 @@ internal class SafDownloadTarget(
             var copiedBytes = 0L
             val input = contentResolver.openInputStream(partUri)
                 ?: throw IOException("failed to open SAF part input stream: $partUri")
-            val output = contentResolver.openOutputStream(finalDocUri, "w")
-                ?: throw IOException("failed to open SAF final output stream: $finalDocUri")
             input.use { src ->
+                val output = contentResolver.openOutputStream(finalDocUri, "w")
+                    ?: throw IOException("failed to open SAF final output stream: $finalDocUri")
                 output.use { dst ->
                     val buffer = ByteArray(COPY_BUFFER_SIZE)
                     while (true) {
@@ -454,7 +463,10 @@ internal class SafDownloadTarget(
             pfd = contentResolver.openFileDescriptor(docUri, "rwt") ?: return null
             Os.ftruncate(pfd.fileDescriptor, 0L)
             pfd
-        } catch (t: Throwable) {
+        } catch (e: SecurityException) {
+            runCatching { pfd?.close() }
+            throw e
+        } catch (e: Exception) {
             runCatching { pfd?.close() }
             null
         }
@@ -491,7 +503,14 @@ internal class SafDownloadTarget(
             val now = System.currentTimeMillis()
             if (now - lastDocCheckAt >= DOC_EXISTENCE_CHECK_INTERVAL_MS) {
                 lastDocCheckAt = now
-                if (!SafDocumentHelper.documentExists(contentResolver, docUri)) {
+                val exists = try {
+                    SafDocumentHelper.documentExists(contentResolver, docUri)
+                } catch (e: SecurityException) {
+                    throw StoragePermissionOrUnavailableException(
+                        StorageIssueReason.SAF_PERMISSION_REVOKED
+                    )
+                }
+                if (!exists) {
                     throw ExternalFileTamperedException(deleted = true)
                 }
             }
@@ -546,8 +565,9 @@ internal object SafDocumentHelper {
         }.getOrNull()
     }
 
+    /** 查询文档标志位; 权限被撤回时显式透传 [SecurityException] 避免误判为目录缺失. */
     fun queryFlags(contentResolver: ContentResolver, docUri: Uri): Int? {
-        return runCatching {
+        return try {
             contentResolver.query(
                 docUri,
                 arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
@@ -561,11 +581,17 @@ internal object SafDocumentHelper {
                     null
                 }
             }
-        }.getOrNull()
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "queryFlags failed: $docUri", e)
+            null
+        }
     }
 
+    /** 查询文档是否存在; 权限被撤回时显式透传 [SecurityException] 避免误判为外部删除. */
     fun documentExists(contentResolver: ContentResolver, docUri: Uri): Boolean {
-        return runCatching {
+        return try {
             contentResolver.query(
                 docUri,
                 arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
@@ -575,7 +601,12 @@ internal object SafDocumentHelper {
             )?.use { cursor ->
                 cursor.moveToFirst()
             } ?: false
-        }.getOrDefault(false)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "documentExists failed: $docUri", e)
+            false
+        }
     }
 
     fun querySnapshot(contentResolver: ContentResolver, docUri: Uri): FileSnapshot {
@@ -603,8 +634,8 @@ internal object SafDocumentHelper {
             } ?: FileSnapshot.MISSING
         } catch (e: SecurityException) {
             throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "querySnapshot failed: $docUri", t)
+        } catch (e: Exception) {
+            Log.w(TAG, "querySnapshot failed: $docUri", e)
             FileSnapshot.MISSING
         }
     }
