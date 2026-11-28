@@ -5,19 +5,26 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.MenuItem
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.databinding.DataBindingUtil
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.SwitchPreference
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import me.sunzheng.mana.core.net.v2.routing.RoutingPreferences
 import me.sunzheng.mana.databinding.ActivityMySettingsBinding
 import me.sunzheng.mana.download.config.DownloadPreferences
+import me.sunzheng.mana.download.engine.DownloadRepository
+import me.sunzheng.mana.download.storage.StoragePermissionGate
+import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
 import me.sunzheng.mana.videoplayer.floating.FloatingWindowConfig
 import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
@@ -54,6 +61,15 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
     @Inject
     lateinit var downloadPreferences: DownloadPreferences
 
+    @Inject
+    lateinit var downloadRepository: DownloadRepository
+
+    @Inject
+    lateinit var storagePermissionGate: StoragePermissionGate
+
+    private lateinit var downloadPathController: DownloadPathController
+    private var downloadPathSummaryJob: Job? = null
+
     private val overlayPermissionChecker: OverlayPermissionChecker by lazy {
         AndroidOverlayPermissionHelper(requireContext().applicationContext)
     }
@@ -72,8 +88,21 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        downloadPathController = DownloadPathController(
+            fragment = this,
+            repository = downloadRepository,
+            permissionGate = storagePermissionGate,
+            onPathUpdated = { refreshDownloadPathSummary() }
+        )
         pendingEnableFloatingWindow =
             savedInstanceState?.getBoolean(STATE_PENDING_ENABLE_FLOATING_WINDOW, false) ?: false
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        downloadRepository.pathConfig.observe(viewLifecycleOwner) {
+            refreshDownloadPathSummary()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -100,11 +129,13 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
         setupFloatingWindowPreference()
         setupCurrentNodePreference()
         setupDownloadConcurrencyPreference()
+        setupDownloadPathPreference()
     }
 
     override fun onResume() {
         super.onResume()
         refreshDownloadConcurrencyPreference()
+        refreshDownloadPathSummary()
         if (pendingEnableFloatingWindow) {
             consumePendingOverlayPermissionResult()
             return
@@ -118,6 +149,8 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
     }
 
     override fun onDestroyView() {
+        downloadPathSummaryJob?.cancel()
+        downloadPathSummaryJob = null
         cancelOverlayPermissionRecheck()
         overlayPermissionDialog?.dismiss()
         overlayPermissionDialog = null
@@ -274,6 +307,31 @@ class GeneralSettingsFragment : PreferenceFragmentCompat() {
         val current = downloadPreferences.getMaxConcurrency()
         target.value = current.toString()
         target.summary = getString(R.string.download_concurrency_summary, current)
+    }
+
+    private fun setupDownloadPathPreference() {
+        val key = getString(R.string.pref_key_download_path)
+        val preference = preferenceScreen.findPreference<Preference>(key) ?: return
+        preference.setOnPreferenceClickListener {
+            downloadPathController.showPathConfigDialog()
+            true
+        }
+    }
+
+    private fun refreshDownloadPathSummary() {
+        if (!isAdded || view == null) {
+            return
+        }
+        downloadPathSummaryJob?.cancel()
+        downloadPathSummaryJob = viewLifecycleOwner.lifecycleScope.launch {
+            val health = downloadRepository.inspectStorageHealth()
+            if (!isAdded || view == null) {
+                return@launch
+            }
+            val key = getString(R.string.pref_key_download_path)
+            val preference = preferenceScreen?.findPreference<Preference>(key) ?: return@launch
+            preference.summary = DownloadPathController.formatSettingsSummary(requireContext(), health)
+        }
     }
 
     /**

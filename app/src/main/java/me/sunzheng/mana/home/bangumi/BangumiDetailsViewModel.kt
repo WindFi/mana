@@ -42,6 +42,8 @@ class BangumiDetailsViewModel @Inject constructor() : ViewModel() {
 
     fun ensureDownloadsInitialized() = downloadRepository.ensureInitialized()
 
+    fun reconcileDownloads(bangumiId: UUID) = downloadRepository.reconcileBangumiTasks(bangumiId)
+
     fun toggleDownload(episode: EpisodeEntity, bangumi: BangumiEntity) =
         downloadRepository.enqueueOrToggle(EpisodeDownloadRequest.from(episode, bangumi))
 }
