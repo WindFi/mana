@@ -47,6 +47,25 @@ data class WindowSize(val widthPx: Int, val heightPx: Int)
 data class WindowPosition(val x: Int, val y: Int)
 
 /**
+ * Four corner snap anchors for the floating mini player window.
+ * Persisted in SharedPreferences so the window restores to the last snapped corner.
+ */
+enum class FloatingWindowCorner(val storageValue: String) {
+    TOP_LEFT("top_left"),
+    TOP_RIGHT("top_right"),
+    BOTTOM_LEFT("bottom_left"),
+    BOTTOM_RIGHT("bottom_right");
+
+    companion object {
+        val DEFAULT: FloatingWindowCorner = TOP_RIGHT
+
+        fun fromStorageValue(raw: String?): FloatingWindowCorner {
+            return values().firstOrNull { it.storageValue == raw } ?: DEFAULT
+        }
+    }
+}
+
+/**
  * Immutable UI state rendered unidirectionally by FloatingMiniPlayerView.
  */
 data class FloatingMiniPlayerUiState(
