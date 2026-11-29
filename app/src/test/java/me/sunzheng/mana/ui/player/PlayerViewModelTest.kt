@@ -1,0 +1,301 @@
+package me.sunzheng.mana.ui.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * [PlayerViewModel] 的纯 JVM 用例（T5）：播放状态流转、200ms 进度节流、选集切换、
+ * 面板 / 控制条状态与历史进度提示。
+ *
+ * ViewModel 只依赖 Compose 的 `@Immutable` 注解与 Kotlin 协程 Flow，不需要 Android 运行时；
+ * 引擎命令通过 [RecordingActions] 断言。
+ */
+class PlayerViewModelTest {
+
+    private class RecordingActions : PlayerActions {
+        val playedEpisodes = mutableListOf<Int>()
+        val selectedSources = mutableListOf<Int>()
+        val selectedNodes = mutableListOf<Int>()
+        val seeks = mutableListOf<Long>()
+        var playPauseCount = 0
+        var feedbackCount = 0
+
+        override fun playEpisode(index: Int) {
+            playedEpisodes += index
+        }
+
+        override fun selectSource(index: Int) {
+            selectedSources += index
+        }
+
+        override fun selectNode(index: Int) {
+            selectedNodes += index
+        }
+
+        override fun seekTo(positionMs: Long) {
+            seeks += positionMs
+        }
+
+        override fun togglePlayPause() {
+            playPauseCount++
+        }
+
+        override fun openFeedback() {
+            feedbackCount++
+        }
+    }
+
+    private val actions = RecordingActions()
+    private val viewModel = PlayerViewModel().also { it.actions = actions }
+
+    private fun episodes(count: Int) = (0 until count).map { index ->
+        PlayerEpisode(
+            index = index,
+            mediaId = "episode-$index",
+            title = "Episode $index",
+            subtitle = "第 $index 话",
+            thumbnailUrl = null,
+            displayNumber = count - index,
+        )
+    }
+
+    // ---------------------------- 初始状态 ----------------------------
+
+    @Test
+    fun `initial state is idle and controls visible`() {
+        val state = viewModel.uiState.value
+        assertEquals("", state.title)
+        assertTrue(state.episodes.isEmpty())
+        assertEquals(PlayerPanel.NONE, state.panel)
+        assertTrue(state.controlsVisible)
+        assertTrue(state.isBuffering)
+        assertFalse(state.isPlaying)
+    }
+
+    // ---------------------------- 播放状态流转 ----------------------------
+
+    @Test
+    fun `playback state only updates when values change`() {
+        viewModel.onPlaybackState(isPlaying = true, isBuffering = false)
+        assertTrue(viewModel.uiState.value.isPlaying)
+        assertFalse(viewModel.uiState.value.isBuffering)
+
+        viewModel.onPlaybackState(isPlaying = true, isBuffering = false)
+        assertTrue(viewModel.uiState.value.isPlaying)
+    }
+
+    @Test
+    fun `progress is throttled to 200ms increments`() {
+        viewModel.onPlaybackProgress(positionMs = 1_000L, durationMs = 60_000L)
+        assertEquals(1_000L, viewModel.uiState.value.positionMs)
+
+        // +100ms：丢弃，避免高频重组
+        viewModel.onPlaybackProgress(positionMs = 1_100L, durationMs = 60_000L)
+        assertEquals(1_000L, viewModel.uiState.value.positionMs)
+
+        // 累计 ≥200ms：放行
+        viewModel.onPlaybackProgress(positionMs = 1_250L, durationMs = 60_000L)
+        assertEquals(1_250L, viewModel.uiState.value.positionMs)
+
+        // 回退（seek / 切集）必须立刻反映
+        viewModel.onPlaybackProgress(positionMs = 400L, durationMs = 60_000L)
+        assertEquals(400L, viewModel.uiState.value.positionMs)
+    }
+
+    @Test
+    fun `forced progress bypasses the throttle`() {
+        viewModel.onPlaybackProgress(positionMs = 1_000L, durationMs = 60_000L)
+        viewModel.onPlaybackProgress(positionMs = 1_050L, durationMs = 60_000L, force = true)
+        assertEquals(1_050L, viewModel.uiState.value.positionMs)
+    }
+
+    @Test
+    fun `duration change is not swallowed by position throttle`() {
+        viewModel.onPlaybackProgress(positionMs = 1_000L, durationMs = 0L)
+        viewModel.onPlaybackProgress(positionMs = 1_050L, durationMs = 60_000L)
+        assertEquals(60_000L, viewModel.uiState.value.durationMs)
+        assertEquals(1_050L, viewModel.uiState.value.positionMs)
+    }
+
+    // ---------------------------- 选集切换 ----------------------------
+
+    @Test
+    fun `episodes load and title follows current episode`() {
+        val list = episodes(3)
+        viewModel.onEpisodesLoaded(list, initialIndex = 1)
+
+        val state = viewModel.uiState.value
+        assertEquals(3, state.episodes.size)
+        assertEquals(1, state.currentEpisodeIndex)
+        assertEquals("Episode 1", state.title)
+    }
+
+    @Test
+    fun `selecting an episode updates index and dispatches engine command`() {
+        viewModel.onEpisodesLoaded(episodes(3), initialIndex = 0)
+
+        viewModel.selectEpisode(2)
+
+        assertEquals(2, viewModel.uiState.value.currentEpisodeIndex)
+        assertEquals("Episode 2", viewModel.uiState.value.title)
+        assertEquals(listOf(2), actions.playedEpisodes)
+        assertEquals(PlayerPanel.NONE, viewModel.uiState.value.panel)
+    }
+
+    @Test
+    fun `selecting an out of range episode is ignored`() {
+        viewModel.onEpisodesLoaded(episodes(2), initialIndex = 0)
+        viewModel.selectEpisode(5)
+        assertTrue(actions.playedEpisodes.isEmpty())
+    }
+
+    // ---------------------------- 面板 / 控制条 ----------------------------
+
+    @Test
+    fun `opening a panel hides controls and closes back to controls`() {
+        viewModel.openPanel(PlayerPanel.EPISODES)
+
+        assertEquals(PlayerPanel.EPISODES, viewModel.uiState.value.panel)
+        assertFalse(viewModel.uiState.value.controlsVisible)
+
+        viewModel.closePanel()
+
+        assertEquals(PlayerPanel.NONE, viewModel.uiState.value.panel)
+        assertTrue(viewModel.uiState.value.controlsVisible)
+    }
+
+    @Test
+    fun `back consumes the event only while a panel is open`() {
+        viewModel.openPanel(PlayerPanel.SOURCES)
+        assertTrue(viewModel.handleBack())
+        assertEquals(PlayerPanel.NONE, viewModel.uiState.value.panel)
+
+        assertFalse(viewModel.handleBack())
+    }
+
+    @Test
+    fun `single tap toggles controls or closes the panel first`() {
+        assertTrue(viewModel.uiState.value.controlsVisible)
+        viewModel.toggleControls()
+        assertFalse(viewModel.uiState.value.controlsVisible)
+        viewModel.toggleControls()
+        assertTrue(viewModel.uiState.value.controlsVisible)
+
+        viewModel.openPanel(PlayerPanel.NODES)
+        viewModel.toggleControls()
+        assertEquals(PlayerPanel.NONE, viewModel.uiState.value.panel)
+    }
+
+    // ---------------------------- 片源 / 节点 ----------------------------
+
+    @Test
+    fun `source list only exposes the entry when more than one source exists`() {
+        viewModel.onSourcesLoaded(
+            listOf(PlayerSource(0, "a", "Source A"), PlayerSource(1, "b", "Source B"))
+        )
+        assertTrue(viewModel.uiState.value.canShowSource)
+        assertEquals(2, viewModel.uiState.value.sources.size)
+
+        viewModel.selectSource(1)
+        assertEquals(listOf(1), actions.selectedSources)
+    }
+
+    @Test
+    fun `single source hides the source entry`() {
+        viewModel.onSourcesLoaded(listOf(PlayerSource(0, "a", "Source A")))
+        assertFalse(viewModel.uiState.value.canShowSource)
+    }
+
+    @Test
+    fun `node list surfaces label and dispatches selection`() {
+        viewModel.onNodesLoaded(
+            nodes = listOf(
+                PlayerNode(index = 0, label = "Auto", enabled = true, current = true),
+                PlayerNode(index = 1, label = "Backend", enabled = true, current = false),
+            ),
+            nodeLabel = "Backend",
+        )
+
+        assertTrue(viewModel.uiState.value.canShowNode)
+        assertEquals("Backend", viewModel.uiState.value.nodeLabel)
+
+        viewModel.selectNode(1)
+        assertEquals(listOf(1), actions.selectedNodes)
+    }
+
+    @Test
+    fun `disabled node is not selectable`() {
+        viewModel.onNodesLoaded(
+            nodes = listOf(
+                PlayerNode(index = 0, label = "Offline", enabled = false, current = false),
+            ),
+            nodeLabel = null,
+        )
+        viewModel.selectNode(0)
+        assertTrue(actions.selectedNodes.isEmpty())
+    }
+
+    // ---------------------------- 手势浮层 / 历史进度 ----------------------------
+
+    @Test
+    fun `gesture hints replace each other and can be cleared`() {
+        viewModel.showBrightnessHint(42)
+        assertEquals(PlayerGestureKind.BRIGHTNESS, viewModel.uiState.value.gestureHint?.kind)
+        assertEquals(42, viewModel.uiState.value.gestureHint?.value)
+
+        viewModel.showVolumeHint(60)
+        assertEquals(PlayerGestureKind.VOLUME, viewModel.uiState.value.gestureHint?.kind)
+
+        viewModel.showSeekHint(10_000L, 60_000L)
+        assertNull(viewModel.uiState.value.gestureHint)
+        assertEquals(10_000L, viewModel.uiState.value.seekHint?.positionMs)
+
+        viewModel.clearTransientHints()
+        assertNull(viewModel.uiState.value.gestureHint)
+        assertNull(viewModel.uiState.value.seekHint)
+    }
+
+    @Test
+    fun `watch progress prompt seeks and dismisses`() {
+        viewModel.onPlaybackProgress(positionMs = 1_000L, durationMs = 60_000L)
+        viewModel.showWatchProgressPrompt("seek to 00:30", seekPositionMs = 30_000L)
+
+        assertEquals(30_000L, viewModel.uiState.value.watchProgressPrompt?.seekPositionMs)
+
+        viewModel.acceptWatchProgressPrompt()
+
+        assertNull(viewModel.uiState.value.watchProgressPrompt)
+        assertEquals(listOf(30_000L), actions.seeks)
+        assertEquals(30_000L, viewModel.uiState.value.positionMs)
+    }
+
+    @Test
+    fun `dismissing the watch progress prompt does not seek`() {
+        viewModel.showWatchProgressPrompt("seek to 00:30", seekPositionMs = 30_000L)
+        viewModel.dismissWatchProgressPrompt()
+
+        assertNull(viewModel.uiState.value.watchProgressPrompt)
+        assertTrue(actions.seeks.isEmpty())
+    }
+
+    @Test
+    fun `seek is clamped to the known duration`() {
+        viewModel.onPlaybackProgress(positionMs = 0L, durationMs = 60_000L)
+        viewModel.seekTo(90_000L)
+        assertEquals(listOf(60_000L), actions.seeks)
+    }
+
+    // ---------------------------- 命令透传 ----------------------------
+
+    @Test
+    fun `play pause and feedback are delegated to the engine`() {
+        viewModel.togglePlayPause()
+        viewModel.openFeedback()
+
+        assertEquals(1, actions.playPauseCount)
+        assertEquals(1, actions.feedbackCount)
+    }
+}
