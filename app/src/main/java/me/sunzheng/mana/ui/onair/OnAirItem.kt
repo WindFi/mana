@@ -3,6 +3,7 @@ package me.sunzheng.mana.ui.onair
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -185,12 +187,18 @@ internal fun favoriteStatusLabel(status: Int): Int? = when (status) {
 internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
     val sharedScope: SharedTransitionScope = LocalManaSharedTransitionScope.current ?: return this
     val animatedScope: AnimatedContentScope = LocalManaAnimatedContentScope.current ?: return this
+    // 曲线取主题的 Expressive spatial spec（与主题插值 / 导航动效同一 MotionScheme，架构 §8 / §10）；
+    // 不传 boundsTransform 时库会退回默认中低刚度 spring，与设计稿不一致。
+    // spec 在组合内读取（MaterialTheme 只能在 @Composable 上下文取），lambda 里只做返回。
+    val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Rect>()
+    val boundsTransform = BoundsTransform { _, _ -> spatialSpec }
     return with(sharedScope) {
         this@sharedBangumiCover.sharedElement(
             sharedContentState = rememberSharedContentState(
                 ManaRoutes.sharedElementCoverKey(bangumiId),
             ),
             animatedVisibilityScope = animatedScope,
+            boundsTransform = boundsTransform,
         )
     }
 }
