@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
 import dagger.Binds
 import dagger.Module
@@ -13,10 +14,10 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,7 +139,7 @@ class ProfileViewModel @Inject constructor(
     private val nodeSummary: ProfileNodeSummaryProvider,
     private val overlayPermission: ProfileOverlayPermission,
     private val sessionActions: ProfileSessionActions,
-    @Named("profileScope") private val scope: CoroutineScope,
+    @Named("profileMainDispatcher") private val mainDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ProfileUiState())
@@ -152,7 +153,7 @@ class ProfileViewModel @Inject constructor(
     private var healthJob: Job? = null
 
     init {
-        themeJob = scope.launch {
+        themeJob = viewModelScope.launch(mainDispatcher) {
             themeController.themeMode.collect { mode ->
                 _state.update { it.copy(themeMode = mode) }
             }
@@ -196,8 +197,16 @@ class ProfileViewModel @Inject constructor(
             )
         }
         healthJob?.cancel()
-        healthJob = scope.launch {
-            val health = runCatching { downloadPathGateway.inspectStorageHealth() }.getOrNull()
+        healthJob = viewModelScope.launch(mainDispatcher) {
+            // 取消异常必须继续向上抛，否则 onCleared/refresh 的取消会被吞掉，
+            // 旧的健康检查结果可能覆盖新一轮 refresh。
+            val health = try {
+                downloadPathGateway.inspectStorageHealth()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
             _state.update { it.copy(storageHealth = health) }
         }
     }
@@ -393,11 +402,13 @@ class DefaultProfileSessionActions @Inject constructor(
 @InstallIn(SingletonComponent::class)
 object ProfileModule {
 
+    /**
+     * 页面协程统一跑在 `viewModelScope` 上；这里只提供默认主线程调度器，
+     * 便于纯 JVM 单测替换为 `Dispatchers.Unconfined`（不是与进程同寿的作用域）。
+     */
     @Provides
-    @Singleton
-    @Named("profileScope")
-    fun provideProfileCoroutineScope(): CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Named("profileMainDispatcher")
+    fun provideProfileMainDispatcher(): CoroutineDispatcher = Dispatchers.Main.immediate
 
     @Provides
     fun provideProfilePreferenceKeys(@ApplicationContext context: Context): ProfilePreferenceKeys =

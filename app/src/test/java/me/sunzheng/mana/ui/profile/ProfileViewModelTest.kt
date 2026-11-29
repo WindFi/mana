@@ -1,9 +1,6 @@
 package me.sunzheng.mana.ui.profile
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.storage.StorageHealth
@@ -11,7 +8,6 @@ import me.sunzheng.mana.ui.download.DownloadPathGateway
 import me.sunzheng.mana.ui.theme.ThemeModeController
 import me.sunzheng.mana.ui.theme.ThemeModeStore
 import me.sunzheng.mana.ui.theme.ThemeOption
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,13 +24,6 @@ import org.junit.Test
  * - 深浅模式经 `ThemeModeController` 落盘 `dark_theme`，选项数随 API 分化。
  */
 class ProfileViewModelTest {
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-
-    @After
-    fun tearDown() {
-        scope.cancel()
-    }
 
     // ---------------------------------------------------------------- 假实现
 
@@ -146,7 +135,7 @@ class ProfileViewModelTest {
         nodeSummary = node,
         overlayPermission = overlay,
         sessionActions = session,
-        scope = scope,
+        mainDispatcher = Dispatchers.Unconfined,
     )
 
     // ---------------------------------------------------------------- 键值与读写

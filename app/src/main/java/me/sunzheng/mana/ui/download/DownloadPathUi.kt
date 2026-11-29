@@ -41,6 +41,7 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
@@ -279,7 +280,14 @@ internal class DownloadPathUiController(
 
     private fun runWithPrecheckInternal(pending: PendingPrecheck) {
         scope.launch {
-            val health = runCatching { gateway.inspectStorageHealth() }.getOrNull() ?: return@launch
+            // 取消异常必须先抛出去，恢复结构化并发；其余失败只降级为「预检未通过」。
+            val health = try {
+                gateway.inspectStorageHealth()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                return@launch
+            }
             when (health) {
                 is StorageHealth.Invalid -> {
                     pendingPrecheck = pending
