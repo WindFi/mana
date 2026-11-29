@@ -3,57 +3,51 @@ package me.sunzheng.mana
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.text.Editable
 import android.text.TextUtils
-import android.text.TextWatcher
-import android.view.MenuItem
-import android.view.View
-import android.view.View.OnFocusChangeListener
-import android.view.animation.Animation
-import android.view.animation.AnimationUtils
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.RadioButton
-import android.widget.TextView.OnEditorActionListener
-import android.widget.Toast
+import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.isVisible
-import androidx.databinding.DataBindingUtil
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator
-import androidx.interpolator.view.animation.LinearOutSlowInInterpolator
-import com.google.android.material.snackbar.Snackbar
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
-import me.sunzheng.mana.FeedbackActivity
 import me.sunzheng.mana.core.net.Status
-import me.sunzheng.mana.databinding.ActivityFeedbackBinding
+import me.sunzheng.mana.feedback.FeedbackReason
 import me.sunzheng.mana.feedback.FeedbackViewModel
+import me.sunzheng.mana.ui.feedback.FeedbackScreen
+import me.sunzheng.mana.ui.theme.ManaTheme
+import me.sunzheng.mana.ui.theme.ThemeModeController
 import javax.inject.Inject
 
+/**
+ * 反馈页宿主（T5）。
+ *
+ * 本单仍由独立 Activity 承载（架构 12 / 拆解 T5 第 4 条）：路由并入 `ManaNavHost` 是 T4 的事，
+ * 本单**不修改** `ManaNavHost.kt`。页面结构、提交契约、错误预填与 Snackbar 行为均与迁移前一致，
+ * 只是渲染层从 `activity_feedback` 的 DataBinding 换成了 [FeedbackScreen]。
+ */
 @AndroidEntryPoint
 class FeedbackActivity @Inject constructor() : AppCompatActivity() {
+
     var episodeId: String? = null
     var videoFileId: String? = null
 
-    var feedbackStringMap: HashMap<Int, String>? = HashMap()
     val viewModel by viewModels<FeedbackViewModel>()
-    val binding: ActivityFeedbackBinding by lazy {
-        DataBindingUtil.setContentView(this, R.layout.activity_feedback)
-    }
+
+    @Inject
+    lateinit var themeModeController: ThemeModeController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        supportActionBar!!.setDisplayHomeAsUpEnabled(true)
-        var bundle = savedInstanceState ?: intent.extras!!
+        // 旧壳依赖主题里的 ActionBar；Compose 版自带顶栏，隐藏系统 ActionBar 避免双栏。
+        supportActionBar?.hide()
+        val bundle = savedInstanceState ?: intent.extras ?: Bundle()
         episodeId = bundle.getString(ARGS_EPISODE_ID_STR)
         videoFileId = bundle.getString(ARGS_VIDEOFILE_ID_STR)
-        
-        // Check if error message is provided (from playback error)
+
+        // 播放错误进入时预填「其他」+ 完整错误信息（含堆栈），与迁移前一致。
         val errorMessage = bundle.getString("error_message")
         val stackTrace = bundle.getString("error_stack_trace")
-        
         if (!TextUtils.isEmpty(errorMessage)) {
-            // Build complete error message with stack trace if available
             val completeErrorMessage = buildString {
                 append(errorMessage)
                 if (!TextUtils.isEmpty(stackTrace)) {
@@ -61,175 +55,68 @@ class FeedbackActivity @Inject constructor() : AppCompatActivity() {
                     append(stackTrace)
                 }
             }
-            
-            // Pre-fill the feedback edit text with complete error message
-            binding.feedbackRadiogroup.check(R.id.feedback_etc_radiobutton)
-            binding.feedbackEdittext.setText(completeErrorMessage)
-            // Show FAB since text is not empty
-            fabShow()
+            viewModel.prefillError(completeErrorMessage)
         }
 
-        binding.feedbackRadiogroup.setOnCheckedChangeListener { _, checkedId ->
-            binding.feedbackEdittext.isFocusable = checkedId == R.id.feedback_etc_radiobutton
-            binding.feedbackEdittext.isFocusableInTouchMode =
-                checkedId == R.id.feedback_etc_radiobutton
-            if (checkedId != R.id.feedback_etc_radiobutton) {
-                binding.feedbackEdittext.setText("")
-                fabShow()
-            } else {
-                fabHide()
-                binding.feedbackEdittext.requestFocus()
+        setContent {
+            ManaTheme(controller = themeModeController) {
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
+                FeedbackScreen(
+                    state = state,
+                    onReasonSelected = viewModel::selectReason,
+                    onContentChanged = viewModel::onContentChanged,
+                    onSubmit = ::submitFeedback,
+                    onBack = { onBackPressedDispatcher.onBackPressed() },
+                    onMessageConsumed = viewModel::consumeMessage,
+                    onSubmitted = { finish() },
+                )
             }
         }
-        binding.feedbackEdittext.onFocusChangeListener = OnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) {
-                binding.feedbackRadiogroup.check(R.id.feedback_etc_radiobutton)
-                showSoftInputKeyboard()
-            } else {
-                hideSoftInputKeyboard()
-            }
-        }
-        binding.feedbackEdittext.setOnClickListener { binding.feedbackRadiogroup.check(R.id.feedback_etc_radiobutton) }
-        binding.feedbackEdittext.setOnEditorActionListener(OnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND) {
-                binding.fab.performClick()
-                return@OnEditorActionListener true
-            }
-            false
-        })
-        binding.feedbackEdittext.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable) {
-                if (!binding.feedbackEdittext.isFocusable) return
-                if (s.isEmpty()) {
-                    fabHide()
-                } else {
-                    fabShow()
-                }
-            }
-        })
-        binding.fab.setOnClickListener(View.OnClickListener { v ->
-            val feedbackResult = handleString(binding.feedbackRadiogroup.checkedRadioButtonId)
-            if (TextUtils.isEmpty(feedbackResult)) {
-                Snackbar.make(v, feedbackResult + sendFromString(), Snackbar.LENGTH_SHORT).show()
-                return@OnClickListener
-            }
-            hideSoftInputKeyboard()
-            // Send feedback message (includes error message if from playback error)
-            viewModel.sendFeedback(feedbackResult)
-            binding.progressbar.isVisible = true
-            viewModel.submit(episodeId = episodeId, videoFileId = videoFileId).observe(this) {
-//                Toast.makeText(this@FeedbackActivity, "Sending...", Toast.LENGTH_SHORT).show()
-                binding.progressbar.isVisible = false
-                when (it.code) {
-                    Status.SUCCESS -> {
-                        finish()
-                    }
-
-                    Status.ERROR -> {
-                        it.message?.run {
-                            Toast.makeText(this@FeedbackActivity, it.toString(), Toast.LENGTH_SHORT)
-                                .show()
-                        }
-                    }
-
-                    else -> {}
-                }
-            }
-        })
-        initSelectString()
-        initViewState()
     }
+
+    private fun submitFeedback() {
+        val reason = viewModel.uiState.value.reason
+        val reasonLabel = reason?.let { resolveReasonLabel(it) }
+        val sendFromSuffix = getString(
+            R.string.compose_feedback_send_from,
+            getString(applicationInfo.labelRes)
+        )
+        val validationError = viewModel.validationError(reasonLabel, sendFromSuffix)
+        if (validationError != null) {
+            viewModel.onValidationFailed(validationError)
+            return
+        }
+        viewModel.buildMessage(reasonLabel)?.let { viewModel.sendFeedback(it) }
+        viewModel.markSubmitting()
+        viewModel.submit(episodeId = episodeId, videoFileId = videoFileId).observe(this) { result ->
+            when (result.code) {
+                Status.SUCCESS -> viewModel.onSubmitResult(success = true)
+                Status.ERROR -> viewModel.onSubmitResult(
+                    success = false,
+                    message = result.message ?: getString(R.string.compose_feedback_failed),
+                )
+
+                Status.LOADING -> viewModel.markSubmitting()
+                else -> Unit
+            }
+        }
+    }
+
+    /** 原因文案统一从这里取，保证 ViewModel 不依赖 `Context` / 资源。 */
+    private fun resolveReasonLabel(reason: FeedbackReason): String =
+        getString(
+            when (reason) {
+                FeedbackReason.NO_AUDIO -> R.string.compose_feedback_reason_no_audio
+                FeedbackReason.NO_VIDEO -> R.string.compose_feedback_reason_no_video
+                FeedbackReason.NO_AV -> R.string.compose_feedback_reason_no_av
+                FeedbackReason.OTHER -> R.string.compose_feedback_reason_other
+            }
+        )
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(ARGS_EPISODE_ID_STR, episodeId)
-        outState.putString(ARGS_EPISODE_ID_STR, videoFileId)
+        outState.putString(ARGS_VIDEOFILE_ID_STR, videoFileId)
         super.onSaveInstanceState(outState)
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            android.R.id.home -> {
-                hideSoftInputKeyboard()
-                onBackPressedDispatcher.onBackPressed()
-                return true
-            }
-
-            else -> {}
-        }
-        return super.onOptionsItemSelected(item)
-    }
-
-    fun initViewState() {
-        fabHide()
-    }
-
-    fun initSelectString() {
-        if (feedbackStringMap == null) {
-            feedbackStringMap = HashMap(binding.feedbackRadiogroup.childCount - 1)
-        }
-        for (i in binding.feedbackRadiogroup.childCount - 1 downTo -1 + 1) {
-            val v = binding.feedbackRadiogroup.getChildAt(i)
-            if (v is RadioButton) {
-                feedbackStringMap!![v.getId()] = v.text.toString()
-            }
-        }
-    }
-
-    fun handleString(id: Int): String? {
-        return if (id == binding.feedbackEtcRadiobutton.id) {
-            binding.feedbackEdittext.text.toString()
-        } else if (feedbackStringMap != null && feedbackStringMap!!.containsKey(id)) {
-            feedbackStringMap!![id]
-        } else {
-            ""
-        }
-    }
-
-    fun sendFromString(): String {
-        return "----send from ${getString(applicationInfo.labelRes)}"
-    }
-
-    fun fabShow() {
-        if (binding.fab.isVisible) return
-        val anim = AnimationUtils.loadAnimation(binding.fab.context, R.anim.slide_in_up)
-        anim.interpolator = LinearOutSlowInInterpolator()
-        anim.setAnimationListener(object : Animation.AnimationListener {
-            override fun onAnimationStart(animation: Animation) {
-                binding.fab.show()
-            }
-
-            override fun onAnimationEnd(animation: Animation) {}
-            override fun onAnimationRepeat(animation: Animation) {}
-        })
-        binding.fab.startAnimation(anim)
-    }
-
-    fun fabHide() {
-        if (!binding.fab.isVisible) return
-        val anim = AnimationUtils.loadAnimation(binding.fab.context, R.anim.slide_out_down)
-        anim.interpolator = FastOutSlowInInterpolator()
-        anim.setAnimationListener(object : Animation.AnimationListener {
-            override fun onAnimationStart(animation: Animation) {
-                binding.fab.hide()
-            }
-
-            override fun onAnimationEnd(animation: Animation) {}
-            override fun onAnimationRepeat(animation: Animation) {}
-        })
-        binding.fab.startAnimation(anim)
-    }
-
-    fun showSoftInputKeyboard() {
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.showSoftInput(binding.feedbackEdittext, InputMethodManager.SHOW_FORCED)
-    }
-
-
-    fun hideSoftInputKeyboard() {
-        val inputMethodManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        inputMethodManager.hideSoftInputFromWindow(binding.feedbackEdittext.windowToken, 0)
     }
 
     companion object {
