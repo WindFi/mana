@@ -1,5 +1,6 @@
 package me.sunzheng.mana.videoplayer.floating
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
@@ -12,6 +13,7 @@ import android.view.ContextThemeWrapper
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -45,6 +47,8 @@ class FloatingMiniPlayerController(
     private var currentSafeBounds: SafeBounds? = null
     private var currentWindowSize: WindowSize? = null
     private var currentPosition: WindowPosition? = null
+    private var currentCorner: FloatingWindowCorner = FloatingWindowCorner.DEFAULT
+    private var snapAnimator: ValueAnimator? = null
 
     private var dragStartX: Int = 0
     private var dragStartY: Int = 0
@@ -116,6 +120,7 @@ class FloatingMiniPlayerController(
         }
 
         override fun onDragStart() {
+            cancelSnapAnimation()
             val pos = currentPosition ?: return
             dragStartX = pos.x
             dragStartY = pos.y
@@ -127,6 +132,7 @@ class FloatingMiniPlayerController(
         }
 
         override fun onDragEnd() {
+            snapToNearestCornerAndPersist()
             if (controlsVisible && isActivelyPlaying()) {
                 scheduleAutoHide()
             }
@@ -183,14 +189,13 @@ class FloatingMiniPlayerController(
         val wm = overlayWindowManager ?: return
         val params = layoutParams ?: return
         val oldBounds = currentSafeBounds ?: return
-        val oldSize = currentWindowSize ?: return
-        val oldPos = currentPosition ?: return
         val windowCtx = overlayWindowContext ?: return
 
         val newBounds = overlayPermissionChecker.readSafeBounds(wm)
         if (newBounds == oldBounds) {
             return
         }
+        cancelSnapAnimation()
         val videoSize = rawPlayer.videoSize
         val density = windowCtx.resources.displayMetrics.density
         val newSize = FloatingWindowCompat.computeWindowSize(
@@ -200,12 +205,11 @@ class FloatingMiniPlayerController(
             safeBounds = newBounds,
             density = density
         )
-        val newPos = FloatingWindowCompat.remapPositionOnBoundsChange(
-            oldPos = oldPos,
-            oldSize = oldSize,
-            oldBounds = oldBounds,
-            newSize = newSize,
-            newBounds = newBounds
+        val newPos = FloatingWindowCompat.resolveCornerPosition(
+            corner = currentCorner,
+            windowSize = newSize,
+            safeBounds = newBounds,
+            horizontalMarginPx = resolveHorizontalSnapMarginPx(windowCtx)
         )
         applyWindowGeometry(wm, view, params, newBounds, newSize, newPos, videoSize)
     }
@@ -248,8 +252,15 @@ class FloatingMiniPlayerController(
             safeBounds = safeBounds,
             density = density
         )
-        val marginPx = (FloatingWindowCompat.DEFAULT_EDGE_MARGIN_DP * density).roundToInt()
-        val initialPos = FloatingWindowCompat.defaultInitialPosition(windowSize, safeBounds, marginPx)
+        val savedCorner = preferences.getFloatingWindowCorner()
+        currentCorner = savedCorner
+        val marginPx = resolveHorizontalSnapMarginPx(windowCtx)
+        val initialPos = FloatingWindowCompat.resolveCornerPosition(
+            corner = savedCorner,
+            windowSize = windowSize,
+            safeBounds = safeBounds,
+            horizontalMarginPx = marginPx
+        )
         val params = buildLayoutParams(windowSize, initialPos, keepScreenOn = isActivelyPlaying())
 
         val themedContext = ContextThemeWrapper(windowCtx, R.style.AppTheme)
@@ -294,6 +305,7 @@ class FloatingMiniPlayerController(
     }
 
     private fun dismiss(pausePlayback: Boolean) {
+        cancelSnapAnimation()
         stopProgressPolling()
         cancelAutoHide()
         rawPlayer.removeListener(playerListener)
@@ -390,11 +402,12 @@ class FloatingMiniPlayerController(
         val size = currentWindowSize ?: return
         val bounds = currentSafeBounds ?: return
 
+        val movementBounds = FloatingWindowCompat.computeMovementBounds(size, bounds)
         val clamped = FloatingWindowCompat.clampPosition(
             x = dragStartX + deltaRawX,
             y = dragStartY + deltaRawY,
             windowSize = size,
-            safeBounds = bounds
+            safeBounds = movementBounds
         )
         if (clamped == currentPosition) {
             return
@@ -403,6 +416,77 @@ class FloatingMiniPlayerController(
         params.x = clamped.x
         params.y = clamped.y
         runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun snapToNearestCornerAndPersist() {
+        val pos = currentPosition ?: return
+        val size = currentWindowSize ?: return
+        val bounds = currentSafeBounds ?: return
+        val windowCtx = overlayWindowContext ?: return
+
+        val targetCorner = FloatingWindowCompat.resolveNearestCorner(pos, size, bounds)
+        currentCorner = targetCorner
+        preferences.setFloatingWindowCorner(targetCorner)
+
+        val targetPos = FloatingWindowCompat.resolveCornerPosition(
+            corner = targetCorner,
+            windowSize = size,
+            safeBounds = bounds,
+            horizontalMarginPx = resolveHorizontalSnapMarginPx(windowCtx)
+        )
+        if (targetPos == pos) {
+            return
+        }
+        animateSnapTo(pos, targetPos)
+    }
+
+    private fun animateSnapTo(startPos: WindowPosition, targetPos: WindowPosition) {
+        cancelSnapAnimation()
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = FloatingWindowConfig.SNAP_ANIMATION_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animation ->
+                val fraction = animation.animatedValue as? Float ?: return@addUpdateListener
+                applyInterpolatedPosition(startPos, targetPos, fraction)
+            }
+        }
+        snapAnimator = animator
+        animator.start()
+    }
+
+    private fun applyInterpolatedPosition(
+        startPos: WindowPosition,
+        targetPos: WindowPosition,
+        fraction: Float
+    ) {
+        if (isReleased) {
+            cancelSnapAnimation()
+            return
+        }
+        val wm = overlayWindowManager ?: return
+        val view = miniPlayerView ?: return
+        val params = layoutParams ?: return
+
+        val nextX = (startPos.x + (targetPos.x - startPos.x) * fraction).roundToInt()
+        val nextY = (startPos.y + (targetPos.y - startPos.y) * fraction).roundToInt()
+        val nextPos = WindowPosition(nextX, nextY)
+        if (nextPos == currentPosition) {
+            return
+        }
+        currentPosition = nextPos
+        params.x = nextX
+        params.y = nextY
+        runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun cancelSnapAnimation() {
+        snapAnimator?.cancel()
+        snapAnimator = null
+    }
+
+    private fun resolveHorizontalSnapMarginPx(windowCtx: Context): Int {
+        val density = windowCtx.resources.displayMetrics.density
+        return (FloatingWindowCompat.DEFAULT_EDGE_MARGIN_DP * density).roundToInt()
     }
 
     private fun onPlaybackStateUpdated() {
@@ -425,9 +509,9 @@ class FloatingMiniPlayerController(
         val wm = overlayWindowManager ?: return
         val params = layoutParams ?: return
         val bounds = currentSafeBounds ?: return
-        val pos = currentPosition ?: return
         val windowCtx = overlayWindowContext ?: return
 
+        cancelSnapAnimation()
         val density = windowCtx.resources.displayMetrics.density
         val newSize = FloatingWindowCompat.computeWindowSize(
             videoWidth = videoSize.width,
@@ -436,8 +520,13 @@ class FloatingMiniPlayerController(
             safeBounds = bounds,
             density = density
         )
-        val clampedPos = FloatingWindowCompat.clampPosition(pos.x, pos.y, newSize, bounds)
-        applyWindowGeometry(wm, view, params, bounds, newSize, clampedPos, videoSize)
+        val alignedPos = FloatingWindowCompat.resolveCornerPosition(
+            corner = currentCorner,
+            windowSize = newSize,
+            safeBounds = bounds,
+            horizontalMarginPx = resolveHorizontalSnapMarginPx(windowCtx)
+        )
+        applyWindowGeometry(wm, view, params, bounds, newSize, alignedPos, videoSize)
     }
 
     private fun applyWindowGeometry(

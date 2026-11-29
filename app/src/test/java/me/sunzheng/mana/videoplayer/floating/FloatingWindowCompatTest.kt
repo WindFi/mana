@@ -188,11 +188,120 @@ class FloatingWindowCompatTest {
     }
 
     @Test
-    fun defaultInitialPosition_placesWindowNearBottomRightWithMargin() {
+    fun defaultInitialPosition_placesWindowAtTopRightInsideMovementBounds() {
         val bounds = SafeBounds(left = 0, top = 80, right = 1080, bottom = 2280)
         val size = WindowSize(widthPx = 600, heightPx = 340)
         val pos = FloatingWindowCompat.defaultInitialPosition(size, bounds, marginPx = 48)
-        assertEquals(WindowPosition(432, 1892), pos)
+        assertEquals(WindowPosition(432, 420), pos)
+    }
+
+    @Test
+    fun computeMovementBounds_portrait_leavesOneWindowHeightTopAndBottomAndFullWidth() {
+        val portraitBounds = SafeBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+
+        val movement = FloatingWindowCompat.computeMovementBounds(size, portraitBounds)
+        assertEquals(0, movement.left)
+        assertEquals(1080, movement.right)
+        assertEquals(96 + 432, movement.top)
+        assertEquals(2280 - 432, movement.bottom)
+    }
+
+    @Test
+    fun computeMovementBounds_shortLandscapeScreen_scalesVerticalInsetGracefully() {
+        val landscapeBounds = SafeBounds(left = 80, top = 0, right = 2320, bottom = 1080)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+
+        val movement = FloatingWindowCompat.computeMovementBounds(size, landscapeBounds)
+        assertEquals(80, movement.left)
+        assertEquals(2320, movement.right)
+        assertEquals(216, movement.top)
+        assertEquals(864, movement.bottom)
+        assertTrue(movement.height > size.heightPx)
+    }
+
+    @Test
+    fun resolveCornerPosition_returnsAllFourCornersWithinMovementBounds() {
+        val portraitBounds = SafeBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+        val marginPx = 48
+
+        assertEquals(
+            WindowPosition(48, 528),
+            FloatingWindowCompat.resolveCornerPosition(
+                FloatingWindowCorner.TOP_LEFT,
+                size,
+                portraitBounds,
+                marginPx
+            )
+        )
+        assertEquals(
+            WindowPosition(264, 528),
+            FloatingWindowCompat.resolveCornerPosition(
+                FloatingWindowCorner.TOP_RIGHT,
+                size,
+                portraitBounds,
+                marginPx
+            )
+        )
+        assertEquals(
+            WindowPosition(48, 1416),
+            FloatingWindowCompat.resolveCornerPosition(
+                FloatingWindowCorner.BOTTOM_LEFT,
+                size,
+                portraitBounds,
+                marginPx
+            )
+        )
+        assertEquals(
+            WindowPosition(264, 1416),
+            FloatingWindowCompat.resolveCornerPosition(
+                FloatingWindowCorner.BOTTOM_RIGHT,
+                size,
+                portraitBounds,
+                marginPx
+            )
+        )
+    }
+
+    @Test
+    fun resolveNearestCorner_mapsFourQuadrantsAndCenterTieToExpectedCorners() {
+        val portraitBounds = SafeBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+
+        assertEquals(
+            FloatingWindowCorner.TOP_LEFT,
+            FloatingWindowCompat.resolveNearestCorner(WindowPosition(20, 560), size, portraitBounds)
+        )
+        assertEquals(
+            FloatingWindowCorner.TOP_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(WindowPosition(300, 560), size, portraitBounds)
+        )
+        assertEquals(
+            FloatingWindowCorner.BOTTOM_LEFT,
+            FloatingWindowCompat.resolveNearestCorner(WindowPosition(20, 1380), size, portraitBounds)
+        )
+        assertEquals(
+            FloatingWindowCorner.BOTTOM_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(WindowPosition(300, 1380), size, portraitBounds)
+        )
+        // Exact center ties toward default TOP_RIGHT
+        assertEquals(
+            FloatingWindowCorner.TOP_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(WindowPosition(156, 972), size, portraitBounds)
+        )
+    }
+
+    @Test
+    fun floatingWindowCorner_fromStorageValue_restoresKnownValuesAndDefaultsToTopRight() {
+        assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.DEFAULT)
+        assertEquals(FloatingWindowCorner.TOP_LEFT, FloatingWindowCorner.fromStorageValue("top_left"))
+        assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.fromStorageValue("top_right"))
+        assertEquals(FloatingWindowCorner.BOTTOM_LEFT, FloatingWindowCorner.fromStorageValue("bottom_left"))
+        assertEquals(FloatingWindowCorner.BOTTOM_RIGHT, FloatingWindowCorner.fromStorageValue("bottom_right"))
+        assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.fromStorageValue(null))
+        assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.fromStorageValue(""))
+        assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.fromStorageValue("unknown"))
     }
 
     @Test

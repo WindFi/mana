@@ -9,6 +9,9 @@ object FloatingWindowConfig {
     /** Default SharedPreferences key for floating window playback switch. */
     const val PREF_KEY_FLOATING_WINDOW = VideoPlayerConfig.PREF_KEY_FLOATING_WINDOW
 
+    /** Default SharedPreferences key for persisted floating window snap corner. */
+    const val PREF_KEY_FLOATING_WINDOW_CORNER = "floating_window_snap_corner"
+
     /** Default SharedPreferences key for background playback switch. */
     const val PREF_KEY_BACKGROUND_PLAYBACK = VideoPlayerConfig.PREF_KEY_BACKGROUND_PLAYBACK
 
@@ -32,4 +35,7 @@ object FloatingWindowConfig {
 
     /** Floating mini player container corner radius (dp). */
     const val CORNER_RADIUS_DP = 10f
+
+    /** Corner snap animation duration on drag release (ms). */
+    const val SNAP_ANIMATION_DURATION_MS = 220L
 }

@@ -133,18 +133,96 @@ object FloatingWindowCompat {
     }
 
     /**
-     * Computes the default initial position anchored near the bottom-right corner of safeBounds
-     * inset by marginPx, clamped inside safeBounds.
+     * Computes active movement bounds for the floating window inside safeBounds:
+     * - Horizontal range spans the full safeBounds width (no extra left/right inset).
+     * - Vertical range reserves approximately one mini-window height at both top and bottom
+     *   (gracefully scaled down on short/landscape screens so all 4 corners remain distinct).
+     */
+    fun computeMovementBounds(
+        windowSize: WindowSize,
+        safeBounds: SafeBounds
+    ): SafeBounds {
+        val windowHeight = windowSize.heightPx.coerceAtLeast(0)
+        val availableVerticalSlack = (safeBounds.height - windowHeight).coerceAtLeast(0)
+        val verticalInset = if (availableVerticalSlack >= windowHeight * 2) {
+            windowHeight
+        } else {
+            availableVerticalSlack / 3
+        }
+        val top = safeBounds.top + verticalInset
+        val bottom = (safeBounds.bottom - verticalInset).coerceAtLeast(top)
+        return SafeBounds(
+            left = safeBounds.left,
+            top = top,
+            right = safeBounds.right,
+            bottom = bottom
+        )
+    }
+
+    /**
+     * Resolves the snap coordinates for the specified corner inside computeMovementBounds.
+     */
+    fun resolveCornerPosition(
+        corner: FloatingWindowCorner,
+        windowSize: WindowSize,
+        safeBounds: SafeBounds,
+        horizontalMarginPx: Int = 0
+    ): WindowPosition {
+        val movementBounds = computeMovementBounds(windowSize, safeBounds)
+        val minX = movementBounds.left
+        val maxX = (movementBounds.right - windowSize.widthPx).coerceAtLeast(minX)
+        val safeMargin = horizontalMarginPx.coerceIn(0, (maxX - minX) / 2)
+        val leftX = minX + safeMargin
+        val rightX = maxX - safeMargin
+        val topY = movementBounds.top
+        val bottomY = (movementBounds.bottom - windowSize.heightPx).coerceAtLeast(topY)
+        return when (corner) {
+            FloatingWindowCorner.TOP_LEFT -> WindowPosition(leftX, topY)
+            FloatingWindowCorner.TOP_RIGHT -> WindowPosition(rightX, topY)
+            FloatingWindowCorner.BOTTOM_LEFT -> WindowPosition(leftX, bottomY)
+            FloatingWindowCorner.BOTTOM_RIGHT -> WindowPosition(rightX, bottomY)
+        }
+    }
+
+    /**
+     * Resolves the nearest of the four snap corners based on window center relative to
+     * movement bounds center (tie-breaking toward TOP_RIGHT).
+     */
+    fun resolveNearestCorner(
+        position: WindowPosition,
+        windowSize: WindowSize,
+        safeBounds: SafeBounds
+    ): FloatingWindowCorner {
+        val movementBounds = computeMovementBounds(windowSize, safeBounds)
+        val centerX = position.x + windowSize.widthPx / 2f
+        val centerY = position.y + windowSize.heightPx / 2f
+        val midX = (movementBounds.left + movementBounds.right) / 2f
+        val midY = (movementBounds.top + movementBounds.bottom) / 2f
+        val isRight = centerX >= midX
+        val isBottom = centerY > midY
+        return when {
+            !isRight && !isBottom -> FloatingWindowCorner.TOP_LEFT
+            isRight && !isBottom -> FloatingWindowCorner.TOP_RIGHT
+            !isRight -> FloatingWindowCorner.BOTTOM_LEFT
+            else -> FloatingWindowCorner.BOTTOM_RIGHT
+        }
+    }
+
+    /**
+     * Computes the default initial position anchored at the default TOP_RIGHT corner
+     * inside movement bounds.
      */
     fun defaultInitialPosition(
         windowSize: WindowSize,
         safeBounds: SafeBounds,
         marginPx: Int
     ): WindowPosition {
-        val safeMargin = marginPx.coerceAtLeast(0)
-        val rawX = safeBounds.right - windowSize.widthPx - safeMargin
-        val rawY = safeBounds.bottom - windowSize.heightPx - safeMargin
-        return clampPosition(rawX, rawY, windowSize, safeBounds)
+        return resolveCornerPosition(
+            corner = FloatingWindowCorner.DEFAULT,
+            windowSize = windowSize,
+            safeBounds = safeBounds,
+            horizontalMarginPx = marginPx
+        )
     }
 
     /**
