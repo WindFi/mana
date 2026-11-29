@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.TextureView
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
@@ -26,7 +27,9 @@ internal interface FloatingMiniPlayerActionListener {
     /** Reports screen-raw drag displacement (deltaRawX, deltaRawY) relative to touch down. */
     fun onDragOffset(deltaRawX: Int, deltaRawY: Int)
     fun onDragStart()
-    fun onDragEnd()
+
+    /** Reports screen-space release velocity (px/s) when a drag gesture finishes. */
+    fun onDragEnd(velocityX: Float, velocityY: Float)
     fun onSingleTapSurface()
     fun onDoubleTapSurface()
 }
@@ -52,11 +55,15 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     private val progressPlayback: ProgressBar
 
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
+    private val maxFlingVelocity: Float =
+        ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
     private var actionListener: FloatingMiniPlayerActionListener? = null
 
     private var downRawX: Float = 0f
     private var downRawY: Float = 0f
     private var isDragging: Boolean = false
+    private var velocityTracker: VelocityTracker? = null
+    private var lastTrackedEventTime: Long = -1L
 
     private val gestureDetector: GestureDetector = GestureDetector(
         context,
@@ -144,6 +151,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
                 downRawX = ev.rawX
                 downRawY = ev.rawY
                 isDragging = false
+                initVelocityTracker(ev)
                 false
             }
 
@@ -151,6 +159,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
+                recycleVelocityTracker()
                 false
             }
 
@@ -159,6 +168,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     }
 
     private fun handleInterceptMove(ev: MotionEvent): Boolean {
+        trackVelocityMovement(ev)
         val dx = ev.rawX - downRawX
         val dy = ev.rawY - downRawY
         if (isDragging || !FloatingWindowCompat.isDragExceededSlop(dx, dy, touchSlop)) {
@@ -192,6 +202,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         isDragging = false
+        recycleVelocityTracker()
         super.onDetachedFromWindow()
     }
 
@@ -199,11 +210,15 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
         downRawX = event.rawX
         downRawY = event.rawY
         isDragging = false
+        if (velocityTracker == null) {
+            initVelocityTracker(event)
+        }
         gestureDetector.onTouchEvent(event)
         return true
     }
 
     private fun handleTouchMove(event: MotionEvent): Boolean {
+        trackVelocityMovement(event)
         val dx = event.rawX - downRawX
         val dy = event.rawY - downRawY
         if (!isDragging && FloatingWindowCompat.isDragExceededSlop(dx, dy, touchSlop)) {
@@ -219,18 +234,21 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
 
     private fun handleTouchUp(event: MotionEvent): Boolean {
         if (isDragging) {
-            finishDragSession()
+            trackVelocityMovement(event)
+            finishDragSession(computeFlingVelocity = true)
             return false
         }
+        recycleVelocityTracker()
         gestureDetector.onTouchEvent(event)
         return true
     }
 
     private fun handleTouchCancel(event: MotionEvent): Boolean {
         if (isDragging) {
-            finishDragSession()
+            finishDragSession(computeFlingVelocity = false)
             return true
         }
+        recycleVelocityTracker()
         gestureDetector.onTouchEvent(event)
         return true
     }
@@ -241,9 +259,44 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
         actionListener?.onDragStart()
     }
 
-    private fun finishDragSession() {
+    private fun finishDragSession(computeFlingVelocity: Boolean) {
         isDragging = false
-        actionListener?.onDragEnd()
+        var vx = 0f
+        var vy = 0f
+        if (computeFlingVelocity) {
+            velocityTracker?.let { tracker ->
+                tracker.computeCurrentVelocity(VELOCITY_UNITS_PER_SECOND, maxFlingVelocity)
+                vx = tracker.xVelocity
+                vy = tracker.yVelocity
+            }
+        }
+        recycleVelocityTracker()
+        actionListener?.onDragEnd(vx, vy)
+    }
+
+    private fun initVelocityTracker(event: MotionEvent) {
+        recycleVelocityTracker()
+        velocityTracker = VelocityTracker.obtain()
+        trackVelocityMovement(event)
+    }
+
+    private fun trackVelocityMovement(event: MotionEvent) {
+        val tracker = velocityTracker ?: return
+        if (event.eventTime == lastTrackedEventTime) {
+            return
+        }
+        lastTrackedEventTime = event.eventTime
+        // Translate to screen-raw coordinates so moving the overlay window does not distort velocity.
+        val screenEvent = MotionEvent.obtain(event)
+        screenEvent.setLocation(event.rawX, event.rawY)
+        tracker.addMovement(screenEvent)
+        screenEvent.recycle()
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+        lastTrackedEventTime = -1L
     }
 
     private fun cancelGestureDetector(sourceEvent: MotionEvent) {
@@ -277,5 +330,6 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
 
     companion object {
         private const val MAX_PROGRESS_PERMILLE = 1000
+        private const val VELOCITY_UNITS_PER_SECOND = 1000
     }
 }

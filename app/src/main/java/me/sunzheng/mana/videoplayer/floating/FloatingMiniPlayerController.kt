@@ -131,8 +131,8 @@ class FloatingMiniPlayerController(
             handleDragOffset(deltaRawX, deltaRawY)
         }
 
-        override fun onDragEnd() {
-            snapToNearestCornerAndPersist()
+        override fun onDragEnd(velocityX: Float, velocityY: Float) {
+            snapToNearestCornerAndPersist(velocityX, velocityY)
             if (controlsVisible && isActivelyPlaying()) {
                 scheduleAutoHide()
             }
@@ -402,12 +402,13 @@ class FloatingMiniPlayerController(
         val size = currentWindowSize ?: return
         val bounds = currentSafeBounds ?: return
 
-        val movementBounds = FloatingWindowCompat.computeMovementBounds(size, bounds)
+        // Allow dragging freely across safeBounds (beyond movementBounds vertical margins);
+        // on release the window smoothly snaps back to one of the four movementBounds corners.
         val clamped = FloatingWindowCompat.clampPosition(
             x = dragStartX + deltaRawX,
             y = dragStartY + deltaRawY,
             windowSize = size,
-            safeBounds = movementBounds
+            safeBounds = bounds
         )
         if (clamped == currentPosition) {
             return
@@ -418,13 +419,21 @@ class FloatingMiniPlayerController(
         runCatching { wm.updateViewLayout(view, params) }
     }
 
-    private fun snapToNearestCornerAndPersist() {
+    private fun snapToNearestCornerAndPersist(velocityX: Float, velocityY: Float) {
         val pos = currentPosition ?: return
         val size = currentWindowSize ?: return
         val bounds = currentSafeBounds ?: return
         val windowCtx = overlayWindowContext ?: return
 
-        val targetCorner = FloatingWindowCompat.resolveNearestCorner(pos, size, bounds)
+        val density = windowCtx.resources.displayMetrics.density
+        val targetCorner = FloatingWindowCompat.resolveNearestCorner(
+            position = pos,
+            windowSize = size,
+            safeBounds = bounds,
+            velocityX = velocityX,
+            velocityY = velocityY,
+            density = density
+        )
         currentCorner = targetCorner
         preferences.setFloatingWindowCorner(targetCorner)
 
