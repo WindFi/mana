@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MANA-13 T5：播放页 / 反馈页 Compose 化专用文案（中文） -->
+    <string name="compose_player_back">返回</string>
+    <string name="compose_player_play">播放</string>
+    <string name="compose_player_pause">暂停</string>
+    <string name="compose_player_dismiss">关闭</string>
+    <string name="compose_player_feedback_unavailable">剧集尚未就绪，暂时无法反馈</string>
+
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">没有可发送的内容</string>
+    <string name="compose_feedback_submitting">发送中…</string>
+    <string name="compose_feedback_failed">反馈发送失败</string>
+    <string name="compose_feedback_success">反馈已发送</string>
+</resources>

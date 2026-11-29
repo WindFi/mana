@@ -1,12 +1,16 @@
 package me.sunzheng.mana.videoplayer
 
 import android.support.v4.media.MediaDescriptionCompat
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.*
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.core.net.ApiResponse
 import me.sunzheng.mana.core.net.ApiSuccessResponse
@@ -60,6 +64,39 @@ class VideoPlayerVideoModel @Inject constructor() : ViewModel() {
     }
     val isListShowing: MutableLiveData<Boolean> by lazy {
         MutableLiveData(false)
+    }
+
+    /**
+     * 播放进度的聚合 UiState（T5）：位置 / 总时长 / 播放态 / 缓冲态。
+     *
+     * 高频进度流必须先经 [progressThrottle]（≥200ms 增量）才能写入，避免每一帧都触发
+     * Composition（架构 13.1）。只有 [publishProgress] 会修改它，外部只读。
+     */
+    private val _progressUiState = MutableStateFlow(VideoPlayerProgressUiState())
+    val progressUiState: StateFlow<VideoPlayerProgressUiState> = _progressUiState.asStateFlow()
+
+    /** 播放进度节流器：供宿主在写入 UiState 之前复用同一实现。 */
+    val progressThrottle = ProgressThrottle(PROGRESS_THROTTLE_INTERVAL_MS)
+
+    /**
+     * 归约一次播放进度采样；返回 true 表示本次已进入 UiState。
+     * [force] 用于 seek 完成 / 切集等必须立即反映的场景。
+     */
+    fun publishProgress(
+        positionMs: Long,
+        durationMs: Long,
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        force: Boolean = false,
+    ): Boolean {
+        if (!progressThrottle.shouldEmit(positionMs, force)) return false
+        _progressUiState.value = VideoPlayerProgressUiState(
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+        )
+        return true
     }
 
     /**
@@ -152,10 +189,11 @@ class VideoRepository {
                     videoFileDao.insert(it)
                 }
                 item.watchProgress?.runCatching {
-                    var local = watchProgressDao.queryByEpisodeId(episodeId, userName)
-                    var m =
+                    val local = watchProgressDao.queryByEpisodeId(episodeId, userName)
+                    val m =
                         Gson().fromJson(Gson().toJson(this), WatchProgressEntity::class.java)
-                    m.id = local!!.id
+                    // 本地没有记录时沿用服务端返回的 id，避免空指针崩溃。
+                    m.id = local?.id ?: m.id
                     m.userName = userName
                     watchProgressDao.insert(m)
                 }
@@ -163,7 +201,8 @@ class VideoRepository {
 
             override fun shouldFetch(data: List<VideoFileEntity>?): Boolean = true
 
-            override fun loadFromDb() = liveData {
+            // 主线程读库是现成的掉帧源（架构 13.3），改为 IO 调度器。
+            override fun loadFromDb() = liveData(Dispatchers.IO) {
                 var m = videoFileDao.queryByEpisodeId(episodeId)
                 emit(
                     m
@@ -211,12 +250,14 @@ class VideoRepository {
             override fun shouldFetch(data: WatchProgressEntity?) = true
 
             override fun loadFromDb() =
-                liveData {
+                liveData(Dispatchers.IO) {
+                    val episodeId = record.episodeId
                     emit(
-                        watchProgressDao.queryByEpisodeId(
-                            record.episodeId!!,
-                            userName
-                        )
+                        if (episodeId == null) {
+                            null
+                        } else {
+                            watchProgressDao.queryByEpisodeId(episodeId, userName)
+                        }
                     )
                 }
 
@@ -240,5 +281,52 @@ class VideoRepository {
                 entity
             }.getOrNull()
         }
+    }
+}
+/** 播放进度进 UiState 的最小间隔（架构 13.1：播放进度 ≥200ms 节流）。 */
+const val PROGRESS_THROTTLE_INTERVAL_MS = 200L
+
+/** 播放进度的不可变快照，供 Compose 只读消费。 */
+@Immutable
+data class VideoPlayerProgressUiState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+)
+
+/**
+ * 位置增量节流器（纯 JVM，可单测）。
+ *
+ * 发射条件（任一）：
+ * - [force]；
+ * - 首次采样；
+ * - 位置回退（seek / 切集），必须立刻反映；
+ * - 与上次发射位置相差 ≥ [minIntervalMs]。
+ */
+class ProgressThrottle(
+    private val minIntervalMs: Long = PROGRESS_THROTTLE_INTERVAL_MS,
+) {
+    private var lastEmittedPosition: Long = Long.MIN_VALUE
+
+    fun shouldEmit(positionMs: Long, force: Boolean = false): Boolean {
+        if (force) {
+            lastEmittedPosition = positionMs
+            return true
+        }
+        val last = lastEmittedPosition
+        if (last == Long.MIN_VALUE || positionMs < last) {
+            lastEmittedPosition = positionMs
+            return true
+        }
+        if (positionMs - last >= minIntervalMs) {
+            lastEmittedPosition = positionMs
+            return true
+        }
+        return false
+    }
+
+    fun reset() {
+        lastEmittedPosition = Long.MIN_VALUE
     }
 }

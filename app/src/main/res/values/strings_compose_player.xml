@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MANA-13 T5：播放页 / 反馈页 Compose 化专用文案；T6 统一归并到 strings.xml。
+         复用的基线文案（选集 / 片源 / 节点 / 反馈 / 发送 / 亮度 / 音量 / 跳转）不在此重复定义。 -->
+    <string name="compose_player_back">Back</string>
+    <string name="compose_player_play">Play</string>
+    <string name="compose_player_pause">Pause</string>
+    <string name="compose_player_dismiss">Dismiss</string>
+    <string name="compose_player_feedback_unavailable">Feedback is unavailable before the episode is ready</string>
+
+    <!-- 反馈页：原因单选项（与迁移前 activity_feedback 的文案逐字一致） -->
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">Nothing to send</string>
+    <string name="compose_feedback_submitting">Sending…</string>
+    <string name="compose_feedback_failed">Failed to send feedback</string>
+    <string name="compose_feedback_success">Feedback sent</string>
+</resources>

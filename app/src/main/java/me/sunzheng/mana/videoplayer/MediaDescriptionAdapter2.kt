@@ -1,7 +1,6 @@
 package me.sunzheng.mana.videoplayer
 
 import android.content.Context
-import android.graphics.drawable.Drawable
 import android.support.v4.media.MediaDescriptionCompat
 import android.view.LayoutInflater
 import android.view.View
@@ -9,13 +8,11 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.ImageView
 import android.widget.TextView
-import com.bumptech.glide.Glide
-import com.bumptech.glide.load.DataSource
-import com.bumptech.glide.load.engine.GlideException
-import com.bumptech.glide.request.RequestListener
-import com.bumptech.glide.request.target.Target
+import coil3.asDrawable
+import coil3.request.ImageRequest
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
+import me.sunzheng.mana.ui.image.ManaImageLoader
 import java.util.Collections
 
 abstract class SortListAdapter<T>(val list: MutableList<T> = mutableListOf()) : BaseAdapter() {
@@ -91,35 +88,36 @@ class MediaDescriptionAdapter2(
         val item = list.get(position)
         item.run {
             if (viewHolder is ViewHolder) {
+                // 图片栈统一走 Coil（Q7）：与页面其余图片共用进程级 ImageLoader / 缓存，
+                // 显式给目标尺寸，避免把原图拉进内存（架构 13.1）。
                 viewHolder.imageView.alpha = 0.3f
-                Glide.with(v).load(iconUri)
-                    .listener(object : RequestListener<Drawable> {
-                        override fun onLoadFailed(
-                            p0: GlideException?,
-                            p1: Any?,
-                            p2: Target<Drawable>?,
-                            p3: Boolean
-                        ): Boolean {
-                            return false
-                        }
-
-                        override fun onResourceReady(
-                            p0: Drawable?,
-                            p1: Any?,
-                            p2: Target<Drawable>?,
-                            p3: DataSource?,
-                            p4: Boolean
-                        ): Boolean {
+                val request = ImageRequest.Builder(context)
+                    .data(iconUri)
+                    .size(SOURCE_THUMBNAIL_WIDTH_PX, SOURCE_THUMBNAIL_HEIGHT_PX)
+                    .listener(
+                        onSuccess = { _, result ->
+                            viewHolder.imageView.setImageDrawable(
+                                result.image.asDrawable(context.resources)
+                            )
                             viewHolder.imageView.alpha = 1f
-                            return false
-                        }
-
-                    }).into(viewHolder.imageView)
+                        },
+                        onError = { _, _ ->
+                            viewHolder.imageView.alpha = 1f
+                        },
+                    )
+                    .build()
+                ManaImageLoader.imageLoader(context).enqueue(request)
                 viewHolder.titleTextView.text = item.title
                 viewHolder.seqTextView.text = "${count - position}"
             }
         }
         return v
+    }
+
+    companion object {
+        /** 选集缩略图的目标尺寸（px），与旧的 `item_video_list` 尺寸同一量级。 */
+        private const val SOURCE_THUMBNAIL_WIDTH_PX = 96
+        private const val SOURCE_THUMBNAIL_HEIGHT_PX = 54
     }
 }
 
