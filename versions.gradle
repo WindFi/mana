@@ -24,6 +24,13 @@ versions.kotlin_version = '2.1.0'
 versions.kotlin_corotinues = '1.4.30'
 versions.lifecycle_version='2.3.1'
 versions.room_version = '2.5.1'
+// Compose / Coil（MANA-13 T1）：版本集中在此，禁止使用 `+` 或版本范围
+versions.compose_bom = '2026.06.01'
+versions.compose_material3 = '1.5.0-alpha18'
+versions.compose_activity = '1.11.0'
+versions.compose_navigation = '2.9.6'
+versions.compose_lifecycle = '2.9.4'
+versions.coil = '3.2.0'
 
 ext.versions = versions
 def deps = [:]
@@ -100,10 +107,25 @@ deps.exoplayer = "com.google.android.exoplayer:exoplayer:$versions.exoplayer"
 deps.material = "com.google.android.material:material:$versions.material"
 deps.junit = "junit:junit:$versions.junit"
 
+def compose = [:]
+compose.bom = "androidx.compose:compose-bom:$versions.compose_bom"
+compose.ui = "androidx.compose.ui:ui"
+compose.material3 = "androidx.compose.material3:material3:$versions.compose_material3"
+compose.activity = "androidx.activity:activity-compose:$versions.compose_activity"
+compose.navigation = "androidx.navigation:navigation-compose:$versions.compose_navigation"
+compose.lifecycle_runtime = "androidx.lifecycle:lifecycle-runtime-compose:$versions.compose_lifecycle"
+compose.lifecycle_viewmodel = "androidx.lifecycle:lifecycle-viewmodel-compose:$versions.compose_lifecycle"
+deps.compose = compose
+
+def coil = [:]
+coil.compose = "io.coil-kt.coil3:coil-compose:$versions.coil"
+coil.network_core = "io.coil-kt.coil3:coil-network-core:$versions.coil"
+deps.coil = coil
+
 ext.deps = deps
 
 def build_versions = [:]
-build_versions.min_sdk = 21
+build_versions.min_sdk = 24
 build_versions.target_sdk = 36
 build_versions.build_tools = "36.1.0"
 build_versions.compileSdkVersion = 36

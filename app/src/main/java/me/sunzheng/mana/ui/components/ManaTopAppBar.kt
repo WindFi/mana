@@ -1,0 +1,64 @@
+package me.sunzheng.mana.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+
+/**
+ * 全 App 唯一的统一顶栏（Q2）。
+ *
+ * - 三个一级页共用 `MainScaffold` 里的同一个实例，标题随当前栏切换，高度 / 颜色 / 阴影不变；
+ * - [navigationIcon] 供二级页放返回按钮；
+ * - 操作位刻意拆成 [primaryAction] / [secondaryAction] 两个槽位，**结构上上限为 2**，
+ *   避免某页多放一个图标把顶栏撑高造成视觉跳变。
+ */
+@Composable
+fun ManaTopAppBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    navigationIcon: (@Composable () -> Unit)? = null,
+    primaryAction: (@Composable () -> Unit)? = null,
+    secondaryAction: (@Composable () -> Unit)? = null,
+    scrollBehavior: TopAppBarScrollBehavior? = null,
+) {
+    TopAppBar(
+        title = {
+            AnimatedContent(
+                targetState = title,
+                label = "ManaTopAppBarTitle",
+            ) { currentTitle ->
+                Text(
+                    text = currentTitle,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        modifier = modifier,
+        navigationIcon = {
+            if (navigationIcon != null) {
+                navigationIcon()
+            }
+        },
+        actions = {
+            if (primaryAction != null) {
+                primaryAction()
+            }
+            if (secondaryAction != null) {
+                secondaryAction()
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        scrollBehavior = scrollBehavior,
+    )
+}

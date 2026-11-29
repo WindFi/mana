@@ -1,3 +1,14 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // Kotlin 2.x 起 Compose 编译器随 Kotlin 版本发布，版本必须与 kotlin_version 一致
+        classpath "org.jetbrains.kotlin:compose-compiler-gradle-plugin:${rootProject.ext.versions.kotlin_version}"
+    }
+}
+
 plugins {
     id 'com.android.application'
     id 'kotlin-android'
@@ -6,6 +17,9 @@ plugins {
     id 'dagger.hilt.android.plugin'
     id 'androidx.navigation.safeargs.kotlin'
 }
+
+// 与 kotlin_version 同版本（见上面的 buildscript classpath）；Kotlin 2.x 的 Compose 编译器是独立插件
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 android {
     signingConfigs {
         release {
@@ -40,6 +54,10 @@ android {
     dataBinding {
         enabled = true
     }
+    buildFeatures {
+        // 单一 buildFeatures 块同时开启 Compose；DataBinding 仍由上面的 block 保持（Q7 方案 B，本单不摘）
+        compose = true
+    }
     kotlinOptions {
         jvmTarget = '17'
     }
@@ -60,6 +78,18 @@ dependencies {
     implementation 'androidx.activity:activity-ktx:1.11.0'
     // 进程启动挂载点（account 用它在进程启动时注册账号变更监听，避免 utils 反向依赖 account）
     implementation 'androidx.startup:startup-runtime:1.1.1'
+
+    // Compose 底座（MANA-13 T1）：BOM 统一 ui/foundation 版本，material3 按 Q4 锁死 alpha 版本
+    implementation platform(deps.compose.bom)
+    implementation deps.compose.ui
+    implementation deps.compose.material3
+    implementation deps.compose.activity
+    implementation deps.compose.navigation
+    implementation deps.compose.lifecycle_runtime
+    implementation deps.compose.lifecycle_viewmodel
+    // 图片底座（Q7）：Coil 3；网络层用 ManaImageLoader 里基于既有 OkHttp 的 NetworkClient
+    implementation deps.coil.compose
+    implementation deps.coil.network_core
 
     implementation 'com.google.android.material:material:1.13.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'

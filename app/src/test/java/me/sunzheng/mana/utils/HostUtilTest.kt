@@ -92,4 +92,65 @@ class HostUtilTest {
     fun `blank url is returned unchanged`() {
         assertEquals("", HostUtil.imagekitSupport("", 288f, 384f, 1.333f))
     }
+
+    // region makeUp：Q6 空值不再抛 NPE（旧实现用了 host!! / url!!）
+
+    @Test
+    fun `makeUp with null host and null url no longer throws`() {
+        assertEquals("", HostUtil.makeUp())
+        assertEquals("", HostUtil.makeUp(null, null))
+    }
+
+    @Test
+    fun `makeUp joins a relative url onto the host`() {
+        assertEquals(
+            "https://api.example.com/cover/a.jpg",
+            HostUtil.makeUp("https://api.example.com", "/cover/a.jpg"),
+        )
+    }
+
+    @Test
+    fun `makeUp keeps an absolute url untouched`() {
+        assertEquals(
+            "https://cdn.example.com/a.jpg",
+            HostUtil.makeUp("https://api.example.com", "https://cdn.example.com/a.jpg"),
+        )
+        assertEquals(
+            "https://cdn.example.com/a.jpg",
+            HostUtil.makeUp(null, "https://cdn.example.com/a.jpg"),
+        )
+    }
+
+    @Test
+    fun `makeUp removes a single trailing slash from the host`() {
+        assertEquals(
+            "https://api.example.com/cover/a.jpg",
+            HostUtil.makeUp("https://api.example.com/", "/cover/a.jpg"),
+        )
+    }
+
+    @Test
+    fun `makeUp returns the normalized host when the url is empty`() {
+        assertEquals("https://api.example.com", HostUtil.makeUp("https://api.example.com", ""))
+        assertEquals("https://api.example.com", HostUtil.makeUp("https://api.example.com/", null))
+    }
+
+    @Test
+    fun `makeUp keeps protocol relative url untouched`() {
+        assertEquals(
+            "//cdn.example.com/a.jpg",
+            HostUtil.makeUp("https://api.example.com", "//cdn.example.com/a.jpg"),
+        )
+    }
+
+    @Test
+    fun `makeUp concatenates a protocol-less path without inserting a slash`() {
+        // 既有语义就是单纯拼接，不补齐分隔符；这里锁定行为避免回归时悄悄改变 url。
+        assertEquals(
+            "https://api.example.comcover/a.jpg",
+            HostUtil.makeUp("https://api.example.com", "cover/a.jpg"),
+        )
+    }
+
+    // endregion
 }
