@@ -262,15 +262,18 @@ class DownloadManagerScreenTest {
 
     @Test
     fun customReadyStorageShowsUsageAndChangeAction() {
+        // 必须高于 DownloadSpacePolicy.MIN_PREFLIGHT_FREE_BYTES(48 MB)，否则会命中低空间告警分支；
+        // 本用例只验证「自定义路径正常态」的摘要与动作按钮。
+        val availableBytes = 64L * 1024L * 1024L
         val health = StorageHealth.Ready(
             isCustomSaf = true,
             displayLabel = "SD card",
             rootUri = "content://tree/1",
-            availableBytes = 2_048L,
+            availableBytes = availableBytes,
         )
         show(state(storageHealth = health))
 
-        val available = Formatter.formatShortFileSize(context, 2_048L)
+        val available = Formatter.formatShortFileSize(context, availableBytes)
         composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_STATUS)
             .assertTextEquals(
                 context.getString(
