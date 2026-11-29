@@ -109,9 +109,9 @@ class HttpRangeDownloader @Inject constructor(
             var verifiedTotal = UNKNOWN_TOTAL_BYTES
 
             executeCancellable(requestBuilder.build()) { response, isActive ->
-                when (response.code()) {
+                when (response.code) {
                     206 -> {
-                        val body = response.body() ?: throw IOException("empty 206 body")
+                        val body = response.body ?: throw IOException("empty 206 body")
                         // 无 Content-Range 时才用 Content-Length 推导; 长度未知统一归一为
                         // UNKNOWN_TOTAL_BYTES(0L), 避免算出 offset-1 或写入 -1L.
                         val total = parseTotalFromContentRange(response.header("Content-Range"))
@@ -143,7 +143,7 @@ class HttpRangeDownloader @Inject constructor(
 
                     200 -> {
                         // 服务端不支持分段(或文件已更新): 先核空间再从 0 覆盖写, 空间不足时完好保留原 .part.
-                        val body = response.body() ?: throw IOException("empty 200 body")
+                        val body = response.body ?: throw IOException("empty 200 body")
                         val total = body.contentLength().takeIf { it > 0L } ?: UNKNOWN_TOTAL_BYTES
                         val etag = response.header("ETag") ?: savedEtag
                         val lastModified = response.header("Last-Modified") ?: savedLastModified
@@ -186,7 +186,7 @@ class HttpRangeDownloader @Inject constructor(
                         }
                     }
 
-                    else -> throw DownloadHttpException(response.code())
+                    else -> throw DownloadHttpException(response.code)
                 }
             }
 

@@ -17,7 +17,7 @@ import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.utils.LanguageSwitchUtils
 import me.sunzheng.mana.utils.PreferenceManager
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * 下载管理列表(T6).
@@ -169,7 +169,7 @@ class DownloadTaskAdapter(
     private fun resolveCoverUrl(rawUrl: String?, host: String): String? {
         val url = rawUrl?.trim().orEmpty()
         if (url.isEmpty()) return null
-        if (HttpUrl.parse(url) != null) return url
+        if (url.toHttpUrlOrNull() != null) return url
         val base = host.trim()
         if (base.isEmpty()) return null
         return base.trimEnd('/') + "/" + url.trimStart('/')

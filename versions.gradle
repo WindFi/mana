@@ -6,8 +6,8 @@ versions.retrofit = '2.9.0'
 versions.retrofitMockVersion = '2.9.0'
 versions.retrofitAdapterVersion = '2.9.0'
 versions.support = '27.1.+'
-versions.okhttpUrlConnection = '3.6.0'
-versions.okhttp_logging_interceptor = '3.12.+'
+versions.okhttpUrlConnection = '4.12.0'
+versions.okhttp_logging_interceptor = '4.12.0'
 versions.constraintlayout = '2.1.3'
 versions.glide = '4.14.2'
 versions.common3 = '3.12.+'
@@ -119,7 +119,7 @@ deps.compose = compose
 
 def coil = [:]
 coil.compose = "io.coil-kt.coil3:coil-compose:$versions.coil"
-coil.network_core = "io.coil-kt.coil3:coil-network-core:$versions.coil"
+coil.network_okhttp = "io.coil-kt.coil3:coil-network-okhttp:$versions.coil"
 deps.coil = coil
 
 ext.deps = deps

@@ -1,6 +1,6 @@
 package me.sunzheng.mana.download.net
 
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,7 +49,7 @@ class DownloadUrlResolver @Inject constructor() {
             if (!raw.startsWith("/")) append('/')
             append(raw)
         }
-        val parsed = HttpUrl.parse(joined)
+        val parsed = joined.toHttpUrlOrNull()
             ?: return Result.Failure(REASON_INVALID_URL)
         return Result.Success(parsed.toString())
     }
@@ -60,8 +60,8 @@ class DownloadUrlResolver @Inject constructor() {
     private fun parseAbsolute(raw: String): String? {
         val lower = raw.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
-        val parsed = HttpUrl.parse(raw) ?: return null
-        return if (parsed.host().isBlank()) null else parsed.toString()
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        return if (parsed.host.isBlank()) null else parsed.toString()
     }
 
     private fun normalizeHost(host: String?): String? {
@@ -69,8 +69,8 @@ class DownloadUrlResolver @Inject constructor() {
         if (trimmed.isEmpty()) return null
         val lower = trimmed.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
-        val parsed = HttpUrl.parse(trimmed) ?: return null
-        if (parsed.host().isBlank()) return null
+        val parsed = trimmed.toHttpUrlOrNull() ?: return null
+        if (parsed.host.isBlank()) return null
         return trimmed.trimEnd('/')
     }
 }

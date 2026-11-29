@@ -87,9 +87,9 @@ dependencies {
     implementation deps.compose.navigation
     implementation deps.compose.lifecycle_runtime
     implementation deps.compose.lifecycle_viewmodel
-    // 图片底座（Q7）：Coil 3；网络层用 ManaImageLoader 里基于既有 OkHttp 的 NetworkClient
+    // 图片底座（Q7）：Coil 3，复用既有 OkHttp / Cookie 栈
     implementation deps.coil.compose
-    implementation deps.coil.network_core
+    implementation deps.coil.network_okhttp
 
     implementation 'com.google.android.material:material:1.13.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
