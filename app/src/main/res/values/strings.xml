@@ -331,4 +331,51 @@
     <string name="mini_player_pause">Pause</string>
     <string name="mini_player_maximize">Maximize</string>
     <string name="mini_player_close">Close</string>
+
+    <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
+    <!-- T1：Compose 底座 -->
+    <string name="mana_state_retry">Retry</string>
+
+    <!-- T2：主壳（底部三栏 / 统一顶栏）；收藏复用基线 title_activity_favorites。 -->
+    <string name="compose_shell_tab_home">Home</string>
+    <string name="compose_shell_tab_profile">Profile</string>
+
+    <!-- T3：「我的」页 -->
+    <string name="compose_profile_download_manager_summary">View download tasks and storage</string>
+    <string name="compose_profile_download_path_summary_loading">Checking storage...</string>
+
+    <!-- T4：详情页 / 搜索页（复用的基线文案不在此重复定义） -->
+    <string name="compose_detail_back">Back</string>
+    <string name="compose_detail_favorite">Favorite status</string>
+    <string name="compose_detail_summary_expand">Show more</string>
+    <string name="compose_detail_summary_collapse">Show less</string>
+    <string name="compose_detail_load_failed">Failed to load the details. Please retry.</string>
+    <string name="compose_detail_not_aired">Not aired yet</string>
+
+    <string name="compose_search_back">Back</string>
+    <string name="compose_search_clear">Clear</string>
+    <string name="compose_search_history_title">Recent searches</string>
+    <string name="compose_search_end">No more results</string>
+
+    <!-- T5：播放页 / 反馈页（复用的基线文案不在此重复定义） -->
+    <string name="compose_player_back">Back</string>
+    <string name="compose_player_play">Play</string>
+    <string name="compose_player_pause">Pause</string>
+    <string name="compose_player_dismiss">Dismiss</string>
+    <string name="compose_player_feedback_unavailable">Feedback is unavailable before the episode is ready</string>
+
+    <!-- 反馈页：原因单选项（与迁移前 activity_feedback 的文案逐字一致） -->
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">Nothing to send</string>
+    <string name="compose_feedback_submitting">Sending…</string>
+    <string name="compose_feedback_failed">Failed to send feedback</string>
+    <string name="compose_feedback_success">Feedback sent</string>
+
+    <!-- T6：下载管理页 -->
+    <string name="compose_download_back">Back</string>
+    <string name="compose_download_actions">More actions</string>
 </resources>

@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- MANA-13 T2：メインシェル（下部 3 タブ）の文言 -->
-    <string name="compose_shell_tab_home">ホーム</string>
-    <string name="compose_shell_tab_profile">マイページ</string>
-</resources>

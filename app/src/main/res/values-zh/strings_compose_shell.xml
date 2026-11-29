@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- MANA-13 T2：主壳三栏文案（中文） -->
-    <string name="compose_shell_tab_home">首页</string>
-    <string name="compose_shell_tab_profile">我的</string>
-</resources>

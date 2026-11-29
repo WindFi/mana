@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- MANA-13 T1：Compose 底座专用文案；T6 统一归并到 strings.xml -->
-    <string name="mana_state_retry">Retry</string>
-</resources>

@@ -175,4 +175,31 @@
     <string name="mini_player_pause">一時停止</string>
     <string name="mini_player_maximize">最大化</string>
     <string name="mini_player_close">閉じる</string>
+
+    <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
+    <string name="compose_shell_tab_home">ホーム</string>
+    <string name="compose_shell_tab_profile">マイページ</string>
+
+    <string name="compose_profile_download_manager_summary">ダウンロードタスクとストレージを表示</string>
+    <string name="compose_profile_download_path_summary_loading">ストレージを確認中...</string>
+
+    <string name="compose_player_back">戻る</string>
+    <string name="compose_player_play">再生</string>
+    <string name="compose_player_pause">一時停止</string>
+    <string name="compose_player_dismiss">閉じる</string>
+    <string name="compose_player_feedback_unavailable">エピソードの準備ができていないためフィードバックできません</string>
+
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">送信する内容がありません</string>
+    <string name="compose_feedback_submitting">送信中…</string>
+    <string name="compose_feedback_failed">フィードバックの送信に失敗しました</string>
+    <string name="compose_feedback_success">フィードバックを送信しました</string>
+
+    <!-- T6：ダウンロード管理ページ -->
+    <string name="compose_download_back">戻る</string>
+    <string name="compose_download_actions">その他の操作</string>
 </resources>

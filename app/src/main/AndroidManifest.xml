@@ -36,27 +36,29 @@
             android:exported="false"
             android:parentActivityName=".LoginActivity"
             android:theme="@style/AppTheme.NoActionBar" />
+        <!-- MANA-13 T6：LAUNCHER 已由 LoginActivity 移交 MainActivity。
+             本 Activity 不再承担启动入口，方案 B 下由 T7 改写后保留在 main 内。 -->
         <activity
             android:name=".LoginActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|locale"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/app_name"
             android:resizeableActivity="true"
-            android:theme="@style/AppTheme.LoginActivity">
+            android:theme="@style/AppTheme.LoginActivity" />
+        <!-- MANA-13 T2/T6：唯一 Compose 宿主与 LAUNCHER。冷启动的会话判定在本 Activity 内完成，
+             configChanges 必须含 uiMode，系统深浅切换时不重建 Activity（架构 8.2）。 -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
+            android:exported="true"
+            android:theme="@style/AppTheme.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
-<!--                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />-->
+                <!--                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />-->
             </intent-filter>
         </activity>
-        <!-- MANA-13 T2：唯一 Compose 宿主。过渡期（T2–T5）LAUNCHER 仍留在 LoginActivity，
-             T6 移交本 Activity；configChanges 必须含 uiMode，系统深浅切换时不重建 Activity（架构 8.2）。 -->
-        <activity
-            android:name=".MainActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
-            android:exported="false"
-            android:theme="@style/AppTheme.MainActivity" />
         <activity
             android:name=".BangumiDetailsActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|locale"

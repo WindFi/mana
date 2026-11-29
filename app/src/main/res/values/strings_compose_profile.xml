@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- MANA-13 T3：「我的」页 Compose 专用文案；T6 统一归并到 strings.xml。 -->
-    <string name="compose_profile_download_manager_summary">View download tasks and storage</string>
-    <string name="compose_profile_download_path_summary_loading">Checking storage...</string>
-</resources>

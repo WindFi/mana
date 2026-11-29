@@ -192,4 +192,31 @@
     <string name="mini_player_pause">暂停</string>
     <string name="mini_player_maximize">最大化</string>
     <string name="mini_player_close">关闭</string>
+
+    <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
+    <string name="compose_shell_tab_home">首页</string>
+    <string name="compose_shell_tab_profile">我的</string>
+
+    <string name="compose_profile_download_manager_summary">查看下载任务与存储空间</string>
+    <string name="compose_profile_download_path_summary_loading">正在检查存储...</string>
+
+    <string name="compose_player_back">返回</string>
+    <string name="compose_player_play">播放</string>
+    <string name="compose_player_pause">暂停</string>
+    <string name="compose_player_dismiss">关闭</string>
+    <string name="compose_player_feedback_unavailable">剧集尚未就绪，暂时无法反馈</string>
+
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">没有可发送的内容</string>
+    <string name="compose_feedback_submitting">发送中…</string>
+    <string name="compose_feedback_failed">反馈发送失败</string>
+    <string name="compose_feedback_success">反馈已发送</string>
+
+    <!-- T6：下载管理页 -->
+    <string name="compose_download_back">返回</string>
+    <string name="compose_download_actions">更多操作</string>
 </resources>

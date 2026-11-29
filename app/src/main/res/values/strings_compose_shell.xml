@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- MANA-13 T2：主壳（底部三栏 / 统一顶栏）专用文案；T6 统一归并到 strings.xml。
-         收藏复用基线 title_activity_favorites，保持三语 1:1。 -->
-    <string name="compose_shell_tab_home">Home</string>
-    <string name="compose_shell_tab_profile">Profile</string>
-</resources>

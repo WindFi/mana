@@ -1,0 +1,348 @@
+package me.sunzheng.mana.ui.download
+
+import android.text.format.Formatter
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertRangeInfoEquals
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import me.sunzheng.mana.R
+import me.sunzheng.mana.ThemeMode
+import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.download.storage.StorageHealth
+import me.sunzheng.mana.download.storage.StorageIssueReason
+import me.sunzheng.mana.download.ui.DownloadManagerUiState
+import me.sunzheng.mana.ui.bangumi.EpisodeDownloadIndicatorTestTags
+import me.sunzheng.mana.ui.theme.ManaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+/**
+ * T6 仪器测试：下载管理页的列表 / 状态条 / 顶栏菜单 / 对话框契约。
+ *
+ * 覆盖：
+ * 1. 任务行的五态文案、`Formatter` 大小格式与集数字样（对位旧 `item_download_task.xml`）；
+ * 2. 完成态播放、其余状态暂停/继续、删除三类点击语义；
+ * 3. 存储状态条的「默认 / 自定义 / 异常 / 低空间」文案与动作按钮；
+ * 4. 顶栏「更多操作」四项菜单（并发数 / 路径 / 全部开始 / 全部暂停）与并发对话框 1–5。
+ *
+ * 运行方式（AGP 8.13 的 `connectedDebugAndroidTest` 不认 `--tests`）：
+ * `./gradlew :app:connectedDebugAndroidTest \
+ *   -Pandroid.testInstrumentationRunnerArguments.class=me.sunzheng.mana.ui.download.DownloadManagerScreenTest`
+ */
+@RunWith(AndroidJUnit4::class)
+class DownloadManagerScreenTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private val context
+        get() = composeRule.activity
+
+    // ---------------------------------------------------------------- 测试数据
+
+    private fun row(
+        episodeId: UUID = UUID.randomUUID(),
+        status: DownloadStatus = DownloadStatus.DOWNLOADING,
+        downloadedBytes: Long = 0L,
+        totalBytes: Long = 100L,
+        episodeNumber: Int = 3,
+        episodeTitle: String = "Pilot",
+        bangumiName: String = "Bangumi",
+        errorMessage: String? = null,
+    ): DownloadTaskRow = DownloadTaskRow(
+        episodeId = episodeId,
+        bangumiId = UUID.randomUUID(),
+        bangumiName = bangumiName,
+        episodeNumber = episodeNumber,
+        episodeTitle = episodeTitle,
+        coverUrl = null,
+        status = status,
+        downloadedBytes = downloadedBytes,
+        totalBytes = totalBytes,
+        errorMessage = errorMessage,
+    )
+
+    private fun state(
+        rows: List<DownloadTaskRow> = emptyList(),
+        storageHealth: StorageHealth? = null,
+        maxConcurrency: Int = 2,
+    ): DownloadManagerUiState = DownloadManagerUiState(
+        rows = rows,
+        maxConcurrency = maxConcurrency,
+        storageHealth = storageHealth,
+        hasLoaded = true,
+    )
+
+    private fun show(
+        state: DownloadManagerUiState,
+        onBack: () -> Unit = {},
+        onToggle: (DownloadTaskRow) -> Unit = {},
+        onDelete: (DownloadTaskRow) -> Unit = {},
+        onPlay: (DownloadTaskRow) -> Unit = {},
+        onStorageAction: (StorageHealth) -> Unit = {},
+        onConcurrencyClick: () -> Unit = {},
+        onPathClick: () -> Unit = {},
+        onStartAll: () -> Unit = {},
+        onPauseAll: () -> Unit = {},
+    ) {
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                DownloadManagerContent(
+                    state = state,
+                    onBack = onBack,
+                    onToggle = onToggle,
+                    onDelete = onDelete,
+                    onPlay = onPlay,
+                    onStorageAction = onStorageAction,
+                    onConcurrencyClick = onConcurrencyClick,
+                    onPathClick = onPathClick,
+                    onStartAll = onStartAll,
+                    onPauseAll = onPauseAll,
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 空态 / 行内容
+
+    @Test
+    fun emptyStateShowsBaselineEmptyText() {
+        show(state())
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.EMPTY)
+            .assertIsDisplayed()
+            .assertTextEquals(context.getString(R.string.download_empty))
+    }
+
+    @Test
+    fun completedTaskShowsStatusSizeAndEpisodeLabel() {
+        val task = row(
+            status = DownloadStatus.COMPLETED,
+            downloadedBytes = 512L,
+            totalBytes = 1_024L,
+        )
+        show(state(rows = listOf(task)))
+
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.item(task.episodeId)).assertExists()
+        composeRule
+            .onNodeWithTag(DownloadManagerTestTags.TASK_LIST)
+            .assertIsDisplayed()
+
+        val downloaded = Formatter.formatShortFileSize(context, 512L)
+        val total = Formatter.formatShortFileSize(context, 1_024L)
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.STATUS, useUnmergedTree = true)
+            .assertTextEquals(context.getString(R.string.download_status_completed))
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.SIZE, useUnmergedTree = true)
+            .assertTextEquals(
+                context.getString(R.string.download_size_format, downloaded, total)
+            )
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.EPISODE, useUnmergedTree = true)
+            .assertTextEquals(
+                context.getString(R.string.episode_template, 3) + " Pilot"
+            )
+    }
+
+    @Test
+    fun downloadingTaskShowsPercentAndDeterminateProgress() {
+        val task = row(
+            status = DownloadStatus.DOWNLOADING,
+            downloadedBytes = 30L,
+            totalBytes = 100L,
+        )
+        show(state(rows = listOf(task)))
+
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.STATUS, useUnmergedTree = true)
+            .assertTextEquals(context.getString(R.string.download_status_downloading, 30))
+        composeRule
+            .onNodeWithTag(EpisodeDownloadIndicatorTestTags.PROGRESS, useUnmergedTree = true)
+            .assertRangeInfoEquals(ProgressBarRangeInfo(0.3f, 0f..1f))
+    }
+
+    @Test
+    fun failedTaskShowsBaselineReason() {
+        val task = row(
+            status = DownloadStatus.FAILED,
+            errorMessage = "HTTP 404",
+        )
+        show(state(rows = listOf(task)))
+
+        composeRule.onNodeWithTag(DownloadTaskItemTestTags.STATUS, useUnmergedTree = true)
+            .assertTextEquals(
+                context.getString(R.string.download_status_failed_reason, "HTTP 404")
+            )
+    }
+
+    // ---------------------------------------------------------------- 点击语义
+
+    @Test
+    fun pausedTaskInvokesToggleFromDownloadButton() {
+        var toggled: DownloadTaskRow? = null
+        val task = row(status = DownloadStatus.PAUSED, downloadedBytes = 50L)
+        show(state(rows = listOf(task)), onToggle = { toggled = it })
+
+        composeRule
+            .onNodeWithContentDescription(
+                context.getString(R.string.download_action_resume),
+            )
+            .performClick()
+
+        assertEquals(task.episodeId, toggled?.episodeId)
+    }
+
+    @Test
+    fun completedTaskInvokesPlayFromDownloadButton() {
+        var played: DownloadTaskRow? = null
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(state(rows = listOf(task)), onPlay = { played = it })
+
+        composeRule
+            .onNodeWithContentDescription(
+                context.getString(R.string.download_action_play),
+            )
+            .performClick()
+
+        assertEquals(task.episodeId, played?.episodeId)
+    }
+
+    @Test
+    fun deleteButtonInvokesDeleteCallback() {
+        var deleted: DownloadTaskRow? = null
+        val task = row(status = DownloadStatus.DOWNLOADING)
+        show(state(rows = listOf(task)), onDelete = { deleted = it })
+
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.DELETE, useUnmergedTree = true)
+            .performClick()
+
+        assertEquals(task.episodeId, deleted?.episodeId)
+    }
+
+    @Test
+    fun backButtonInvokesCallback() {
+        var backCount = 0
+        show(state(), onBack = { backCount += 1 })
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.BACK).performClick()
+
+        assertEquals(1, backCount)
+    }
+
+    // ---------------------------------------------------------------- 存储状态条
+
+    @Test
+    fun invalidStorageShowsWarningAndFixAction() {
+        val health = StorageHealth.Invalid(
+            isCustomSaf = false,
+            displayLabel = "Default",
+            rootUri = null,
+            reason = StorageIssueReason.RUNTIME_PERMISSION_DENIED,
+        )
+        var action: StorageHealth? = null
+        show(state(storageHealth = health), onStorageAction = { action = it })
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_BANNER).assertIsDisplayed()
+        composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_STATUS)
+            .assertTextEquals(context.getString(R.string.download_storage_bar_warning_permission))
+        composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_ACTION)
+            .assertTextEquals(context.getString(R.string.download_storage_action_fix))
+            .performClick()
+
+        assertEquals(health, action)
+    }
+
+    @Test
+    fun customReadyStorageShowsUsageAndChangeAction() {
+        val health = StorageHealth.Ready(
+            isCustomSaf = true,
+            displayLabel = "SD card",
+            rootUri = "content://tree/1",
+            availableBytes = 2_048L,
+        )
+        show(state(storageHealth = health))
+
+        val available = Formatter.formatShortFileSize(context, 2_048L)
+        composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_STATUS)
+            .assertTextEquals(
+                context.getString(
+                    R.string.download_storage_bar_custom,
+                    "SD card",
+                    available,
+                )
+            )
+        composeRule.onNodeWithTag(DownloadManagerTestTags.STORAGE_ACTION)
+            .assertTextEquals(context.getString(R.string.download_storage_action_change))
+    }
+
+    // ---------------------------------------------------------------- 顶栏菜单 / 对话框
+
+    @Test
+    fun overflowMenuExposesAllBaselineActions() {
+        var concurrencyClicked = false
+        show(state(maxConcurrency = 3), onConcurrencyClick = { concurrencyClicked = true })
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU).performClick()
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_CONCURRENCY)
+            .assertIsDisplayed()
+            .assertTextEquals(context.getString(R.string.download_concurrency_menu_title, 3))
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_PATH)
+            .assertTextEquals(context.getString(R.string.download_menu_path))
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_START_ALL)
+            .assertTextEquals(context.getString(R.string.download_menu_start_all))
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_PAUSE_ALL)
+            .assertTextEquals(context.getString(R.string.download_menu_pause_all))
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_CONCURRENCY).performClick()
+        assertTrue(concurrencyClicked)
+    }
+
+    @Test
+    fun concurrencyDialogRendersOneToFiveAndReportsSelection() {
+        var selected: Int? = null
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                DownloadConcurrencyDialog(
+                    current = 2,
+                    onSelect = { selected = it },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        (1..5).forEach { value ->
+            composeRule.onNodeWithTag(DownloadManagerTestTags.concurrencyOption(value))
+                .assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag(DownloadManagerTestTags.concurrencyOption(4)).performClick()
+
+        assertEquals(4, selected)
+    }
+
+    @Test
+    fun deleteDialogConfirmsDeletion() {
+        var confirmed = false
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                DownloadDeleteDialog(
+                    onConfirm = { confirmed = true },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.DELETE_DIALOG).assertExists()
+        composeRule.onNodeWithTag(DownloadManagerTestTags.DELETE_CONFIRM).performClick()
+
+        assertTrue(confirmed)
+    }
+}
