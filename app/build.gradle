@@ -105,6 +105,8 @@ dependencies {
 
     implementation "com.google.dagger:hilt-android:2.57.2"
     kapt "com.google.dagger:hilt-android-compiler:2.57.2"
+    // Compose 侧 Hilt 注入（MANA-13 T2）：hiltViewModel() 的路由级 ViewModelStoreOwner 支持
+    implementation 'androidx.hilt:hilt-navigation-compose:1.3.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
 
     implementation "androidx.recyclerview:recyclerview:1.4.0"
@@ -158,5 +160,9 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.0-alpha01'
     androidTestImplementation 'androidx.test:runner:1.6.0-alpha02'
     androidTestImplementation 'androidx.test:rules:1.6.0-alpha01'
+    // Compose 仪器测试（MANA-13 T2）：MainScaffoldTest 依赖 ui-test-junit4 与 test-manifest
+    androidTestImplementation platform(deps.compose.bom)
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 
 }
