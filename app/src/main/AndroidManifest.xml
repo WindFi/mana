@@ -50,6 +50,13 @@
 <!--                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />-->
             </intent-filter>
         </activity>
+        <!-- MANA-13 T2：唯一 Compose 宿主。过渡期（T2–T5）LAUNCHER 仍留在 LoginActivity，
+             T6 移交本 Activity；configChanges 必须含 uiMode，系统深浅切换时不重建 Activity（架构 8.2）。 -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
+            android:exported="false"
+            android:theme="@style/AppTheme.MainActivity" />
         <activity
             android:name=".BangumiDetailsActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|locale"

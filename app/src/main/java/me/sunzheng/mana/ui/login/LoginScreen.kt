@@ -1,0 +1,221 @@
+package me.sunzheng.mana.ui.login
+
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
+import me.sunzheng.mana.R
+import me.sunzheng.mana.account.AccountViewModel
+import me.sunzheng.mana.core.net.Resource
+import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.utils.PreferenceManager
+
+/**
+ * 登录页（对位 `LoginFragment` + `fragment_login`）。
+ *
+ * 1:1 还原：用户名 / 密码、「记住并自动登录」勾选、登录按钮、节点配置入口；登录成功/失败的
+ * 表现与成功后的凭据落盘（`global` SP 的 `rememberd` / `username` / `password`）与基线一致。
+ * 自动登录由启动壳（[me.sunzheng.mana.LoginActivity]）的会话判定负责，本页不做二次判据。
+ */
+@Composable
+fun LoginScreen(
+    onLoggedIn: () -> Unit,
+    onOpenHost: () -> Unit,
+    viewModel: AccountViewModel = hiltViewModel(),
+) {
+    val context = LocalContext.current
+    val lifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    val preferences = remember(context) {
+        context.getSharedPreferences(PreferenceManager.Global.STR_SP_NAME, Context.MODE_PRIVATE)
+    }
+
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var remember by rememberSaveable {
+        mutableStateOf(
+            preferences.getBoolean(PreferenceManager.Global.BOOL_IS_REMEMBERD, false),
+        )
+    }
+    var submitting by remember { mutableStateOf(false) }
+    var pending: LiveData<Resource<String>>? by remember { mutableStateOf(null) }
+
+    fun submit() {
+        if (submitting) {
+            return
+        }
+        keyboard?.hide()
+        focusManager.clearFocus()
+        submitting = true
+        try {
+            pending = viewModel.siginIn(username, password, remember)
+        } catch (e: IllegalArgumentException) {
+            submitting = false
+            scope.launch { snackbarHostState.showSnackbar(e.localizedMessage.orEmpty()) }
+        }
+    }
+
+    // 登录结果只观察一次：成功落盘并进入首页；失败解除观察并允许重试（不叠加请求）。
+    DisposableEffect(pending) {
+        val source = pending
+        if (source == null) {
+            onDispose { }
+        } else {
+            val observer = Observer<Resource<String>> { resource ->
+                when (resource.code) {
+                    Status.SUCCESS -> {
+                        preferences.edit()
+                            .putBoolean(PreferenceManager.Global.BOOL_IS_REMEMBERD, remember)
+                            .putString(PreferenceManager.Global.STR_USERNAME, username)
+                            .putString(PreferenceManager.Global.STR_PASSWORD, password)
+                            .apply()
+                        onLoggedIn()
+                    }
+
+                    Status.ERROR -> {
+                        submitting = false
+                        pending = null
+                        scope.launch {
+                            snackbarHostState.showSnackbar(resource.message.orEmpty())
+                        }
+                    }
+
+                    Status.LOADING -> Unit
+                }
+            }
+            source.observe(lifecycleOwner, observer)
+            onDispose { source.removeObserver(observer) }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            ManaTopAppBar(
+                title = stringResource(R.string.app_name),
+                primaryAction = {
+                    TextButton(onClick = onOpenHost) {
+                        Text(text = stringResource(R.string.title_action_node))
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 24.dp)
+                .verticalScroll(rememberScrollState())
+                .imePadding(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text(stringResource(R.string.hint_fragment_login_username)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text(stringResource(R.string.hint_fragment_login_password)) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = remember,
+                    onCheckedChange = { remember = it },
+                )
+                Text(
+                    text = stringResource(R.string.text_fragment_remember),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = { submit() },
+                enabled = !submitting,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (submitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Text(text = stringResource(R.string.title_fragment_login_button))
+                }
+            }
+        }
+    }
+}
