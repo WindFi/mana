@@ -1,5 +1,7 @@
 package me.sunzheng.mana.ui.player
 
+import kotlinx.coroutines.Dispatchers
+import me.sunzheng.mana.videoplayer.VideoRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -289,6 +291,12 @@ class PlayerViewModelTest {
     }
 
     // ---------------------------- 命令透传 ----------------------------
+
+    @Test
+    fun `video repository db read is pinned to the io dispatcher`() {
+        // 架构 13.3 的防回退锁：`liveData {}` 默认主线程，这里必须固定为 IO。
+        assertEquals(Dispatchers.IO, VideoRepository().loadFromDbDispatcher)
+    }
 
     @Test
     fun `play pause and feedback are delegated to the engine`() {

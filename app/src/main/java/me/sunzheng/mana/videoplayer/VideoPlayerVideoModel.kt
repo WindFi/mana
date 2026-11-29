@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.*
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -177,6 +178,15 @@ class VideoRepository {
     private val localWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val watchProgressWriteLock = Any()
 
+    /**
+     * 播放器本地库读取调度器。
+     *
+     * 架构 13.3：`liveData {}` 默认跑在 `Dispatchers.Main.immediate`，配合
+     * `allowMainThreadQueries()` 就是主线程读库。这里固定为 `Dispatchers.IO`，
+     * 并由 `PlayerViewModelTest` 断言它没有退回主线程（对照 `BangumiRepository`）。
+     */
+    internal var loadFromDbDispatcher: CoroutineDispatcher = Dispatchers.IO
+
     fun fetchVideoFiles(episodeId: UUID, userName: String) =
         object : NetworkBoundResource<List<VideoFileEntity>?, EpisodeWrapper>() {
             override fun saveCallResult(item: EpisodeWrapper) {
@@ -202,7 +212,7 @@ class VideoRepository {
             override fun shouldFetch(data: List<VideoFileEntity>?): Boolean = true
 
             // 主线程读库是现成的掉帧源（架构 13.3），改为 IO 调度器。
-            override fun loadFromDb() = liveData(Dispatchers.IO) {
+            override fun loadFromDb() = liveData(loadFromDbDispatcher) {
                 var m = videoFileDao.queryByEpisodeId(episodeId)
                 emit(
                     m
@@ -250,7 +260,7 @@ class VideoRepository {
             override fun shouldFetch(data: WatchProgressEntity?) = true
 
             override fun loadFromDb() =
-                liveData(Dispatchers.IO) {
+                liveData(loadFromDbDispatcher) {
                     val episodeId = record.episodeId
                     emit(
                         if (episodeId == null) {
