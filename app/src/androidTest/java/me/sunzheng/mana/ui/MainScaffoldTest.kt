@@ -2,15 +2,14 @@ package me.sunzheng.mana.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -20,10 +19,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -61,16 +63,10 @@ class MainScaffoldTest {
     private val profileLabel: String
         get() = composeRule.activity.getString(R.string.compose_shell_tab_profile)
 
-    private fun setShell(width: Dp? = null) {
+    private fun setShell(wideWindow: Boolean = false) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
-                Box(
-                    modifier = if (width == null) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier.requiredWidth(width).fillMaxHeight()
-                    },
-                ) {
+                val shell: @Composable () -> Unit = {
                     MainScaffold(navController = rememberNavController()) { controller ->
                         NavHost(
                             navController = controller,
@@ -81,6 +77,13 @@ class MainScaffoldTest {
                             composable(ManaRoutes.PROFILE) { FakePage("profile-page") }
                         }
                     }
+                }
+                if (wideWindow) {
+                    // 模拟 WindowWidthSizeClass.Medium+：给壳 800dp 宽，但仍然从窗口左上角开始摆放，
+                    // 这样 NavigationRail 落在可视范围内（直接用 requiredWidth 会被居中/裁掉）。
+                    FixedWidthContainer(width = 800.dp) { shell() }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) { shell() }
                 }
             }
         }
@@ -103,9 +106,10 @@ class MainScaffoldTest {
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsDisplayed()
 
-        composeRule.onNodeWithText(homeLabel).assertIsDisplayed()
-        composeRule.onNodeWithText(favoritesLabel).assertIsDisplayed()
-        composeRule.onNodeWithText(profileLabel).assertIsDisplayed()
+        // 顶栏标题与底栏 label 都是同一份文案，故按「至少有一个可见」断言。
+        composeRule.onAllNodesWithText(homeLabel).onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText(favoritesLabel).onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText(profileLabel).onFirst().assertIsDisplayed()
 
         // 默认在首页；切到收藏再切回首页，各自的页面都存在。
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsSelected()
@@ -143,21 +147,21 @@ class MainScaffoldTest {
         setShell()
 
         val homeHeight = titleHeight()
-        composeRule.onNode(
+        composeRule.onAllNodes(
             hasText(homeLabel) and hasAnyAncestor(hasTestTag(ShellTestTags.TOP_BAR)),
-        ).assertExists()
+        ).onFirst().assertExists()
 
         selectTab(ManaRoutes.FAVORITES)
         val favoritesHeight = titleHeight()
-        composeRule.onNode(
+        composeRule.onAllNodes(
             hasText(favoritesLabel) and hasAnyAncestor(hasTestTag(ShellTestTags.TOP_BAR)),
-        ).assertExists()
+        ).onFirst().assertExists()
 
         selectTab(ManaRoutes.PROFILE)
         val profileHeight = titleHeight()
-        composeRule.onNode(
+        composeRule.onAllNodes(
             hasText(profileLabel) and hasAnyAncestor(hasTestTag(ShellTestTags.TOP_BAR)),
-        ).assertExists()
+        ).onFirst().assertExists()
 
         assertEquals(homeHeight, favoritesHeight, 0.5f)
         assertEquals(homeHeight, profileHeight, 0.5f)
@@ -179,7 +183,7 @@ class MainScaffoldTest {
 
     @Test
     fun wideWindowUsesNavigationRailInsteadOfBottomBar() {
-        setShell(width = 800.dp)
+        setShell(wideWindow = true)
 
         composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
@@ -216,5 +220,24 @@ private fun FakeHomePage() {
 private fun FakePage(tag: String) {
     Box(modifier = Modifier.fillMaxSize()) {
         Text(text = tag, modifier = Modifier.testTag(tag))
+    }
+}
+
+/** 把内容测量为 [width] 宽，但始终从窗口左上角摆放（用于模拟宽窗口而不改变真实屏幕尺寸）。 */
+@Composable
+private fun FixedWidthContainer(width: Dp, content: @Composable () -> Unit) {
+    Layout(content = content) { measurables, constraints ->
+        val targetWidth = width.roundToPx()
+        val placeable = measurables.first().measure(
+            Constraints(
+                minWidth = targetWidth,
+                maxWidth = targetWidth,
+                minHeight = constraints.minHeight,
+                maxHeight = constraints.maxHeight,
+            ),
+        )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable.place(0, 0)
+        }
     }
 }
