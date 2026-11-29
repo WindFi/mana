@@ -29,6 +29,8 @@ object FloatingWindowCompat {
     const val MAX_ASPECT_RATIO = 2.4f
     const val MAX_WIDTH_SCREEN_FRACTION = 0.72f
     const val MAX_HEIGHT_SCREEN_FRACTION = 0.48f
+    const val FLING_PROJECTION_SECONDS = 0.35f
+    const val FLING_AXIS_VELOCITY_THRESHOLD_DP_PER_SEC = 300f
 
     /**
      * Returns TYPE_APPLICATION_OVERLAY (2038) on API 26+, or TYPE_PHONE (2002) on API 21-25.
@@ -185,21 +187,45 @@ object FloatingWindowCompat {
     }
 
     /**
-     * Resolves the nearest of the four snap corners based on window center relative to
-     * movement bounds center (tie-breaking toward TOP_RIGHT).
+     * Resolves the target snap corner from release position and optional screen-space fling
+     * velocity vector (px/s):
+     * - Strong per-axis fling velocity (>= 300 dp/s) directly commits that axis direction
+     *   (e.g. flinging upward from bottom-right snaps to TOP_RIGHT/TOP_LEFT even if release y
+     *   is still below screen midpoint).
+     * - Sub-threshold velocity projects the window center forward by 0.35s before quadrant check.
+     * - Zero velocity reduces cleanly to static quadrant comparison (tie-breaking to TOP_RIGHT).
      */
     fun resolveNearestCorner(
         position: WindowPosition,
         windowSize: WindowSize,
-        safeBounds: SafeBounds
+        safeBounds: SafeBounds,
+        velocityX: Float = 0f,
+        velocityY: Float = 0f,
+        density: Float = 1f
     ): FloatingWindowCorner {
         val movementBounds = computeMovementBounds(windowSize, safeBounds)
-        val centerX = position.x + windowSize.widthPx / 2f
-        val centerY = position.y + windowSize.heightPx / 2f
+        val safeVx = if (velocityX.isFinite()) velocityX else 0f
+        val safeVy = if (velocityY.isFinite()) velocityY else 0f
+        val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+        val axisThresholdPx = FLING_AXIS_VELOCITY_THRESHOLD_DP_PER_SEC * safeDensity
+
+        val projectedCenterX =
+            position.x + windowSize.widthPx / 2f + safeVx * FLING_PROJECTION_SECONDS
+        val projectedCenterY =
+            position.y + windowSize.heightPx / 2f + safeVy * FLING_PROJECTION_SECONDS
         val midX = (movementBounds.left + movementBounds.right) / 2f
         val midY = (movementBounds.top + movementBounds.bottom) / 2f
-        val isRight = centerX >= midX
-        val isBottom = centerY > midY
+
+        val isRight = when {
+            safeVx >= axisThresholdPx -> true
+            safeVx <= -axisThresholdPx -> false
+            else -> projectedCenterX >= midX
+        }
+        val isBottom = when {
+            safeVy >= axisThresholdPx -> true
+            safeVy <= -axisThresholdPx -> false
+            else -> projectedCenterY > midY
+        }
         return when {
             !isRight && !isBottom -> FloatingWindowCorner.TOP_LEFT
             isRight && !isBottom -> FloatingWindowCorner.TOP_RIGHT

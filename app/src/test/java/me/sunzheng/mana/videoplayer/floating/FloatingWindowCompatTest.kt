@@ -293,6 +293,132 @@ class FloatingWindowCompatTest {
     }
 
     @Test
+    fun resolveNearestCorner_upwardFlingFromBottomRightBelowMidpoint_snapsToTopRightOrTopLeft() {
+        val portraitBounds = SafeBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+        val density = 3f
+        // Release y=1300 (window center y=1516) is well below screen height/2 (1200) and midY (1188)
+        val releaseNearBottomRight = WindowPosition(x = 264, y = 1300)
+
+        // Straight upward fling -> TOP_RIGHT
+        assertEquals(
+            FloatingWindowCorner.TOP_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = releaseNearBottomRight,
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = 0f,
+                velocityY = -1200f,
+                density = density
+            )
+        )
+
+        // Upward fling with slight unintentional horizontal wobble -> stays TOP_RIGHT
+        assertEquals(
+            FloatingWindowCorner.TOP_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = releaseNearBottomRight,
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = -150f,
+                velocityY = -1200f,
+                density = density
+            )
+        )
+
+        // Upward-left diagonal fling -> TOP_LEFT
+        assertEquals(
+            FloatingWindowCorner.TOP_LEFT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = releaseNearBottomRight,
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = -1000f,
+                velocityY = -1400f,
+                density = density
+            )
+        )
+
+        // Moderate leftward component projecting across midpoint + upward fling -> TOP_LEFT
+        assertEquals(
+            FloatingWindowCorner.TOP_LEFT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = WindowPosition(x = 240, y = 1300),
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = -400f,
+                velocityY = -1200f,
+                density = density
+            )
+        )
+    }
+
+    @Test
+    fun resolveNearestCorner_downwardFlingAndOutOfBoundsRelease_reboundsToCanonicalCorner() {
+        val portraitBounds = SafeBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val size = WindowSize(widthPx = 768, heightPx = 432)
+        val density = 3f
+
+        // Dragged above movementBounds.top (528) into top safe zone (y=120), released gently -> TOP_LEFT
+        val aboveTopPos = WindowPosition(x = 30, y = 120)
+        val topLeftCorner = FloatingWindowCompat.resolveNearestCorner(
+            position = aboveTopPos,
+            windowSize = size,
+            safeBounds = portraitBounds,
+            velocityX = 0f,
+            velocityY = 0f,
+            density = density
+        )
+        assertEquals(FloatingWindowCorner.TOP_LEFT, topLeftCorner)
+        assertEquals(
+            WindowPosition(48, 528),
+            FloatingWindowCompat.resolveCornerPosition(topLeftCorner, size, portraitBounds, 48)
+        )
+
+        // Dragged below movementBounds.bottom (1848) into bottom safe zone (y=1800), released gently -> BOTTOM_RIGHT
+        val belowBottomPos = WindowPosition(x = 280, y = 1800)
+        val bottomRightCorner = FloatingWindowCompat.resolveNearestCorner(
+            position = belowBottomPos,
+            windowSize = size,
+            safeBounds = portraitBounds,
+            velocityX = 0f,
+            velocityY = 0f,
+            density = density
+        )
+        assertEquals(FloatingWindowCorner.BOTTOM_RIGHT, bottomRightCorner)
+        assertEquals(
+            WindowPosition(264, 1416),
+            FloatingWindowCompat.resolveCornerPosition(bottomRightCorner, size, portraitBounds, 48)
+        )
+
+        // Flung downward from top-left while still above midpoint -> BOTTOM_LEFT
+        assertEquals(
+            FloatingWindowCorner.BOTTOM_LEFT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = aboveTopPos,
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = 0f,
+                velocityY = 1200f,
+                density = density
+            )
+        )
+
+        // Non-finite velocity falls back safely to static position
+        assertEquals(
+            FloatingWindowCorner.BOTTOM_RIGHT,
+            FloatingWindowCompat.resolveNearestCorner(
+                position = belowBottomPos,
+                windowSize = size,
+                safeBounds = portraitBounds,
+                velocityX = Float.NaN,
+                velocityY = Float.NEGATIVE_INFINITY,
+                density = density
+            )
+        )
+    }
+
+    @Test
     fun floatingWindowCorner_fromStorageValue_restoresKnownValuesAndDefaultsToTopRight() {
         assertEquals(FloatingWindowCorner.TOP_RIGHT, FloatingWindowCorner.DEFAULT)
         assertEquals(FloatingWindowCorner.TOP_LEFT, FloatingWindowCorner.fromStorageValue("top_left"))
