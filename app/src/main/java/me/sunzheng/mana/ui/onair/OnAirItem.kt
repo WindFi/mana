@@ -2,6 +2,9 @@ package me.sunzheng.mana.ui.onair
 
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +30,9 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.OnAirRow
 import me.sunzheng.mana.ui.components.ManaImage
+import me.sunzheng.mana.ui.navigation.LocalManaAnimatedContentScope
+import me.sunzheng.mana.ui.navigation.LocalManaSharedTransitionScope
+import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager
 
@@ -38,8 +44,8 @@ import me.sunzheng.mana.utils.PreferenceManager
  * - 封面走 [ManaImage] 并显式给目标尺寸（96×128dp），空 URL 不加载破图；
  * - 放送日格式沿用 `formatter_day_airdate` + `weeks` 资源数组。
  *
- * 共享元素占位：T4 会把 `ManaRoutes.sharedElementCoverKey(id)` 通过
- * `Modifier.sharedElement(...)` 注入本组件的外层 `modifier`，本单不启用动效。
+ * 共享元素：封面用 [sharedBangumiCover]，key 由 `ManaRoutes.sharedElementCoverKey(id)` 统一生成，
+ * 首页 / 收藏 / 搜索三条入口与详情页头图共用同一个 key（架构 10.2）。
  */
 @Composable
 fun OnAirItem(
@@ -72,7 +78,11 @@ fun OnAirItem(
     ) {
         Row(modifier = Modifier.padding(12.dp)) {
             Box {
-                Box(modifier = Modifier.clip(RoundedCornerShape(8.dp))) {
+                Box(
+                    modifier = Modifier
+                        .sharedBangumiCover(bangumi.id.toString())
+                        .clip(RoundedCornerShape(8.dp)),
+                ) {
                     ManaImage(
                         url = coverUrl,
                         contentDescription = title,
@@ -161,4 +171,26 @@ internal fun favoriteStatusLabel(status: Int): Int? = when (status) {
     4 -> R.string.title_pause_status
     5 -> R.string.title_abanoned_status
     else -> null
+}
+
+/**
+ * 给封面挂上共享元素（Compose `SharedTransitionLayout` 作用域内才生效）。
+ *
+ * 作用域由 `ManaNavHost` 通过 CompositionLocal 下传：`SharedTransitionScope` 来自宿主
+ * `SharedTransitionLayout`，`AnimatedContentScope` 是当前 `NavHost` 目的地的转场作用域。
+ * 没有作用域时返回原 `Modifier`，保证组件在仪器测试 / 预览里可独立组合。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
+    val sharedScope: SharedTransitionScope = LocalManaSharedTransitionScope.current ?: return this
+    val animatedScope: AnimatedContentScope = LocalManaAnimatedContentScope.current ?: return this
+    return with(sharedScope) {
+        this@sharedBangumiCover.sharedElement(
+            sharedContentState = rememberSharedContentState(
+                ManaRoutes.sharedElementCoverKey(bangumiId),
+            ),
+            animatedVisibilityScope = animatedScope,
+        )
+    }
 }

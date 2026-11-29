@@ -203,11 +203,12 @@ class BangumiRepository {
     lateinit var watchProgressDao: WatchProgressDao
 
     /**
-     * 首页本地库读取调度器。
+     * 本地库读取调度器（首页新番 / 集列表 / 番剧+收藏 / 收藏切换）。
      *
      * 架构 13.3：`liveData {}` 默认跑在 `Dispatchers.Main.immediate`，配合
      * `allowMainThreadQueries()` 就是主线程读库。这里固定为 `Dispatchers.IO`，
-     * 单测断言它没有退回主线程（`MainViewModelStateTest`）。
+     * 首页与详情页的单测分别断言它没有退回主线程（`MainViewModelStateTest` /
+     * `BangumiDetailsViewModelTest`）。
      */
     internal var loadFromDbDispatcher: CoroutineDispatcher = Dispatchers.IO
 
@@ -314,7 +315,9 @@ class BangumiRepository {
             override fun shouldFetch(data: List<EpisodeAndWatchprogress>?): Boolean = true
 
             override fun loadFromDb(): LiveData<List<EpisodeAndWatchprogress>> =
-                liveData { emit(episodeDao.queryListByBangumiId(id, status, userName)) }
+                liveData(loadFromDbDispatcher) {
+                    emit(episodeDao.queryListByBangumiId(id, status, userName))
+                }
 
 
             override fun createCall(): LiveData<ApiResponse<BangumiDetailWrapper>> =
@@ -322,7 +325,15 @@ class BangumiRepository {
         }.asLiveData()
 
     fun queryBangumiAndFavriote(id: UUID, userName: String) =
-        liveData { emit(favriouteDao.queryByBangumiId(id, userName)) }
+        liveData(loadFromDbDispatcher) { emit(favriouteDao.queryByBangumiId(id, userName)) }
+
+    /**
+     * 按 id 读番剧本体（详情页离线兜底：收藏记录尚未建立时，仍能展示列表里已缓存的元信息）。
+     */
+    fun queryBangumiById(id: UUID) =
+        liveData(loadFromDbDispatcher) {
+            emit(runCatching { bangumiDao.queryById(id) }.getOrNull())
+        }
 
 
     fun updateBangumiFavrioteState(id: UUID, status: Int, userName: String) =
@@ -344,7 +355,7 @@ class BangumiRepository {
 
             override fun shouldFetch(data: Int?): Boolean = true
 
-            override fun loadFromDb(): LiveData<Int> = liveData {
+            override fun loadFromDb(): LiveData<Int> = liveData(loadFromDbDispatcher) {
                 emit(favriouteDao.queryByBangumiId(id, userName)?.state?.status ?: 0)
             }
 

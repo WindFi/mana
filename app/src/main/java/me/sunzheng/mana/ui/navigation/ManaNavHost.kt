@@ -1,40 +1,60 @@
 package me.sunzheng.mana.ui.navigation
 
-import android.app.SearchManager
 import android.content.Context
-import android.content.Intent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.asFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.dialog
 import androidx.navigation.navArgument
-import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import me.sunzheng.mana.BangumiDetailsActivity
-import me.sunzheng.mana.FeedbackActivity
-import me.sunzheng.mana.SearchResultActivity
-import me.sunzheng.mana.core.net.v2.database.BangumiDao
-import me.sunzheng.mana.core.net.v2.database.BangumiEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import me.sunzheng.mana.R
+import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.feedback.FeedbackReason
+import me.sunzheng.mana.feedback.FeedbackViewModel
+import me.sunzheng.mana.ui.bangumi.BangumiDetailsRoute
+import me.sunzheng.mana.ui.bangumi.BangumiPreviewCache
 import me.sunzheng.mana.ui.favorites.FavoritesScreen
+import me.sunzheng.mana.ui.feedback.FeedbackScreen
 import me.sunzheng.mana.ui.home.HomeScreen
 import me.sunzheng.mana.ui.host.HostScreen
 import me.sunzheng.mana.ui.login.LoginScreen
 import me.sunzheng.mana.ui.profile.ProfileScreen
+import me.sunzheng.mana.ui.search.SearchScreen
 import me.sunzheng.mana.utils.PreferenceManager
-import java.util.UUID
-import javax.inject.Inject
+
+/**
+ * 共享元素作用域下传给列表项 / 详情头图的 CompositionLocal。
+ *
+ * `SharedTransitionLayout` 只能在同一 Composition 内生效（架构 10.2），因此作用域在
+ * [ManaNavHost] 内创建、经这两个 local 下传：首页 / 收藏 / 搜索的封面与详情页头图使用同一个
+ * `bangumi-cover-{id}` key，三条入口的动效表现一致。
+ *
+ * 值为 null 表示当前不在共享元素宿主内（预览 / 单元测试），此时列表项退化为普通封面。
+ */
+internal val LocalManaSharedTransitionScope =
+    staticCompositionLocalOf<SharedTransitionScope?> { null }
+
+/** 当前 `NavHost` 目的地的转场作用域（`composable {}` 的 receiver），供 `Modifier.sharedElement` 使用。 */
+internal val LocalManaAnimatedContentScope =
+    staticCompositionLocalOf<AnimatedContentScope?> { null }
 
 /**
  * 唯一 `NavHost`（架构 4.1 / 7.1）。
@@ -44,10 +64,10 @@ import javax.inject.Inject
  * - 门控：`login` · `host`（`host` 为对话框路由，节点未配置时自动弹出）；
  * - **`player` 与 `downloads` 不是路由**，终态仍是独立 Activity 宿主 + `startActivity`。
  *
- * T3 已完成 `favorites` / `profile` 的 Compose 迁移，对应过渡桥已删除；`detail` / `search` /
- * `feedback` 仍注册为**过渡桥**：`LaunchedEffect` 内拉起旧 Activity 后立即 `popBackStack()`，
- * 各自对应的子任务（detail / search / feedback 均归 T4）完成时删除自己的桥（架构 7.5）。
+ * T4 起 `detail` / `search` / `feedback` 均为真实 Compose 目的地，T2 的过渡桥已全部删除；
+ * `SharedTransitionLayout` 在 `NavHost` 之上创建，使列表 → 详情的共享元素在同一 Composition 内生效。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ManaNavHost(
     navController: NavHostController,
@@ -55,89 +75,169 @@ fun ManaNavHost(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    NavHost(
-        navController = navController,
-        startDestination = startRoute,
-        modifier = modifier,
-    ) {
-        composable(ManaRoutes.HOME) {
-            HomeScreen(
-                onBangumiClick = { entity ->
-                    navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
-                },
-            )
-        }
-
-        composable(ManaRoutes.LOGIN) {
-            LoginScreen(
-                onLoggedIn = {
-                    navController.navigate(ManaRoutes.HOME) {
-                        popUpTo(ManaRoutes.LOGIN) { inclusive = true }
+    SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalManaSharedTransitionScope provides this) {
+            NavHost(
+                navController = navController,
+                startDestination = startRoute,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                composable(ManaRoutes.HOME) {
+                    ProvideTransitionScope {
+                        HomeScreen(
+                            onBangumiClick = { entity ->
+                                BangumiPreviewCache.remember(entity)
+                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
+                            },
+                        )
                     }
-                },
-                onOpenHost = { navController.navigate(ManaRoutes.HOST) },
-            )
-            // 节点未配置 ⇒ 自动弹 host 对话框路由（架构 14 节「节点未配置」）。
-            LaunchedEffect(Unit) {
-                if (!hasConfiguredHost(context)) {
-                    navController.navigate(ManaRoutes.HOST)
+                }
+
+                composable(ManaRoutes.LOGIN) {
+                    LoginScreen(
+                        onLoggedIn = {
+                            navController.navigate(ManaRoutes.HOME) {
+                                popUpTo(ManaRoutes.LOGIN) { inclusive = true }
+                            }
+                        },
+                        onOpenHost = { navController.navigate(ManaRoutes.HOST) },
+                    )
+                    // 节点未配置 ⇒ 自动弹 host 对话框路由（架构 14 节「节点未配置」）。
+                    LaunchedEffect(Unit) {
+                        if (!hasConfiguredHost(context)) {
+                            navController.navigate(ManaRoutes.HOST)
+                        }
+                    }
+                }
+
+                dialog(ManaRoutes.HOST) {
+                    HostScreen(onConfirmed = { navController.popBackStack() })
+                }
+
+                composable(ManaRoutes.FAVORITES) {
+                    ProvideTransitionScope {
+                        FavoritesScreen(
+                            onBangumiClick = { entity ->
+                                BangumiPreviewCache.remember(entity)
+                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
+                            },
+                        )
+                    }
+                }
+
+                composable(ManaRoutes.PROFILE) {
+                    ProfileScreen()
+                }
+
+                composable(ManaRoutes.FEEDBACK) {
+                    ProvideTransitionScope {
+                        FeedbackRoute(onBack = { navController.popBackStack() })
+                    }
+                }
+
+                composable(
+                    route = ManaRoutes.SEARCH,
+                    arguments = listOf(
+                        navArgument(ManaRoutes.ARG_QUERY) {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                    ),
+                ) { entry ->
+                    val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
+                    ProvideTransitionScope {
+                        SearchScreen(
+                            initialQuery = query,
+                            onBack = { navController.popBackStack() },
+                            onBangumiClick = { entity ->
+                                BangumiPreviewCache.remember(entity)
+                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
+                            },
+                        )
+                    }
+                }
+
+                composable(
+                    route = ManaRoutes.DETAIL,
+                    arguments = listOf(
+                        navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
+                    ),
+                ) { entry ->
+                    val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
+                    ProvideTransitionScope {
+                        BangumiDetailsRoute(
+                            bangumiId = bangumiId,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
             }
-        }
-
-        dialog(ManaRoutes.HOST) {
-            HostScreen(onConfirmed = { navController.popBackStack() })
-        }
-
-        composable(ManaRoutes.FAVORITES) {
-            FavoritesScreen(
-                onBangumiClick = { entity ->
-                    navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
-                },
-            )
-        }
-
-        composable(ManaRoutes.PROFILE) {
-            ProfileScreen()
-        }
-
-        composable(ManaRoutes.FEEDBACK) {
-            LegacyBridgeRoute(navController) {
-                it.startActivity(Intent(it, FeedbackActivity::class.java))
-            }
-        }
-
-        composable(
-            route = ManaRoutes.SEARCH,
-            arguments = listOf(
-                navArgument(ManaRoutes.ARG_QUERY) {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-            ),
-        ) { entry ->
-            val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
-            LegacyBridgeRoute(navController) { context ->
-                val intent = Intent(context, SearchResultActivity::class.java)
-                if (!query.isNullOrBlank()) {
-                    intent.action = Intent.ACTION_SEARCH
-                    intent.putExtra(SearchManager.QUERY, query)
-                }
-                context.startActivity(intent)
-            }
-        }
-
-        composable(
-            route = ManaRoutes.DETAIL,
-            arguments = listOf(
-                navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
-            ),
-        ) { entry ->
-            val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID)
-            LegacyDetailBridge(navController, bangumiId)
         }
     }
+}
+
+/** 把当前目的地的 `AnimatedContentScope` 下传，列表项与详情头图据此挂共享元素。 */
+@Composable
+private fun AnimatedContentScope.ProvideTransitionScope(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalManaAnimatedContentScope provides this) {
+        content()
+    }
+}
+
+/**
+ * 反馈页路由宿主（T4 把 `feedback` 并入 NavHost）。
+ *
+ * 页面渲染与提交契约完全来自 T5 的 [FeedbackScreen] / [FeedbackViewModel]；本函数只补上
+ * 「原因文案取资源 → 校验 → 提交 → 结果提示 / 返回」的宿主逻辑（与 `FeedbackActivity` 同口径）。
+ */
+@Composable
+private fun FeedbackRoute(
+    onBack: () -> Unit,
+    viewModel: FeedbackViewModel = hiltViewModel(),
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    fun submitFeedback() {
+        val reason = viewModel.uiState.value.reason
+        val reasonLabel = reason?.let { context.getString(it.labelRes()) }
+        val sendFromSuffix = context.getString(
+            R.string.compose_feedback_send_from,
+            context.getString(context.applicationInfo.labelRes),
+        )
+        val validationError = viewModel.validationError(reasonLabel, sendFromSuffix)
+        if (validationError != null) {
+            viewModel.onValidationFailed(validationError)
+            return
+        }
+        viewModel.buildMessage(reasonLabel)?.let { viewModel.sendFeedback(it) }
+        viewModel.markSubmitting()
+        scope.launch {
+            // 只关心终态；LaunchedEffect 的作用域在离开路由时取消，不残留观察者。
+            val result = viewModel.submit().asFlow().first { it.code != Status.LOADING }
+            when (result.code) {
+                Status.SUCCESS -> viewModel.onSubmitResult(success = true)
+                Status.ERROR -> viewModel.onSubmitResult(
+                    success = false,
+                    message = result.message ?: context.getString(R.string.compose_feedback_failed),
+                )
+
+                else -> Unit
+            }
+        }
+    }
+
+    FeedbackScreen(
+        state = state,
+        onReasonSelected = viewModel::selectReason,
+        onContentChanged = viewModel::onContentChanged,
+        onSubmit = ::submitFeedback,
+        onBack = onBack,
+        onMessageConsumed = viewModel::consumeMessage,
+        onSubmitted = onBack,
+    )
 }
 
 /** 旧节点配置读写与基线一致：`global` 私有 SP 的 `host` 键。 */
@@ -147,76 +247,10 @@ private fun hasConfiguredHost(context: Context): Boolean =
         .isNullOrBlank()
         .not()
 
-/**
- * 通用过渡桥：拉起旧 Activity 后立即出栈。
- *
- * `LaunchedEffect` 以 `navController` 为 key，进入该路由只跑一次；用户返回时不会重复拉起。
- */
-@Composable
-private fun LegacyBridgeRoute(
-    navController: NavHostController,
-    onStart: (Context) -> Unit,
-) {
-    val context = LocalContext.current
-    LaunchedEffect(navController) {
-        onStart(context)
-        navController.popBackStack()
-    }
-    BridgeSurface()
-}
-
-/**
- * `detail` 的过渡桥：旧 `BangumiDetailsActivity` 需要 `Parcelable` 的 [BangumiEntity]，
- * 而路由只能携带 id，因此按 id 从本地库取回实体再拉起（首页数据本就来自本地库）。
- *
- * 该桥只存在于 T2–T3；T4 用 Compose 详情页替换后整段删除。
- */
-@Composable
-private fun LegacyDetailBridge(
-    navController: NavHostController,
-    bangumiId: String?,
-) {
-    val context = LocalContext.current
-    val bridgeViewModel: LegacyDetailBridgeViewModel = hiltViewModel()
-    LaunchedEffect(bangumiId) {
-        val entity = bridgeViewModel.find(bangumiId)
-        if (entity != null) {
-            context.startActivity(
-                Intent(context, BangumiDetailsActivity::class.java).apply {
-                    putExtra(BangumiDetailsActivity.ARGS_ID_STR, entity)
-                },
-            )
-        }
-        navController.popBackStack()
-    }
-    BridgeSurface()
-}
-
-/** 过渡桥的占位背景：只铺主题色，不画加载态，避免跳旧页前闪一下。 */
-@Composable
-private fun BridgeSurface() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
-    )
-}
-
-/**
- * 过渡桥专用的最小 ViewModel：只负责按 id 从本地库取回实体（IO 线程）。
- *
- * 落位在本文件内是因为它只服务于 T2 的 `detail` 桥，T4 删除桥时一并删除，不污染业务包。
- */
-@HiltViewModel
-internal class LegacyDetailBridgeViewModel @Inject constructor(
-    private val bangumiDao: BangumiDao,
-) : ViewModel() {
-
-    suspend fun find(bangumiId: String?): BangumiEntity? {
-        val uuid = bangumiId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-            ?: return null
-        return withContext(Dispatchers.IO) {
-            runCatching { bangumiDao.queryById(uuid) }.getOrNull()
-        }
-    }
+/** 反馈原因 ⇒ 基线文案资源（与 `FeedbackScreen` 的私有映射同一组资源）。 */
+private fun FeedbackReason.labelRes(): Int = when (this) {
+    FeedbackReason.NO_AUDIO -> R.string.compose_feedback_reason_no_audio
+    FeedbackReason.NO_VIDEO -> R.string.compose_feedback_reason_no_video
+    FeedbackReason.NO_AV -> R.string.compose_feedback_reason_no_av
+    FeedbackReason.OTHER -> R.string.compose_feedback_reason_other
 }
