@@ -24,14 +24,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.BangumiDetailsActivity
 import me.sunzheng.mana.FeedbackActivity
-import me.sunzheng.mana.MyFavoritesActivity
-import me.sunzheng.mana.MySettingsActivity
 import me.sunzheng.mana.SearchResultActivity
 import me.sunzheng.mana.core.net.v2.database.BangumiDao
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
+import me.sunzheng.mana.ui.favorites.FavoritesScreen
 import me.sunzheng.mana.ui.home.HomeScreen
 import me.sunzheng.mana.ui.host.HostScreen
 import me.sunzheng.mana.ui.login.LoginScreen
+import me.sunzheng.mana.ui.profile.ProfileScreen
 import me.sunzheng.mana.utils.PreferenceManager
 import java.util.UUID
 import javax.inject.Inject
@@ -44,9 +44,9 @@ import javax.inject.Inject
  * - 门控：`login` · `host`（`host` 为对话框路由，节点未配置时自动弹出）；
  * - **`player` 与 `downloads` 不是路由**，终态仍是独立 Activity 宿主 + `startActivity`。
  *
- * T2 期间除 `home` 外的目标页面尚未迁移，因此 `favorites` / `profile` / `detail` / `search` /
- * `feedback` 一律注册为**过渡桥**：`LaunchedEffect` 内拉起旧 Activity 后立即 `popBackStack()`，
- * 保证本单可独立交付；各自对应的子任务完成时删除自己的桥（架构 7.5）。
+ * T3 已完成 `favorites` / `profile` 的 Compose 迁移，对应过渡桥已删除；`detail` / `search` /
+ * `feedback` 仍注册为**过渡桥**：`LaunchedEffect` 内拉起旧 Activity 后立即 `popBackStack()`，
+ * 各自对应的子任务（detail / search / feedback 均归 T4）完成时删除自己的桥（架构 7.5）。
  */
 @Composable
 fun ManaNavHost(
@@ -90,15 +90,15 @@ fun ManaNavHost(
         }
 
         composable(ManaRoutes.FAVORITES) {
-            LegacyBridgeRoute(navController) {
-                it.startActivity(Intent(it, MyFavoritesActivity::class.java))
-            }
+            FavoritesScreen(
+                onBangumiClick = { entity ->
+                    navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
+                },
+            )
         }
 
         composable(ManaRoutes.PROFILE) {
-            LegacyBridgeRoute(navController) {
-                it.startActivity(Intent(it, MySettingsActivity::class.java))
-            }
+            ProfileScreen()
         }
 
         composable(ManaRoutes.FEEDBACK) {

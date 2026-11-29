@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.engine.DownloadRepository
+import me.sunzheng.mana.download.storage.CompletedFileVerification
 import me.sunzheng.mana.download.storage.DownloadSpacePolicy
 import me.sunzheng.mana.download.storage.InsufficientStorageException
 import me.sunzheng.mana.download.storage.StorageHealth
@@ -68,11 +69,12 @@ class DownloadPathController private constructor(
         val onProceed: () -> Unit
     )
 
-    private data class PendingSelectionFlow(
-        val pendingPrecheck: PendingPrecheck?
-    )
+    /** 下载路径选择/异常自愈的唯一判定核心；Android 侧只负责执行它给出的 Decision。 */
+    private val stateMachine = DownloadPathStateMachine()
 
-    private var pendingSelectionFlow: PendingSelectionFlow? = null
+    /** 目录选择成功后需要续跑的下载预检（路径配置对话框直接打开时为 null）。 */
+    private var pendingPrecheck: PendingPrecheck? = null
+
     private var activeDialog: AlertDialog? = null
     private var activeJob: Job? = null
 
@@ -96,7 +98,8 @@ class DownloadPathController private constructor(
             activeJob?.cancel()
             activeJob = null
             dismissActiveDialog()
-            pendingSelectionFlow = null
+            pendingPrecheck = null
+            stateMachine.cancelSelection()
             owner.lifecycle.removeObserver(this)
         }
     }
@@ -121,8 +124,8 @@ class DownloadPathController private constructor(
                 .setSingleChoiceItems(items, checkedItem) { dialog, which ->
                     dialog.dismiss()
                     when (which) {
-                        0 -> resetToDefaultAndNotify(pendingPrecheck = null)
-                        1 -> beginCustomFolderSelection(pendingPrecheck = null)
+                        0 -> resetToDefaultAndNotify(precheck = null)
+                        1 -> beginCustomFolderSelection(precheck = null)
                     }
                 }
                 .setNegativeButton(R.string.download_cancel, null)
@@ -205,19 +208,27 @@ class DownloadPathController private constructor(
                 if (!host.isAlive()) {
                     return
                 }
-                try {
-                    DownloadSpacePolicy.checkPreflight(
+                when (
+                    val decision = DownloadPathStateMachine.decidePrecheck(
                         availableBytes = health.availableBytes,
                         knownRemainingBytes = knownRemainingBytes,
                         activePeersRemainingBytes = peersRemaining,
-                        migrationBytes = migrationBytes
+                        migrationBytes = migrationBytes,
                     )
-                } catch (e: InsufficientStorageException) {
-                    showInsufficientSpaceDialog(e)
-                    return
-                }
-                if (host.isAlive()) {
-                    onProceed()
+                ) {
+                    DownloadPathStateMachine.PrecheckDecision.Proceed -> {
+                        if (host.isAlive()) {
+                            onProceed()
+                        }
+                    }
+
+                    is DownloadPathStateMachine.PrecheckDecision.InsufficientSpace ->
+                        showInsufficientSpaceDialog(
+                            InsufficientStorageException(
+                                requiredBytes = decision.requiredBytes,
+                                availableBytes = decision.availableBytes,
+                            )
+                        )
                 }
             }
         }
@@ -225,56 +236,41 @@ class DownloadPathController private constructor(
 
     // ------------------------------------------------------------------ 权限与目录选择流程
 
-    private fun beginCustomFolderSelection(pendingPrecheck: PendingPrecheck?) {
+    private fun beginCustomFolderSelection(precheck: PendingPrecheck?) {
         if (!host.isAlive()) {
             return
         }
-        pendingSelectionFlow = PendingSelectionFlow(pendingPrecheck)
-        if (permissionGate.requiresLegacyRuntimeStoragePermission() &&
-            !permissionGate.hasLegacyRuntimeStoragePermissions()
-        ) {
-            permissionLauncher.launch(permissionGate.legacyRuntimeStoragePermissions())
-            return
-        }
-        launchDocumentTreePicker()
+        pendingPrecheck = precheck
+        handleDecision(
+            stateMachine.beginSelection(
+                requiresRuntimePermission = permissionGate.requiresLegacyRuntimeStoragePermission(),
+                hasRuntimePermission = permissionGate.hasLegacyRuntimeStoragePermissions(),
+            )
+        )
     }
 
     private fun onRuntimePermissionsResult(results: Map<String, Boolean>) {
         if (!host.isAlive()) {
-            pendingSelectionFlow = null
+            pendingPrecheck = null
+            stateMachine.cancelSelection()
             return
         }
         val permissions = permissionGate.legacyRuntimeStoragePermissions()
         val allGranted = permissionGate.hasLegacyRuntimeStoragePermissions() ||
             (results.isNotEmpty() && permissions.all { permission -> results[permission] == true })
-        if (allGranted) {
-            launchDocumentTreePicker()
-            return
-        }
-        val permanentlyDenied = permissions.any { permission ->
+        val permanentlyDenied = !allGranted && permissions.any { permission ->
             results[permission] != true && !host.shouldShowRequestPermissionRationale(permission)
         }
-        if (permanentlyDenied) {
-            showPermissionSettingsDialog()
-        } else {
-            pendingSelectionFlow = null
-            showToast(R.string.download_storage_permission_denied)
-        }
+        handleDecision(stateMachine.onRuntimePermissionResult(allGranted, permanentlyDenied))
     }
 
     private fun onReturnedFromAppSettings() {
-        val flow = pendingSelectionFlow ?: return
         if (!host.isAlive()) {
-            pendingSelectionFlow = null
+            pendingPrecheck = null
+            stateMachine.cancelSelection()
             return
         }
-        if (permissionGate.hasLegacyRuntimeStoragePermissions()) {
-            pendingSelectionFlow = flow
-            launchDocumentTreePicker()
-        } else {
-            pendingSelectionFlow = null
-            showToast(R.string.download_storage_permission_denied)
-        }
+        handleDecision(stateMachine.onSettingsReturned(permissionGate.hasLegacyRuntimeStoragePermissions()))
     }
 
     private fun launchDocumentTreePicker() {
@@ -282,7 +278,8 @@ class DownloadPathController private constructor(
         try {
             documentTreeLauncher.launch(initialUri)
         } catch (_: ActivityNotFoundException) {
-            pendingSelectionFlow = null
+            stateMachine.cancelSelection()
+            pendingPrecheck = null
             showToast(R.string.download_custom_path_picker_unavailable)
         }
     }
@@ -302,51 +299,35 @@ class DownloadPathController private constructor(
     }
 
     private fun onDocumentTreeSelected(treeUri: Uri?) {
-        val flow = pendingSelectionFlow
-        pendingSelectionFlow = null
         if (!host.isAlive()) {
+            pendingPrecheck = null
+            stateMachine.cancelSelection()
             return
         }
         if (treeUri == null) {
-            showToast(R.string.download_custom_path_canceled)
+            handleDecision(stateMachine.onDirectoryPicked(false))
+            return
+        }
+        if (stateMachine.onDirectoryPicked(true) == DownloadPathStateMachine.Decision.Ignored) {
+            // 非「等待目录」阶段（重复回调等），不重复提交路径。
             return
         }
         val scope = host.lifecycleScopeOrNull() ?: return
         activeJob?.cancel()
         activeJob = scope.launch {
-            val result = repository.selectCustomSafPath(treeUri)
+            val error = repository.selectCustomSafPath(treeUri).exceptionOrNull()
             if (!host.isAlive()) {
                 return@launch
             }
-            result.onSuccess {
-                onPathUpdated?.invoke()
-                val precheck = flow?.pendingPrecheck
-                if (precheck != null) {
-                    executePrecheck(precheck.tasksToStart, precheck.onProceed)
-                }
-            }.onFailure { error ->
-                val messageRes = when (error) {
-                    is StoragePermissionOrUnavailableException -> when (error.reason) {
-                        StorageIssueReason.RUNTIME_PERMISSION_DENIED ->
-                            R.string.download_storage_permission_denied
-
-                        StorageIssueReason.SAF_PERMISSION_REVOKED ->
-                            R.string.download_custom_path_not_authorized
-
-                        StorageIssueReason.NOT_WRITABLE,
-                        StorageIssueReason.DIRECTORY_MISSING,
-                        StorageIssueReason.MEDIA_UNMOUNTED ->
-                            R.string.download_custom_path_not_writable
-                    }
-
-                    else -> R.string.download_custom_path_not_writable
-                }
-                showToast(messageRes)
-            }
+            handleDecision(
+                stateMachine.onPathApplyResult(
+                    error?.let { DownloadPathStateMachine.pathApplyError(it) }
+                )
+            )
         }
     }
 
-    private fun resetToDefaultAndNotify(pendingPrecheck: PendingPrecheck?) {
+    private fun resetToDefaultAndNotify(precheck: PendingPrecheck?) {
         if (!host.isAlive()) {
             return
         }
@@ -358,8 +339,8 @@ class DownloadPathController private constructor(
                 return@launch
             }
             onPathUpdated?.invoke()
-            if (pendingPrecheck != null) {
-                executePrecheck(pendingPrecheck.tasksToStart, pendingPrecheck.onProceed)
+            if (precheck != null) {
+                executePrecheck(precheck.tasksToStart, precheck.onProceed)
             }
         }
     }
@@ -373,13 +354,15 @@ class DownloadPathController private constructor(
                 .setTitle(R.string.download_storage_permission_settings_title)
                 .setMessage(R.string.download_storage_permission_settings_message)
                 .setPositiveButton(R.string.download_storage_permission_go_settings) { _, _ ->
-                    launchAppSettings()
+                    handleDecision(stateMachine.beginAppSettings())
                 }
                 .setNegativeButton(R.string.download_cancel) { _, _ ->
-                    pendingSelectionFlow = null
+                    pendingPrecheck = null
+                    stateMachine.cancelSelection()
                 }
                 .setOnCancelListener {
-                    pendingSelectionFlow = null
+                    pendingPrecheck = null
+                    stateMachine.cancelSelection()
                 }
                 .create()
         )
@@ -394,7 +377,8 @@ class DownloadPathController private constructor(
         try {
             appSettingsLauncher.launch(intent)
         } catch (_: ActivityNotFoundException) {
-            pendingSelectionFlow = null
+            pendingPrecheck = null
+            stateMachine.cancelSelection()
             showToast(R.string.download_storage_permission_denied)
         }
     }
@@ -404,10 +388,12 @@ class DownloadPathController private constructor(
         pendingPrecheck: PendingPrecheck?
     ) {
         val context = host.contextOrNull() ?: return
-        val messageRes = if (isPermissionIssue(health.reason)) {
-            R.string.download_recovery_message_permission
-        } else {
-            R.string.download_recovery_message_missing_dir
+        val messageRes = when (DownloadPathStateMachine.recoveryMessage(health)) {
+            DownloadPathStateMachine.RecoveryMessage.PERMISSION ->
+                R.string.download_recovery_message_permission
+
+            DownloadPathStateMachine.RecoveryMessage.MISSING_DIRECTORY ->
+                R.string.download_recovery_message_missing_dir
         }
         showDialog(
             AlertDialog.Builder(context)
@@ -443,6 +429,74 @@ class DownloadPathController private constructor(
                 .setNegativeButton(R.string.download_cancel, null)
                 .create()
         )
+    }
+
+    // ------------------------------------------------------------------ 状态机 Decision 执行
+
+    /**
+     * 把纯状态机给出的 [DownloadPathStateMachine.Decision] 翻译成 Android 侧副作用。
+     *
+     * 所有分支判定都在状态机里，本方法只做「申请权限 / 拉起选择器 / 弹框 / 提示」这类宿主动作，
+     * 与 Compose 侧 `ui/download/DownloadPathUi` 共用同一份状态机。
+     */
+    private fun handleDecision(decision: DownloadPathStateMachine.Decision) {
+        when (decision) {
+            DownloadPathStateMachine.Decision.RequestRuntimePermission ->
+                permissionLauncher.launch(permissionGate.legacyRuntimeStoragePermissions())
+
+            DownloadPathStateMachine.Decision.LaunchDirectoryPicker -> launchDocumentTreePicker()
+
+            DownloadPathStateMachine.Decision.OpenAppSettings -> launchAppSettings()
+
+            DownloadPathStateMachine.Decision.ShowPermissionSettingsDialog ->
+                showPermissionSettingsDialog()
+
+            DownloadPathStateMachine.Decision.ShowPermissionDenied -> {
+                pendingPrecheck = null
+                showToast(R.string.download_storage_permission_denied)
+            }
+
+            DownloadPathStateMachine.Decision.ShowSelectionCanceled -> {
+                pendingPrecheck = null
+                showToast(R.string.download_custom_path_canceled)
+            }
+
+            DownloadPathStateMachine.Decision.ShowPickerUnavailable -> {
+                pendingPrecheck = null
+                showToast(R.string.download_custom_path_picker_unavailable)
+            }
+
+            is DownloadPathStateMachine.Decision.ShowPathApplyError -> {
+                pendingPrecheck = null
+                showToast(decision.error.messageRes())
+            }
+
+            DownloadPathStateMachine.Decision.Applied -> {
+                onPathUpdated?.invoke()
+                val precheck = pendingPrecheck
+                pendingPrecheck = null
+                val scope = if (precheck != null) host.lifecycleScopeOrNull() else null
+                if (precheck != null && scope != null) {
+                    scope.launch { executePrecheck(precheck.tasksToStart, precheck.onProceed) }
+                }
+            }
+
+            // ApplyDirectory 由 onDocumentTreeSelected 直接发起异步提交，Ignored 无需动作。
+            DownloadPathStateMachine.Decision.ApplyDirectory,
+            DownloadPathStateMachine.Decision.Ignored -> Unit
+        }
+    }
+
+    private fun DownloadPathStateMachine.PathApplyError.messageRes(): Int = when (this) {
+        DownloadPathStateMachine.PathApplyError.PERMISSION_DENIED ->
+            R.string.download_storage_permission_denied
+
+        DownloadPathStateMachine.PathApplyError.SAF_PERMISSION_REVOKED ->
+            R.string.download_custom_path_not_authorized
+
+        DownloadPathStateMachine.PathApplyError.NOT_WRITABLE,
+        DownloadPathStateMachine.PathApplyError.UNKNOWN ->
+            R.string.download_custom_path_not_writable
     }
 
     private fun showDialog(dialog: AlertDialog) {
@@ -552,28 +606,11 @@ class DownloadPathController private constructor(
         }
     }
 
-    private class PersistableOpenDocumentTreeContract : ActivityResultContracts.OpenDocumentTree() {
-        override fun createIntent(context: Context, input: Uri?): Intent {
-            return super.createIntent(context, input).apply {
-                addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && input != null) {
-                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
-                }
-            }
-        }
-    }
-
     companion object {
         private const val UNKNOWN_SPACE_PLACEHOLDER = "--"
 
         fun isPermissionIssue(reason: StorageIssueReason): Boolean =
-            reason == StorageIssueReason.RUNTIME_PERMISSION_DENIED ||
-                reason == StorageIssueReason.SAF_PERMISSION_REVOKED
+            DownloadPathStateMachine.isPermissionIssue(reason)
 
         fun isLowSpace(health: StorageHealth.Ready): Boolean =
             health.availableBytes in 0L until DownloadSpacePolicy.MIN_PREFLIGHT_FREE_BYTES
@@ -616,6 +653,215 @@ class DownloadPathController private constructor(
                         resolveDisplayLabel(context, health)
                     )
                 }
+            }
+    }
+}
+
+/**
+ * 可持久化的 SAF 目录选择契约（旧 `DownloadPathController` 私有实现提升为顶层，供 Compose 复用）。
+ *
+ * 必须带 `READ|WRITE|PERSISTABLE|PREFIX` 四个 flag，并在 API 26+ 带上初始目录，
+ * 否则选择结果拿不到跨进程持久授权或每次都要重新定位。
+ */
+internal class PersistableOpenDocumentTreeContract : ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context: Context, input: Uri?): Intent {
+        return super.createIntent(context, input).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && input != null) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
+            }
+        }
+    }
+}
+
+/**
+ * 下载路径选择与存储异常处置的**宿主无关状态机**（零 `android.*` 依赖）。
+ *
+ * 由 [DownloadPathController]（旧的 View 宿主）与 `ui/download/DownloadPathUi`（Compose 宿主）
+ * 共用：两边只负责执行 [Decision] 对应的系统调用，**所有分支判定只在这里发生**，
+ * 因此「不可写 / 空间不足 / 完整性校验失败」三类异常的处置可被纯 JVM 单测直接覆盖。
+ */
+internal class DownloadPathStateMachine {
+
+    /** 目录选择流程的阶段。 */
+    enum class Stage { IDLE, AWAITING_PERMISSION, AWAITING_DIRECTORY, AWAITING_SETTINGS, APPLYING }
+
+    /** 状态机对外下达的动作。 */
+    sealed interface Decision {
+        data object RequestRuntimePermission : Decision
+        data object LaunchDirectoryPicker : Decision
+        data object OpenAppSettings : Decision
+        data object ShowPermissionSettingsDialog : Decision
+        data object ShowPermissionDenied : Decision
+        data object ShowSelectionCanceled : Decision
+        data object ShowPickerUnavailable : Decision
+        data object ApplyDirectory : Decision
+        data object Applied : Decision
+        data object Ignored : Decision
+
+        data class ShowPathApplyError(val error: PathApplyError) : Decision
+    }
+
+    /** 提交自定义目录失败的归类，与旧实现的文案映射一一对应。 */
+    enum class PathApplyError { PERMISSION_DENIED, SAF_PERMISSION_REVOKED, NOT_WRITABLE, UNKNOWN }
+
+    /** 存储异常自愈对话框的两种文案。 */
+    enum class RecoveryMessage { PERMISSION, MISSING_DIRECTORY }
+
+    /** 存储水位预检结论。 */
+    sealed interface PrecheckDecision {
+        data object Proceed : PrecheckDecision
+
+        data class InsufficientSpace(val requiredBytes: Long, val availableBytes: Long) :
+            PrecheckDecision
+    }
+
+    /** 已完成文件完整性校验失败的两类结果（存储不可达不算完整性失败）。 */
+    enum class IntegrityIssue { FILE_DELETED, FILE_MODIFIED }
+
+    var stage: Stage = Stage.IDLE
+        private set
+
+    /** 开始一次「选择自定义目录」流程：API 23–29 先申请运行时存储权限，其余直接拉起目录选择器。 */
+    fun beginSelection(
+        requiresRuntimePermission: Boolean,
+        hasRuntimePermission: Boolean,
+    ): Decision {
+        if (requiresRuntimePermission && !hasRuntimePermission) {
+            stage = Stage.AWAITING_PERMISSION
+            return Decision.RequestRuntimePermission
+        }
+        stage = Stage.AWAITING_DIRECTORY
+        return Decision.LaunchDirectoryPicker
+    }
+
+    fun onRuntimePermissionResult(allGranted: Boolean, permanentlyDenied: Boolean): Decision {
+        if (stage != Stage.AWAITING_PERMISSION) {
+            return Decision.Ignored
+        }
+        if (allGranted) {
+            stage = Stage.AWAITING_DIRECTORY
+            return Decision.LaunchDirectoryPicker
+        }
+        stage = Stage.IDLE
+        return if (permanentlyDenied) {
+            Decision.ShowPermissionSettingsDialog
+        } else {
+            Decision.ShowPermissionDenied
+        }
+    }
+
+    /** 权限设置对话框点「前往设置」：把阶段推进到等待系统设置返回。 */
+    fun beginAppSettings(): Decision {
+        if (stage != Stage.IDLE) {
+            return Decision.Ignored
+        }
+        stage = Stage.AWAITING_SETTINGS
+        return Decision.OpenAppSettings
+    }
+
+    fun onSettingsReturned(granted: Boolean): Decision {
+        if (stage != Stage.AWAITING_SETTINGS) {
+            return Decision.Ignored
+        }
+        if (granted) {
+            stage = Stage.AWAITING_DIRECTORY
+            return Decision.LaunchDirectoryPicker
+        }
+        stage = Stage.IDLE
+        return Decision.ShowPermissionDenied
+    }
+
+    fun onDirectoryPicked(picked: Boolean): Decision {
+        if (stage != Stage.AWAITING_DIRECTORY) {
+            return Decision.Ignored
+        }
+        if (!picked) {
+            stage = Stage.IDLE
+            return Decision.ShowSelectionCanceled
+        }
+        stage = Stage.APPLYING
+        return Decision.ApplyDirectory
+    }
+
+    fun onPathApplyResult(error: PathApplyError?): Decision {
+        if (stage != Stage.APPLYING) {
+            return Decision.Ignored
+        }
+        stage = Stage.IDLE
+        return if (error == null) Decision.Applied else Decision.ShowPathApplyError(error)
+    }
+
+    /** 流程被取消（宿主销毁 / 拉起选择器失败）。 */
+    fun cancelSelection() {
+        stage = Stage.IDLE
+    }
+
+    companion object {
+
+        /** 权限类异常（重新授权）还是目录缺失类异常（重选 / 切回默认）。 */
+        fun recoveryMessage(health: StorageHealth.Invalid): RecoveryMessage =
+            if (isPermissionIssue(health.reason)) {
+                RecoveryMessage.PERMISSION
+            } else {
+                RecoveryMessage.MISSING_DIRECTORY
+            }
+
+        fun isPermissionIssue(reason: StorageIssueReason): Boolean =
+            reason == StorageIssueReason.RUNTIME_PERMISSION_DENIED ||
+                reason == StorageIssueReason.SAF_PERMISSION_REVOKED
+
+        /**
+         * 存储水位预检：判定复用 [DownloadSpacePolicy.checkPreflight]，**不重写策略语义**。
+         */
+        fun decidePrecheck(
+            availableBytes: Long,
+            knownRemainingBytes: Long,
+            activePeersRemainingBytes: Long,
+            migrationBytes: Long = 0L,
+        ): PrecheckDecision =
+            try {
+                DownloadSpacePolicy.checkPreflight(
+                    availableBytes = availableBytes,
+                    knownRemainingBytes = knownRemainingBytes,
+                    activePeersRemainingBytes = activePeersRemainingBytes,
+                    migrationBytes = migrationBytes,
+                )
+                PrecheckDecision.Proceed
+            } catch (error: InsufficientStorageException) {
+                PrecheckDecision.InsufficientSpace(
+                    requiredBytes = error.requiredBytes,
+                    availableBytes = error.availableBytes,
+                )
+            }
+
+        /** 提交自定义目录的异常归类（文案映射见 `DownloadPathController` / `DownloadPathUi`）。 */
+        fun pathApplyError(error: Throwable): PathApplyError =
+            when (error) {
+                is StoragePermissionOrUnavailableException -> when (error.reason) {
+                    StorageIssueReason.RUNTIME_PERMISSION_DENIED -> PathApplyError.PERMISSION_DENIED
+                    StorageIssueReason.SAF_PERMISSION_REVOKED -> PathApplyError.SAF_PERMISSION_REVOKED
+                    StorageIssueReason.NOT_WRITABLE,
+                    StorageIssueReason.DIRECTORY_MISSING,
+                    StorageIssueReason.MEDIA_UNMOUNTED -> PathApplyError.NOT_WRITABLE
+                }
+
+                else -> PathApplyError.UNKNOWN
+            }
+
+        /** 完整性校验失败归类：`Valid` 与「存储暂不可达」不归为完整性失败。 */
+        fun integrityIssue(verification: CompletedFileVerification): IntegrityIssue? =
+            when (verification) {
+                is CompletedFileVerification.Valid,
+                is CompletedFileVerification.StorageUnavailable -> null
+
+                CompletedFileVerification.DeletedExternally -> IntegrityIssue.FILE_DELETED
+                CompletedFileVerification.ModifiedExternally -> IntegrityIssue.FILE_MODIFIED
             }
     }
 }

@@ -1,0 +1,338 @@
+package me.sunzheng.mana.ui.profile
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.sunzheng.mana.R
+import me.sunzheng.mana.download.storage.StorageHealth
+import me.sunzheng.mana.download.ui.DownloadManagerActivity
+import me.sunzheng.mana.download.ui.DownloadPathController
+import me.sunzheng.mana.ui.download.DownloadPathDialogHost
+import me.sunzheng.mana.ui.download.DownloadPermissionUi
+import me.sunzheng.mana.ui.download.rememberDownloadPathController
+
+/** 「我的」页仪器测试锚点（8 项设置 + 下载管理 + 登出）。 */
+object ProfileTestTags {
+    const val CONTENT = "mana-profile-content"
+
+    const val AUTO_PLAY = "mana-profile-autoplay"
+    const val JA_FIRST = "mana-profile-ja-first"
+    const val BACKGROUND_PLAYBACK = "mana-profile-background-playback"
+    const val FLOATING_WINDOW = "mana-profile-floating-window"
+    const val DOWNLOAD_CONCURRENCY = "mana-profile-download-concurrency"
+    const val DOWNLOAD_PATH = "mana-profile-download-path"
+    const val DOWNLOAD_MANAGER = "mana-profile-download-manager"
+    const val THEME = "mana-profile-theme"
+    const val CURRENT_NODE = "mana-profile-current-node"
+    const val LOGOUT = "mana-profile-logout"
+}
+
+/**
+ * 「我的」页（对位 `MySettingsActivity` + `res/xml/pref_settings.xml` 全 8 项）。
+ *
+ * 顺序与基线一致：自动播放、优先显示日语、允许后台播放、后台小窗播放、最大同时下载数、
+ * 下载保存路径、深色主题、当前节点；其后是「下载管理」行与「登出」项（架构 7.4）。
+ *
+ * 顶栏由 [me.sunzheng.mana.ui.MainScaffold] 统一提供，本页不自带 Toolbar。
+ */
+@Composable
+fun ProfileScreen(
+    viewModel: ProfileViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val downloadPathController = rememberDownloadPathController(
+        gateway = viewModel.downloadGateway,
+        onPathUpdated = viewModel::refreshDownloadPath,
+    )
+
+    // 悬浮窗授权：授权成功 → 打开小窗；失败 → 保持关闭并提示（文案取基线）。
+    val overlayPermissionFlow = DownloadPermissionUi.rememberOverlayPermissionFlow { granted ->
+        if (granted) {
+            viewModel.confirmFloatingWindowEnabled()
+        } else {
+            viewModel.dismissOverlayPermissionRequest()
+            Toast.makeText(
+                context,
+                R.string.floating_window_permission_denied,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    val notificationPermissionRequester = DownloadPermissionUi.rememberNotificationPermissionRequester()
+
+    // 回到前台重读设置：节点可能在播放页变更、并发数可能在下载管理页变更、悬浮窗权限可能被撤销。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+    }
+
+    var showThemeDialog by rememberSaveable { mutableStateOf(false) }
+    var showConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
+
+    DownloadPathDialogHost(controller = downloadPathController)
+
+    ProfileContent(
+        state = state,
+        onAutoPlayChange = viewModel::setAutoPlay,
+        onJaFirstChange = viewModel::setJaFirst,
+        onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
+        onFloatingWindowChange = viewModel::requestFloatingWindowToggle,
+        onConcurrencyClick = { showConcurrencyDialog = true },
+        onPathClick = {
+            when (val health = state.storageHealth) {
+                is StorageHealth.Invalid -> downloadPathController.showRecoveryDialog(health)
+                else -> downloadPathController.showPathConfigDialog()
+            }
+        },
+        onDownloadManagerClick = {
+            // 通知权限与旧下载管理页同权限同语义，只是把引导提前到入口点击时。
+            notificationPermissionRequester()
+            context.startActivity(Intent(context, DownloadManagerActivity::class.java))
+        },
+        onThemeClick = { showThemeDialog = true },
+        onLogoutClick = viewModel::logout,
+    )
+
+    if (showThemeDialog) {
+        ProfileThemeDialog(
+            options = state.themeOptions,
+            selectedMode = state.themeMode,
+            onSelect = { mode ->
+                viewModel.setThemeMode(mode)
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false },
+        )
+    }
+
+    if (showConcurrencyDialog) {
+        ProfileConcurrencyDialog(
+            current = state.downloadConcurrency,
+            onSelect = { value ->
+                viewModel.setDownloadConcurrency(value)
+                showConcurrencyDialog = false
+            },
+            onDismiss = { showConcurrencyDialog = false },
+        )
+    }
+
+    if (state.pendingOverlayPermission) {
+        DownloadPermissionUi.OverlayPermissionDialog(
+            onGoToSettings = {
+                // 先收起引导，等待系统设置返回后的复检结果。
+                viewModel.dismissOverlayPermissionRequest()
+                overlayPermissionFlow.request()
+            },
+            onDismiss = viewModel::dismissOverlayPermissionRequest,
+        )
+    }
+}
+
+/**
+ * 纯展示的「我的」页内容：不持有 ViewModel，可被仪器测试直接组合（无需 Hilt）。
+ */
+@Composable
+internal fun ProfileContent(
+    state: ProfileUiState,
+    onAutoPlayChange: (Boolean) -> Unit = {},
+    onJaFirstChange: (Boolean) -> Unit = {},
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    onFloatingWindowChange: (Boolean) -> Unit = {},
+    onConcurrencyClick: () -> Unit = {},
+    onPathClick: () -> Unit = {},
+    onDownloadManagerClick: () -> Unit = {},
+    onThemeClick: () -> Unit = {},
+    onLogoutClick: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val pathSummary = state.storageHealth
+        ?.let { health -> DownloadPathController.formatSettingsSummary(context, health) }
+        ?: stringResource(R.string.compose_profile_download_path_summary_loading)
+    val themeSummary = state.themeOptions.firstOrNull { it.mode == state.themeMode }?.label
+        ?: stringResource(R.string.title_theme)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .testTag(ProfileTestTags.CONTENT),
+    ) {
+        SwitchRow(
+            tag = ProfileTestTags.AUTO_PLAY,
+            title = stringResource(R.string.pref_title_autoplay),
+            summary = stringResource(R.string.pref_description_auto_play),
+            checked = state.autoPlay,
+            onCheckedChange = onAutoPlayChange,
+        )
+        SwitchRow(
+            tag = ProfileTestTags.JA_FIRST,
+            title = stringResource(R.string.pref_title_ja_first),
+            summary = stringResource(R.string.pref_description_ja_first_display),
+            checked = state.jaFirst,
+            onCheckedChange = onJaFirstChange,
+        )
+        SwitchRow(
+            tag = ProfileTestTags.BACKGROUND_PLAYBACK,
+            title = stringResource(R.string.pref_title_background_playback),
+            summary = stringResource(R.string.pref_description_background_playback),
+            checked = state.backgroundPlayback,
+            onCheckedChange = onBackgroundPlaybackChange,
+        )
+        SwitchRow(
+            tag = ProfileTestTags.FLOATING_WINDOW,
+            title = stringResource(R.string.pref_title_floating_window),
+            summary = stringResource(R.string.pref_description_floating_window),
+            checked = state.floatingWindow,
+            // 依赖禁用：后台播放关闭时整行不可操作（基线 `android:dependency`）。
+            enabled = state.floatingWindowEnabled,
+            onCheckedChange = onFloatingWindowChange,
+        )
+        ActionRow(
+            tag = ProfileTestTags.DOWNLOAD_CONCURRENCY,
+            title = stringResource(R.string.pref_title_download_concurrency),
+            summary = stringResource(
+                R.string.download_concurrency_summary,
+                state.downloadConcurrency,
+            ),
+            onClick = onConcurrencyClick,
+        )
+        ActionRow(
+            tag = ProfileTestTags.DOWNLOAD_PATH,
+            title = stringResource(R.string.pref_title_download_path),
+            summary = pathSummary,
+            onClick = onPathClick,
+        )
+        ActionRow(
+            tag = ProfileTestTags.DOWNLOAD_MANAGER,
+            title = stringResource(R.string.title_download_manager),
+            summary = stringResource(R.string.compose_profile_download_manager_summary),
+            onClick = onDownloadManagerClick,
+        )
+        ActionRow(
+            tag = ProfileTestTags.THEME,
+            title = stringResource(R.string.title_theme),
+            summary = themeSummary,
+            onClick = onThemeClick,
+        )
+        ReadOnlyRow(
+            tag = ProfileTestTags.CURRENT_NODE,
+            title = stringResource(R.string.pref_title_current_node),
+            summary = state.currentNodeSummary,
+        )
+        HorizontalDivider()
+        ActionRow(
+            tag = ProfileTestTags.LOGOUT,
+            title = stringResource(R.string.title_logout),
+            summary = null,
+            onClick = onLogoutClick,
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    tag: String,
+    title: String,
+    summary: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
+        headlineContent = { Text(text = title) },
+        supportingContent = summary?.let {
+            {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
+            )
+        },
+    )
+}
+
+@Composable
+private fun ActionRow(
+    tag: String,
+    title: String,
+    summary: String?,
+    onClick: () -> Unit,
+) {
+    ListItem(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag)
+            .clickable(onClick = onClick),
+        headlineContent = { Text(text = title) },
+        supportingContent = summary?.let {
+            {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReadOnlyRow(
+    tag: String,
+    title: String,
+    summary: String,
+) {
+    ListItem(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag),
+        headlineContent = { Text(text = title) },
+        supportingContent = {
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
