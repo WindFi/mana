@@ -1,28 +1,26 @@
 package me.sunzheng.mana.ui.bangumi
 
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.download.model.DownloadStatus
@@ -132,13 +130,16 @@ fun EpisodeDownloadIndicator(
 ) {
     val visuals = downloadIndicatorVisuals(status, downloadedBytes, totalBytes)
     val description = stringResource(visuals.contentDescriptionRes)
-    val clickAction by rememberUpdatedState(onClick)
-    val clickEnabled by rememberUpdatedState(enabled)
-    // 用 pointerInput 处理点击，而不是 `Modifier.clickable`：后者会把触摸范围扩到
-    // ViewConfiguration 的 48dp 最小触摸目标，无障碍节点 bounds（touchBoundsInRoot）随之
-    // 变成 48dp，与 TC-056 要求的 40dp 不符。这里保持 40dp 的布局与触摸范围，
-    // 同时用 semantics 的 onClick 保留无障碍点击动作。
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides BUTTON_SIZE) {
+    // 无障碍节点 bounds 取 `touchBoundsInRoot`，带 `onClick` 的节点会被扩到
+    // `ViewConfiguration.minimumTouchTargetSize`（默认 48dp）。TC-056 要求节点就是 40dp，
+    // 因此在本按钮外层把该值显式设为 40dp；其余 ViewConfiguration 参数全部委托给宿主。
+    val baseViewConfiguration = LocalViewConfiguration.current
+    val compactViewConfiguration = remember(baseViewConfiguration) {
+        object : ViewConfiguration by baseViewConfiguration {
+            override val minimumTouchTargetSize: DpSize = DpSize(BUTTON_SIZE, BUTTON_SIZE)
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides compactViewConfiguration) {
         Box(
             modifier = modifier
                 .size(BUTTON_SIZE)
@@ -146,23 +147,8 @@ fun EpisodeDownloadIndicator(
                 .semantics {
                     contentDescription = description
                     role = Role.Button
-                    if (!clickEnabled) {
-                        disabled()
-                    }
-                    onClick(label = null) {
-                        if (clickEnabled) {
-                            clickAction()
-                            true
-                        } else {
-                            false
-                        }
-                    }
                 }
-                .pointerInput(enabled) {
-                    if (enabled) {
-                        detectTapGestures { clickAction() }
-                    }
-                },
+                .clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             if (visuals.showRing) {
