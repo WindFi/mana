@@ -1,10 +1,10 @@
 package me.sunzheng.mana.ui.bangumi
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -12,6 +12,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.download.model.DownloadStatus
@@ -120,11 +124,19 @@ fun EpisodeDownloadIndicator(
     enabled: Boolean = true,
 ) {
     val visuals = downloadIndicatorVisuals(status, downloadedBytes, totalBytes)
+    val description = stringResource(visuals.contentDescriptionRes)
     Box(
         modifier = modifier
-            // 详情选集行尾的下载按钮与基线 `btn_episode_download` 同为 40dp。
+            // 详情选集行尾的下载按钮与基线 `btn_episode_download` 同为 40dp（TC-056）。
+            // 语义节点必须落在这个 40dp 容器上：QA 以 `content-desc` 节点的 bounds 判定尺寸，
+            // 若把描述留在内部 24dp 图标上会被测成 24dp。
             .size(40.dp)
-            .testTag(EpisodeDownloadIndicatorTestTags.INDICATOR),
+            .testTag(EpisodeDownloadIndicatorTestTags.INDICATOR)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            }
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (visuals.showRing) {
@@ -144,16 +156,12 @@ fun EpisodeDownloadIndicator(
                 )
             }
         }
-        IconButton(
-            onClick = onClick,
-            enabled = enabled,
-        ) {
-            Icon(
-                painter = painterResource(visuals.iconRes),
-                contentDescription = stringResource(visuals.contentDescriptionRes),
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-        }
+        Icon(
+            painter = painterResource(visuals.iconRes),
+            // 描述已上移到 40dp 容器，图标本身只做装饰。
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
