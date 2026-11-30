@@ -5,8 +5,6 @@ import android.content.SharedPreferences.OnSharedPreferenceChangeListener
 import android.os.Build
 import androidx.core.os.LocaleListCompat
 import androidx.multidex.MultiDexApplication
-import com.bumptech.glide.Glide
-import com.bumptech.glide.MemoryCategory
 import dagger.hilt.android.HiltAndroidApp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
@@ -32,7 +30,6 @@ class App : MultiDexApplication() {
 
     override fun onCreate() {
         super.onCreate()
-        Glide.get(this).setMemoryCategory(MemoryCategory.NORMAL)
         initGlobalPreferences()
 
         var m = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this@App)

@@ -24,17 +24,22 @@ import me.sunzheng.mana.utils.PreferenceManager
 class HostFragment : Fragment() {
     lateinit var sharedPreferences: SharedPreferences
 
-    val binding: FragmentHostdialogBinding by lazy {
-        FragmentHostdialogBinding.inflate(layoutInflater)
-    }
+    private var _binding: FragmentHostdialogBinding? = null
+    private val binding: FragmentHostdialogBinding get() = _binding!!
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        _binding = FragmentHostdialogBinding.inflate(layoutInflater)
         return binding.root
     }
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         sharedPreferences = requireActivity().getSharedPreferences(

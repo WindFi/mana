@@ -9,25 +9,37 @@ import me.sunzheng.mana.databinding.FragmentEmptyBinding
 import me.sunzheng.mana.databinding.FragmentLoadingBinding
 
 class EmptyFragment : Fragment() {
-    lateinit var binding: FragmentEmptyBinding
+    private var _binding: FragmentEmptyBinding? = null
+    private val binding: FragmentEmptyBinding get() = _binding!!
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = FragmentEmptyBinding.inflate(inflater)
+        _binding = FragmentEmptyBinding.inflate(inflater)
         return binding.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
     }
 }
 
 class LoadingFragment : Fragment() {
-    lateinit var binding: FragmentLoadingBinding
+    private var _binding: FragmentLoadingBinding? = null
+    private val binding: FragmentLoadingBinding get() = _binding!!
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = FragmentLoadingBinding.inflate(inflater)
+        _binding = FragmentLoadingBinding.inflate(inflater)
         return binding.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
     }
 }

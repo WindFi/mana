@@ -8,7 +8,6 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.AdapterView.OnItemSelectedListener
 import androidx.appcompat.app.AppCompatActivity
-import androidx.databinding.DataBindingUtil
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.databinding.ActivityMyFavioursBinding
@@ -28,7 +27,7 @@ class MyFavoritesActivity @Inject constructor() : AppCompatActivity() {
     }
 
     val binding: ActivityMyFavioursBinding by lazy {
-        DataBindingUtil.setContentView(this, R.layout.activity_my_faviours)
+        ActivityMyFavioursBinding.inflate(layoutInflater).also { setContentView(it.root) }
     }
     val preference: SharedPreferences by lazy {
         PreferenceManager.getDefaultSharedPreferences(this)

@@ -16,7 +16,6 @@ import androidx.appcompat.graphics.drawable.DrawerArrowDrawable
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.isVisible
-import androidx.databinding.DataBindingUtil
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.RecyclerView
@@ -27,10 +26,11 @@ import me.sunzheng.mana.FavoriteCompact
 import me.sunzheng.mana.R
 import me.sunzheng.mana.VideoPlayerActivity
 import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.core.net.v2.database.BangumiAndFavorites
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
-import me.sunzheng.mana.core.net.v2.loadUrl
+import me.sunzheng.mana.ui.image.loadUrl
 import me.sunzheng.mana.core.net.v2.showToast
 import me.sunzheng.mana.databinding.FragmentBangumidetailsBinding
 import me.sunzheng.mana.download.engine.DownloadRepository
@@ -60,7 +60,8 @@ class BangumiDetailsFragment : Fragment() {
     var mRecyclerView: RecyclerView? = null
     var sharedPreferences: SharedPreferences? = null
 
-    lateinit var binding: FragmentBangumidetailsBinding
+    private var _binding: FragmentBangumidetailsBinding? = null
+    private val binding: FragmentBangumidetailsBinding get() = _binding!!
 
     @Inject
     lateinit var downloadRepository: DownloadRepository
@@ -75,6 +76,8 @@ class BangumiDetailsFragment : Fragment() {
     var isJaFirst: Boolean = false
 
     private var bangumiEntity: BangumiEntity? = null
+    private var bangumiAndFavorite: BangumiAndFavorites? = null
+    private var episodeCount: Int = 0
     private var downloadTasks: Map<UUID, DownloadTaskEntity> = emptyMap()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -83,13 +86,11 @@ class BangumiDetailsFragment : Fragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = DataBindingUtil.inflate(
+        _binding = FragmentBangumidetailsBinding.inflate(
             layoutInflater,
-            R.layout.fragment_bangumidetails,
             container,
             false
         )
-        binding.lifecycleOwner = this
         return binding.root
     }
 
@@ -127,7 +128,8 @@ class BangumiDetailsFragment : Fragment() {
             binding.progressbar.isVisible = result.code == Status.LOADING
             when (result.code) {
                 Status.SUCCESS -> {
-                    binding.episodeModels = result.data
+                    episodeCount = result.data?.size ?: 0
+                    renderEpisodeLabel()
                     val adapter = ensureAdapter()
                     adapter.submitList(result.data?.sortedBy { episode -> episode.episodeEntity.episodeNo }
                         ?.reversed())
@@ -142,7 +144,8 @@ class BangumiDetailsFragment : Fragment() {
                 }
 
                 Status.LOADING -> {
-                    binding.episodeModels = result.data
+                    episodeCount = result.data?.size ?: 0
+                    renderEpisodeLabel()
                     val adapter = ensureAdapter()
                     adapter.submitList(result.data)
                     adapter.submitDownloadTasks(downloadTasks)
@@ -165,6 +168,7 @@ class BangumiDetailsFragment : Fragment() {
     override fun onDestroyView() {
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroyView()
+        _binding = null
     }
 
     private fun ensureAdapter(): EpisodeAdapter {
@@ -226,12 +230,8 @@ class BangumiDetailsFragment : Fragment() {
     private fun fetchFavriouteState(id: UUID) {
         viewModel.queryBangumiAndFavorite(id)
             .observe(viewLifecycleOwner) { dataView ->
-                binding.bangumiModel = dataView
-                dataView?.run {
-                    binding.bangumiModel?.run {
-                        setFavouriteStatus(dataView.state.status)
-                    }
-                }
+                renderBangumiModel(dataView)
+                dataView?.run { setFavouriteStatus(state.status) }
             }
     }
 
@@ -297,14 +297,15 @@ class BangumiDetailsFragment : Fragment() {
                 } else if (item.itemId == R.id.pop_abanoned) {
                     status = 5
                 }
+                val model = bangumiAndFavorite ?: return@OnMenuItemClickListener true
                 viewModel.updateBangumiFavoriteState(
-                    binding.bangumiModel!!.entity.id,
+                    model.entity.id,
                     status
                 ).observe(viewLifecycleOwner) {
                     binding.progressbar.isVisible = it.code == Status.LOADING
                     when (it.code) {
                         Status.SUCCESS -> {
-                            binding.bangumiModel?.state?.status = status
+                            model.state.status = status
                             setFavouriteStatus(status)
                         }
 
@@ -313,7 +314,7 @@ class BangumiDetailsFragment : Fragment() {
                         }
 
                         Status.ERROR -> {
-                            setFavouriteStatus(binding.bangumiModel?.state?.status ?: 0)
+                            setFavouriteStatus(model.state.status)
                         }
                     }
                 }
@@ -322,6 +323,27 @@ class BangumiDetailsFragment : Fragment() {
             popupMenu.show()
         }
         binding.recyclerView.isNestedScrollingEnabled = false
+    }
+
+    /**
+     * 迁移前由布局绑定表达式设置标题 / 中文名 / 简介；现在集中手动渲染，保持同一取值语义。
+     */
+    private fun renderBangumiModel(model: BangumiAndFavorites?) {
+        bangumiAndFavorite = model
+        model ?: return
+        binding.toolbar.title = model.entity.name
+        binding.bangumidetailsNameTextview.text = model.entity.nameCn
+        binding.bangumidetailsSummaryTextview.text = model.entity.summary
+        renderEpisodeLabel()
+    }
+
+    private fun renderEpisodeLabel() {
+        val model = bangumiAndFavorite ?: return
+        binding.bangumidetailsEpisodeLabelTextview.text = getString(
+            R.string.title_episode_textview,
+            episodeCount,
+            model.entity.eps
+        )
     }
 
     fun setOriginName(day: Int, etc: CharSequence) {

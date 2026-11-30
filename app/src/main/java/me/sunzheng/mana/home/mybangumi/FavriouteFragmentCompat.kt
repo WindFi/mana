@@ -32,16 +32,30 @@ class FavriouteFragmentCompat @Inject constructor() : Fragment() {
         }
     }
 
-    lateinit var binding: FragmentFavoriteCompatBinding
+    private var _binding: FragmentFavoriteCompatBinding? = null
+    private val binding: FragmentFavoriteCompatBinding get() = _binding!!
     val viewModel: MyFavoriteViewModel by activityViewModels()
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = FragmentFavoriteCompatBinding.inflate(inflater)
-        binding.lifecycleOwner = this
+        _binding = FragmentFavoriteCompatBinding.inflate(inflater)
         return binding.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
+    }
+
+    /**
+     * 迁移前由布局绑定式子赋值 adapter；现在显式绑定，
+     * 并在有 adapter 后隐藏顶部进度条（与迁移前 `adapter != null ? GONE : VISIBLE` 一致）。
+     */
+    private fun setAdapter(adapter: OnAirItemRecyclerViewAdapter) {
+        binding.recyclerview.adapter = adapter
+        binding.progressbar.isVisible = false
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -59,34 +73,28 @@ class FavriouteFragmentCompat @Inject constructor() : Fragment() {
                         binding.textview.isVisible = it.data.isNullOrEmpty()
 
                         it.data?.map { it.entity }?.run {
-//                            if (binding.adapter == null)
-                                binding.adapter =
-                                OnAirItemRecyclerViewAdapter(this) { v, _, _, m ->
-                                    if (m is BangumiEntity)
-                                        BangumiDetailsActivity.newInstance(
-                                            requireActivity(),
-                                            m,
-                                            v.findViewById(R.id.item_album)
-                                        )
-//                                } else {
-//                                var adapter = binding.adapter
-//                                adapter?.mValues?.addAll(this)
-//                                adapter?.notifyDataSetChanged()
-                            }
-                        }
-
-                    }
-
-                    Status.LOADING -> {
-                        it.data?.map { it.entity }?.run {
-                            binding.adapter = OnAirItemRecyclerViewAdapter(this) { v, _, _, m ->
+                            setAdapter(OnAirItemRecyclerViewAdapter(this) { v, _, _, m ->
                                 if (m is BangumiEntity)
                                     BangumiDetailsActivity.newInstance(
                                         requireActivity(),
                                         m,
                                         v.findViewById(R.id.item_album)
                                     )
-                            }
+                            })
+                        }
+
+                    }
+
+                    Status.LOADING -> {
+                        it.data?.map { it.entity }?.run {
+                            setAdapter(OnAirItemRecyclerViewAdapter(this) { v, _, _, m ->
+                                if (m is BangumiEntity)
+                                    BangumiDetailsActivity.newInstance(
+                                        requireActivity(),
+                                        m,
+                                        v.findViewById(R.id.item_album)
+                                    )
+                            })
                         }
                     }
 

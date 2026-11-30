@@ -23,7 +23,7 @@ import javax.inject.Inject
  *
  * 本单仍由独立 Activity 承载（架构 12 / 拆解 T5 第 4 条）：路由并入 `ManaNavHost` 是 T4 的事，
  * 本单**不修改** `ManaNavHost.kt`。页面结构、提交契约、错误预填与 Snackbar 行为均与迁移前一致，
- * 只是渲染层从 `activity_feedback` 的 DataBinding 换成了 [FeedbackScreen]。
+ * 只是渲染层从 `activity_feedback` 的 XML 布局换成了 [FeedbackScreen]。
  */
 @AndroidEntryPoint
 class FeedbackActivity @Inject constructor() : AppCompatActivity() {

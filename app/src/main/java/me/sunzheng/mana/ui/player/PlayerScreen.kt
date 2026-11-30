@@ -162,7 +162,7 @@ fun PlayerScreen(
 /**
  * 视频表面：`AndroidView(PlayerView)`。
  *
- * 与迁移前的差异只有「谁持有 View 引用」：以前是 Fragment 的 DataBinding 字段，
+ * 与迁移前的差异只有「谁持有 View 引用」：以前是 Fragment 的 XML 布局绑定字段，
  * 现在是 Compose 工厂 + [PlayerSurfaceHost]。`useController = false`，控制条由 Compose
  * 绘制；触摸事件原样交给宿主上的 `GestureHandler`，不引入第二套手势实现。
  */

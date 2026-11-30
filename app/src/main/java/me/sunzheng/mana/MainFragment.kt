@@ -48,7 +48,8 @@ class MainFragment : Fragment(),
 
 
     var isJaFirst = false
-    lateinit var binding: FragmentMainBinding
+    private var _binding: FragmentMainBinding? = null
+    private val binding: FragmentMainBinding get() = _binding!!
 
     val viewModel by activityViewModels<AccountViewModel>()
 
@@ -60,7 +61,7 @@ class MainFragment : Fragment(),
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = FragmentMainBinding.inflate(inflater)
+        _binding = FragmentMainBinding.inflate(inflater)
         return binding.root
     }
 
@@ -83,6 +84,11 @@ class MainFragment : Fragment(),
     fun setData(datas: List<AnnounceModel>) {
 //        if (binding.mainView.mainAnnounceRecyclerview != null) binding.mainView.mainAnnounceRecyclerview.adapter =
 //            MainActivity.AnnouceAdapter(datas)
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -237,89 +243,4 @@ class MainFragment : Fragment(),
             else -> false
         }
     }
-
-    /**
-     * Created by Sun on 2018/3/12.
-     */
-//    inner class AnnouceAdapter(var values: List<AnnounceModel>?) :
-//        RecyclerView.Adapter<AnnouceAdapter.ViewHolder>() {
-//        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-//            val view = LayoutInflater.from(parent.context)
-//                .inflate(R.layout.item_announce_recyclerview, parent, false)
-//            return ViewHolder(view)
-//        }
-//
-//        override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-//            val item = values!![position]
-//            val requestManager = Glide.with(holder.itemView.context)
-//            var request: RequestBuilder<*>? = null
-//            val host = holder.itemView.context.getSharedPreferences(
-//                PreferenceManager.Global.STR_SP_NAME,
-//                MODE_PRIVATE
-//            )
-//                .getString(PreferenceManager.Global.STR_KEY_HOST, "")
-//            if (item.position == 1) {
-//                holder.itemView.setOnClickListener {
-//                    val typedValue = TypedValue()
-//                    val a =
-//                        obtainStyledAttributes(typedValue.data, intArrayOf(R.attr.colorPrimary))
-//                    val color = a.getColor(0, 0)
-//                    a.recycle()
-//                    //                        see: https://stackoverflow.com/questions/27611173/how-to-get-accent-color-programmatically/28777489?utm_medium=organic&utm_source=google_rich_qa&utm_campaign=google_rich_qa
-//                    val builder = CustomTabsIntent.Builder()
-//                    builder.setToolbarColor(color)
-//                    builder.setShowTitle(true)
-//                    val intent = builder.build()
-//                    intent.launchUrl(this@MainFragment, Uri.parse(item.content))
-//                }
-//                if (!TextUtils.isEmpty(HostUtil.makeUp(host, item.image_url))) {
-//                    request = requestManager.load(item.image_url)
-//                } else {
-//                    Log.e("remote error", "id:item.getId()" + "\timage_url is null")
-//                }
-//            } else if (item.position == 2) {
-//                holder.mTextView
-//                holder.itemView.setOnClickListener {
-////                    BangumiDetailsActivity.newInstance(
-////                        this@MainActivity,
-////                        item.bangumi.id.toString(),
-////                        item.bangumi.image,
-////                        if (isJaFirst) item.bangumi.name else item.bangumi.nameCn,
-////                        holder.mImageView
-////                    )
-//                }
-//                if (item.bangumi.coverImage != null && !TextUtils.isEmpty(item.bangumi.coverImage.dominantColor)
-//                    && item.bangumi.coverImage.dominantColor.matches(RegexUtils.ColorPattern.toRegex())
-//                ) {
-//                    request =
-//                        requestManager.load(HostUtil.makeUp(host, item.bangumi.coverImage.url))
-//                    val options =
-//                        RequestOptions().placeholder(ColorDrawable(Color.parseColor(item.bangumi.coverImage.dominantColor)))
-//                    request.apply(options)
-//                } else {
-//                }
-//            }
-//            request?.into(holder.mImageView)
-//            if (item.bangumi != null) {
-//                holder.mTextView.text =
-//                    if (isJaFirst) item.bangumi.name else item.bangumi.nameCn
-//            }
-//            holder.mTextView.visibility =
-//                if (item.bangumi == null) View.INVISIBLE else View.VISIBLE
-//        }
-//
-//        override fun getItemCount(): Int {
-//            return if (values == null) 0 else values!!.size
-//        }
-//
-//        inner class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-//            var mImageView: ImageView
-//            var mTextView: TextView
-//
-//            init {
-//                mImageView = itemView.findViewById(R.id.item_album)
-//                mTextView = itemView.findViewById(R.id.item_title_textview)
-//            }
-//        }
-//    }
 }

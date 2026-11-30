@@ -39,7 +39,7 @@ object HostUtil {
     /**
      * Appends an ImageKit transformation (`tr=w-..,h-..`) to [url] when it is hosted on ImageKit.
      *
-     * The returned url is used as the Glide model, so it also becomes the cache key: the same
+     * The returned url is used as the image loader model, so it also becomes the cache key: the same
      * asset requested at two different sizes is cached (and transformed by ImageKit) separately.
      *
      * @param width  target width in px, <= 0 when unknown.

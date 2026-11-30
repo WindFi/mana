@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
-import androidx.databinding.DataBindingUtil
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.account.AccountViewModel
 import me.sunzheng.mana.account.auth.SessionStateHolder
@@ -19,7 +18,7 @@ import javax.inject.Inject
  * T6 会把 LAUNCHER 移交 `MainActivity`、会话判定并入 `MainActivity` + `login` 路由，
  * 此后本 Activity 不再被任何入口调用（方案 B 下由 T7 改写后留在 `main`）。
  *
- * 本单保持既有布局与 DataBinding 不动（[ActivityLoginBinding] 只用于过渡期的启动底色），
+ * 本 Activity 只把既有布局当作过渡期的启动底色（[ActivityLoginBinding] 已改为 ViewBinding），
  * 登录 / 节点配置 UI 已迁到 Compose 的 `login` / `host` 路由。
  */
 @AndroidEntryPoint
@@ -39,8 +38,8 @@ class LoginActivity @Inject constructor() : AppCompatActivity() {
         // 这样 utils/App 不用认识 account（T6 随 LAUNCHER 一并移交 MainActivity）。
         SessionExitCoordinator.install(application, sessionState)
         WindowCompat.enableEdgeToEdge(window)
-        // 过渡期保留既有布局与 DataBinding（不改 XML），只作为启动底色，真正 UI 在 MainActivity。
-        DataBindingUtil.setContentView<ActivityLoginBinding>(this, R.layout.activity_login)
+        // 过渡期保留既有布局，只作为启动底色，真正 UI 在 MainActivity。
+        setContentView(ActivityLoginBinding.inflate(layoutInflater).root)
         viewModel.isLoginLiveData.observe(this) { isLoggedIn -> forward(isLoggedIn) }
         viewModel.checkIsLogin(this)
     }

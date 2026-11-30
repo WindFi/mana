@@ -10,7 +10,6 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.isVisible
-import androidx.databinding.DataBindingUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import dagger.hilt.android.AndroidEntryPoint
@@ -29,7 +28,7 @@ class SearchResultActivity : AppCompatActivity() {
 
     val viewModel by viewModels<SearchViewModel>()
     val binding: ActivitySearchResultBinding by lazy {
-        DataBindingUtil.setContentView(this, R.layout.activity_search_result)
+        ActivitySearchResultBinding.inflate(layoutInflater).also { setContentView(it.root) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
