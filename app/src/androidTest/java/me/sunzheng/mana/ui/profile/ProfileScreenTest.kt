@@ -33,7 +33,7 @@ import org.junit.runner.RunWith
  * 1. 收藏六项筛选的**文案与顺序**必须与基线 `favorite_status_values_ontitle` 一致
  *    （「看过」在「在看」之前）；
  * 2. 深浅模式项数随 API 分化：API 24–28 两项、API 29+ 三项（含「跟随系统」），
- *    且主题项在设置页内联以单选项呈现、点击即生效，不弹 dialog，不硬编码第三项（TC-004）。
+ *    且主题项在设置页横向以选择按钮呈现、点选即生效，不弹 dialog，不硬编码第三项（TC-004）。
  */
 @RunWith(AndroidJUnit4::class)
 class ProfileScreenTest {
@@ -113,7 +113,7 @@ class ProfileScreenTest {
     }
 
     @Test
-    fun themeSectionRendersExactlyTheProvidedRadioOptions() {
+    fun themeSectionRendersExactlyTheProvidedOptions() {
         val controller = ThemeModeModule.provideThemeModeController(context)
         var selectedMode by mutableStateOf(ThemeMode.LIGHT)
         composeRule.setContent {
@@ -128,7 +128,7 @@ class ProfileScreenTest {
             }
         }
 
-        // 主题项直接以单选项呈现：每项都可见、可点，且没有 dialog 遮罩。
+        // 主题项横向以选择按钮呈现：每项都可见、可点，且没有 dialog 遮罩。
         controller.options.forEachIndexed { index, option ->
             composeRule.onNodeWithTag(ProfileTestTags.themeOption(index))
                 .performScrollTo()

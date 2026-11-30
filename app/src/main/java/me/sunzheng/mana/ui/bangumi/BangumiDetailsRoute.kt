@@ -1,6 +1,5 @@
 package me.sunzheng.mana.ui.bangumi
 
-import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,7 +17,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.sunzheng.mana.R
 import me.sunzheng.mana.VideoPlayerActivity
 import me.sunzheng.mana.download.model.DownloadStatus
-import me.sunzheng.mana.download.ui.DownloadManagerActivity
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.bangumi.BangumiDetailsUiState
 import me.sunzheng.mana.home.bangumi.BangumiDetailsViewModel
@@ -60,8 +58,6 @@ internal object BangumiPreviewCache {
  *
  * - 下载对话框**复用** T3 的 `DownloadPathUi` / `DownloadPermissionUi`，本文件不复制任何
  *   路径判定、权限判定或自愈策略；
- * - 「下载管理」是从「我的」页移来的次入口：只 `startActivity(DownloadManagerActivity)`，
- *   不改变通知 `PendingIntent` 契约；
  * - 播放仍由 `VideoPlayerActivity` 宿主承载（架构 12 节，未变）。
  */
 @Composable
@@ -158,9 +154,6 @@ fun BangumiDetailsRoute(
         state = displayState,
         jaFirst = jaFirst,
         onBack = onBack,
-        onDownloadManagerClick = {
-            context.startActivity(Intent(context, DownloadManagerActivity::class.java))
-        },
         onFavoriteStatusChange = viewModel::selectFavoriteStatus,
         onSummaryToggle = viewModel::toggleSummaryExpanded,
         onRetry = viewModel::retry,

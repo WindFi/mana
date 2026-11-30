@@ -53,7 +53,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +72,6 @@ import me.sunzheng.mana.utils.PreferenceManager
 /** 详情页 UI 测试锚点。 */
 object BangumiDetailsTestTags {
     const val CONTENT = "mana-detail-content"
-    const val DOWNLOAD_MANAGER = "mana-detail-download-manager"
     const val FAVORITE = "mana-detail-favorite"
     const val SUMMARY_TOGGLE = "mana-detail-summary-toggle"
     const val EPISODES = "mana-detail-episodes"
@@ -100,7 +98,6 @@ fun BangumiDetailsScreen(
     state: BangumiDetailsUiState,
     jaFirst: Boolean,
     onBack: () -> Unit,
-    onDownloadManagerClick: () -> Unit,
     onFavoriteStatusChange: (Int) -> Unit,
     onSummaryToggle: () -> Unit,
     onRetry: () -> Unit,
@@ -141,7 +138,7 @@ fun BangumiDetailsScreen(
     val collapseFraction = if (maxCollapsePx > 0f) collapsePx / maxCollapsePx else 1f
     val bannerHeight = BANNER_HEIGHT - with(density) { collapsePx.toDp() }
     val bannerUrl = remember(host, bangumi?.image, bangumi?.cover, bangumi?.coverImage?.url) {
-        (bangumi?.coverImage?.url ?: bangumi?.image ?: bangumi?.cover)
+        (bangumi?.image ?: bangumi?.coverImage?.url)
             ?.takeIf { it.isNotBlank() }
             ?.let { HostUtil.makeUp(host, it) }
     }
@@ -207,7 +204,6 @@ fun BangumiDetailsScreen(
             title = title,
             collapsedFraction = collapseFraction,
             onBack = onBack,
-            onDownloadManagerClick = onDownloadManagerClick,
         )
 
         SnackbarHost(
@@ -264,23 +260,21 @@ private fun DetailBanner(
 }
 
 /**
- * 钉在 banner 上的标题栏：始终可见，随 banner 收起逐渐从透明过渡到主题 surface。
- * 未收起时文字 / 图标为白色（压在头图上），收起后切回主题前景色。
+ * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到旧版 `contentScrim` 的主色。
+ * 标题与图标保持白色，和旧 `CollapsingToolbarLayout` + `Toolbar` 的 overlay 表现一致。
  */
 @Composable
 private fun DetailTopBar(
     title: String,
     collapsedFraction: Float,
     onBack: () -> Unit,
-    onDownloadManagerClick: () -> Unit,
 ) {
     val fraction = collapsedFraction.coerceIn(0f, 1f)
-    val surface = MaterialTheme.colorScheme.surface
-    val foreground = lerp(Color.White, MaterialTheme.colorScheme.onSurface, fraction)
+    val scrim = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(lerp(Color.Transparent, surface, fraction))
+            .background(lerp(Color.Transparent, scrim, fraction))
             .statusBarsPadding()
             .height(TOP_BAR_HEIGHT)
             .padding(horizontal = 4.dp),
@@ -290,12 +284,12 @@ private fun DetailTopBar(
             Icon(
                 imageVector = DetailBackIcon,
                 contentDescription = stringResource(R.string.compose_detail_back),
-                tint = foreground,
+                tint = Color.White,
             )
         }
         Text(
             text = title,
-            color = foreground,
+            color = Color.White,
             style = MaterialTheme.typography.titleLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -303,16 +297,6 @@ private fun DetailTopBar(
                 .weight(1f)
                 .padding(horizontal = 8.dp),
         )
-        IconButton(
-            onClick = onDownloadManagerClick,
-            modifier = Modifier.testTag(BangumiDetailsTestTags.DOWNLOAD_MANAGER),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_menu_download_24dp),
-                contentDescription = stringResource(R.string.title_download_manager),
-                tint = foreground,
-            )
-        }
     }
 }
 
@@ -333,7 +317,7 @@ private fun BangumiHeader(
         ).getString(PreferenceManager.Global.STR_KEY_HOST, "")
     }
     val coverUrl = remember(host, bangumi.image, bangumi.cover, bangumi.coverImage?.url) {
-        (bangumi.coverImage?.url ?: bangumi.image ?: bangumi.cover)
+        (bangumi.image ?: bangumi.coverImage?.url)
             ?.takeIf { it.isNotBlank() }
             ?.let { HostUtil.makeUp(host, it) }
     }
@@ -468,7 +452,8 @@ private fun SummarySection(
 ) {
     if (summary.isBlank()) return
     var hasOverflow by remember(summary) { mutableStateOf(false) }
-    Column(
+    val showToggle = hasOverflow || expanded
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
@@ -478,12 +463,18 @@ private fun SummarySection(
             style = MaterialTheme.typography.bodyMedium,
             maxLines = if (expanded) Int.MAX_VALUE else SUMMARY_COLLAPSED_LINES,
             overflow = TextOverflow.Ellipsis,
+            // 给右上角按钮留位，展开后按钮仍在同一位置（TC-054）。
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = if (showToggle) SUMMARY_TOGGLE_WIDTH else 0.dp),
             onTextLayout = { result -> hasOverflow = result.hasVisualOverflow },
         )
-        if (hasOverflow || expanded) {
+        if (showToggle) {
             TextButton(
                 onClick = onToggle,
-                modifier = Modifier.testTag(BangumiDetailsTestTags.SUMMARY_TOGGLE),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag(BangumiDetailsTestTags.SUMMARY_TOGGLE),
             ) {
                 Text(
                     text = stringResource(
@@ -532,4 +523,5 @@ private val TOP_BAR_HEIGHT = 56.dp
 private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
+private val SUMMARY_TOGGLE_WIDTH = 72.dp
 private const val PARALLAX_FACTOR = 0.5f

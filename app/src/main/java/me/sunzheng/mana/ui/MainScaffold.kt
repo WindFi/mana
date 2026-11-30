@@ -132,6 +132,7 @@ fun MainScaffold(
                     ManaTopAppBar(
                         title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
                         modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                        brandContainer = true,
                         primaryAction = if (currentRoute == ManaRoutes.HOME) {
                             {
                                 IconButton(

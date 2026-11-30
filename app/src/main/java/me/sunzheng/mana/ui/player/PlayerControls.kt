@@ -5,8 +5,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,10 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -51,6 +55,7 @@ import me.sunzheng.mana.videoplayer.gesture.GestureMath
 object PlayerTestTags {
     const val TOP_BAR = "mana-player-top-bar"
     const val BOTTOM_BAR = "mana-player-bottom-bar"
+    const val PROGRESS_BAR = "mana-player-progress-bar"
     const val EPISODE_PANEL = "mana-player-episode-panel"
     const val GESTURE_OVERLAY = "mana-player-gesture-overlay"
     const val GESTURE_VALUE = "mana-player-gesture-value"
@@ -200,21 +205,14 @@ fun PlayerBottomBar(
             .background(PlayerBarBackground)
             .testTag(PlayerTestTags.BOTTOM_BAR),
     ) {
-        // 第一行：进度条独占（旧 `DefaultTimeBar` 高度 13dp）。
-        Slider(
-            value = fraction,
-            onValueChange = {
-                onDragFractionChange(it)
-                onSeekPreview((it * duration).toLong())
-            },
-            onValueChangeFinished = {
-                val target = (fraction * duration).toLong()
-                onSeekFinished(target)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(24.dp)
-                .padding(horizontal = 8.dp),
+        // 第一行：进度条独占，控件高度 13dp（旧 `DefaultTimeBar`）；
+        // 可见轨道 4dp，不能用 Material3 Slider 的粗轨道（TC-068）。
+        PlayerProgressBar(
+            fraction = fraction,
+            durationMs = duration,
+            onDragFractionChange = onDragFractionChange,
+            onSeekPreview = onSeekPreview,
+            onSeekFinished = onSeekFinished,
         )
         // 第二行：左播放/暂停，右时间。
         Row(
@@ -246,6 +244,77 @@ fun PlayerBottomBar(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
+    }
+}
+
+/**
+ * 播放页底部进度条：13dp 高的控件内画 4dp 轨道 + 10dp 拖拽圆点，对位旧 `DefaultTimeBar`。
+ *
+ * 用 pointerInput 处理点击 / 拖动；拖动时实时回调预览，松手一次性提交 seek。
+ */
+@Composable
+private fun PlayerProgressBar(
+    fraction: Float,
+    durationMs: Long,
+    onDragFractionChange: (Float) -> Unit,
+    onSeekPreview: (Long) -> Unit,
+    onSeekFinished: (Long) -> Unit,
+) {
+    val playedColor = MaterialTheme.colorScheme.primary
+    val unplayedColor = Color.DarkGray
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(PROGRESS_BAR_HEIGHT)
+            .testTag(PlayerTestTags.PROGRESS_BAR)
+            .pointerInput(durationMs) {
+                if (durationMs <= 0L) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun fractionAt(x: Float): Float =
+                        if (size.width <= 0) 0f else (x / size.width).coerceIn(0f, 1f)
+
+                    var lastFraction = fractionAt(down.position.x)
+                    onDragFractionChange(lastFraction)
+                    onSeekPreview((lastFraction * durationMs).toLong())
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        lastFraction = fractionAt(change.position.x)
+                        onDragFractionChange(lastFraction)
+                        onSeekPreview((lastFraction * durationMs).toLong())
+                        change.consume()
+                    }
+                    onSeekFinished((lastFraction * durationMs).toLong())
+                }
+            },
+    ) {
+        val centerY = size.height / 2f
+        val trackHeight = 4.dp.toPx()
+        drawLine(
+            color = unplayedColor,
+            start = Offset(0f, centerY),
+            end = Offset(size.width, centerY),
+            strokeWidth = trackHeight,
+        )
+        val playedWidth = (size.width * fraction.coerceIn(0f, 1f))
+        drawLine(
+            color = playedColor,
+            start = Offset(0f, centerY),
+            end = Offset(playedWidth, centerY),
+            strokeWidth = trackHeight,
+        )
+        val thumbRadius = 5.dp.toPx()
+        drawCircle(
+            color = playedColor,
+            radius = thumbRadius,
+            center = Offset(
+                x = (playedWidth - thumbRadius).coerceIn(thumbRadius, size.width - thumbRadius),
+                y = centerY,
+            ),
+        )
     }
 }
 
@@ -594,3 +663,4 @@ private val PlayerCloseIcon: ImageVector by lazy {
 
 private val PANEL_WIDTH = 240.dp
 private val EPISODE_COVER_HEIGHT = 128.dp
+private val PROGRESS_BAR_HEIGHT = 13.dp

@@ -9,6 +9,7 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import me.sunzheng.mana.ui.theme.LocalManaDarkTheme
 
 /**
  * 全 App 唯一的统一顶栏（Q2）。
@@ -17,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
  * - [navigationIcon] 供二级页放返回按钮；
  * - 操作位刻意拆成 [primaryAction] / [secondaryAction] 两个槽位，**结构上上限为 2**，
  *   避免某页多放一个图标把顶栏撑高造成视觉跳变。
+ * - [brandContainer] 供三个一级页使用：浅色主题下底色为旧版红 `#E62117`，深色仍用 surface。
  */
 @Composable
 fun ManaTopAppBar(
@@ -26,7 +28,20 @@ fun ManaTopAppBar(
     primaryAction: (@Composable () -> Unit)? = null,
     secondaryAction: (@Composable () -> Unit)? = null,
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    brandContainer: Boolean = false,
 ) {
+    val darkTheme = LocalManaDarkTheme.current
+    val useBrandContainer = brandContainer && !darkTheme
+    val containerColor = if (useBrandContainer) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val contentColor = if (useBrandContainer) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     TopAppBar(
         title = {
             AnimatedContent(
@@ -56,8 +71,15 @@ fun ManaTopAppBar(
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = containerColor,
+            scrolledContainerColor = if (useBrandContainer) {
+                containerColor
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+            navigationIconContentColor = contentColor,
+            titleContentColor = contentColor,
+            actionIconContentColor = contentColor,
         ),
         scrollBehavior = scrollBehavior,
     )

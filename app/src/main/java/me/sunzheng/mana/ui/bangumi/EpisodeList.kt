@@ -1,6 +1,5 @@
 package me.sunzheng.mana.ui.bangumi
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +41,7 @@ import me.sunzheng.mana.utils.HostUtil
  * - 单列纵向列表，每行左侧 128×96dp 封面、右侧集号 / 标题 / 放送日，行尾 40dp 下载按钮；
  * - 列表按 `episodeNo` **倒序**，最新集在最上方（TC-056，顺序反了判失败）；
  * - 未放送集取消点击并隐藏下载按钮，**不置灰**；
- * - 封面底部 3dp 观看进度条；「看过态」与「当前集」保留基线的高亮语义；
+ * - 封面底部 3dp 观看进度条；「看过态」与「当前集」只用底色区分，不画红色描边框（TC-056）；
  * - 封面空 URL / 未加载完成时由 [ManaImage] 显示同尺寸占位块（TC-010）。
  */
 @Composable
@@ -131,11 +130,6 @@ private fun EpisodeRow(
             disabledContainerColor = containerColor,
             disabledContentColor = contentColor,
         ),
-        border = if (episode.isCurrent) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        },
     ) {
         Row(
             modifier = Modifier

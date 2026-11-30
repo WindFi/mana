@@ -16,9 +16,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +66,9 @@ val ManaDarkColorScheme: ColorScheme = darkColorScheme(
     onTertiaryContainer = Color(0xFFFBDD9D),
     surfaceTint = Color(0xFFFFB4A8),
 )
+
+/** 当前是否处于深色主题；供需要区分深浅色的品牌组件（如一级页 AppBar）读取。 */
+val LocalManaDarkTheme = staticCompositionLocalOf { false }
 
 /** Expressive 字阶（emphasized 系列）已内置于 Material 3 的默认 [Typography]。 */
 val ManaTypography: Typography = Typography()
@@ -184,13 +189,15 @@ fun ManaTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = ManaTypography,
-        shapes = ManaShapes,
-        motionScheme = motionScheme,
-        content = content,
-    )
+    CompositionLocalProvider(LocalManaDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = ManaTypography,
+            shapes = ManaShapes,
+            motionScheme = motionScheme,
+            content = content,
+        )
+    }
 }
 
 /** 与 [ThemeModeController] 联动的重载：宿主只需注入 controller，即可获得同帧切换。 */

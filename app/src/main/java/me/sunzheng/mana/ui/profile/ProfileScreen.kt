@@ -4,18 +4,17 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,12 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -255,7 +252,7 @@ internal fun ProfileContent(
 }
 
 /**
- * 深浅模式单选项（TC-004）：直接内联在设置页，点击即生效，不弹 dialog / 遮罩。
+ * 深浅模式横向选择按钮（TC-004 v1.4）：直接内联在设置页，点选即生效，不弹 dialog / 遮罩。
  *
  * 选项来自 `ThemeModeController.options`（API 24–28 两项、API 29+ 三项），本组件只按顺序渲染，
  * 不硬编码第三项；选中项摘要同步显示在标题行。
@@ -279,30 +276,27 @@ private fun ThemeSection(
                 )
             },
         )
-        Column(modifier = Modifier.selectableGroup()) {
+        // TC-004 v1.4：横向选择按钮，点选即生效；选项数仍随 API 由 controller 过滤。
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        ) {
             options.forEachIndexed { index, option ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(ProfileTestTags.themeOption(index))
-                        .selectable(
-                            selected = option.mode == selectedMode,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(option.mode) },
+                SegmentedButton(
+                    selected = option.mode == selectedMode,
+                    onClick = { onSelect(option.mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    modifier = Modifier.testTag(ProfileTestTags.themeOption(index)),
+                    label = {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        .padding(start = 20.dp, top = 4.dp, bottom = 4.dp, end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = option.mode == selectedMode,
-                        onClick = null,
-                    )
-                    Text(
-                        text = option.label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
+                    },
+                )
             }
         }
     }
