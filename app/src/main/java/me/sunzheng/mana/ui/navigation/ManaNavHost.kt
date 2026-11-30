@@ -14,6 +14,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -199,14 +200,22 @@ private fun FeedbackRoute(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // 文案统一走 stringResource：Compose 内不通过 LocalContext 查资源
+    // (lint: LocalContextGetResourceValueCall)。
+    val sendFromSuffix = stringResource(
+        R.string.compose_feedback_send_from,
+        stringResource(context.applicationInfo.labelRes),
+    )
+    val feedbackFailedText = stringResource(R.string.compose_feedback_failed)
+    val reasonLabels = mapOf(
+        FeedbackReason.NO_AUDIO to stringResource(R.string.compose_feedback_reason_no_audio),
+        FeedbackReason.NO_VIDEO to stringResource(R.string.compose_feedback_reason_no_video),
+        FeedbackReason.NO_AV to stringResource(R.string.compose_feedback_reason_no_av),
+        FeedbackReason.OTHER to stringResource(R.string.compose_feedback_reason_other),
+    )
 
     fun submitFeedback() {
-        val reason = viewModel.uiState.value.reason
-        val reasonLabel = reason?.let { context.getString(it.labelRes()) }
-        val sendFromSuffix = context.getString(
-            R.string.compose_feedback_send_from,
-            context.getString(context.applicationInfo.labelRes),
-        )
+        val reasonLabel = viewModel.uiState.value.reason?.let { reasonLabels[it] }
         val validationError = viewModel.validationError(reasonLabel, sendFromSuffix)
         if (validationError != null) {
             viewModel.onValidationFailed(validationError)
@@ -221,7 +230,7 @@ private fun FeedbackRoute(
                 Status.SUCCESS -> viewModel.onSubmitResult(success = true)
                 Status.ERROR -> viewModel.onSubmitResult(
                     success = false,
-                    message = result.message ?: context.getString(R.string.compose_feedback_failed),
+                    message = result.message ?: feedbackFailedText,
                 )
 
                 else -> Unit
@@ -246,11 +255,3 @@ private fun hasConfiguredHost(context: Context): Boolean =
         .getString(PreferenceManager.Global.STR_KEY_HOST, "")
         .isNullOrBlank()
         .not()
-
-/** 反馈原因 ⇒ 基线文案资源（与 `FeedbackScreen` 的私有映射同一组资源）。 */
-private fun FeedbackReason.labelRes(): Int = when (this) {
-    FeedbackReason.NO_AUDIO -> R.string.compose_feedback_reason_no_audio
-    FeedbackReason.NO_VIDEO -> R.string.compose_feedback_reason_no_video
-    FeedbackReason.NO_AV -> R.string.compose_feedback_reason_no_av
-    FeedbackReason.OTHER -> R.string.compose_feedback_reason_other
-}

@@ -14,7 +14,7 @@
     <string name="hint_fragment_login_username">アカウント名</string>
     <string name="hint_fragment_login_password">パスワード</string>
     <string name="title_fragment_login_button">ログイン</string>
-    <string name="title_episode_textview">エピソード( %1$s / %2$s )</string>
+    <string name="title_episode_textview">エピソード( %1$d / %2$d )</string>
     <string name="episode_template">第 %1$s 話</string>
     <string name="title_activity_favorites">プレイリスト</string>
     <string name="title_action_video_list">エピソードリスト</string>
@@ -202,4 +202,17 @@
     <!-- T6：ダウンロード管理ページ -->
     <string name="compose_download_back">戻る</string>
     <string name="compose_download_actions">その他の操作</string>
+
+    <!-- T1 / T4：ステータス・詳細・検索ページの追加文言 -->
+    <string name="mana_state_retry">再試行</string>
+    <string name="compose_detail_back">戻る</string>
+    <string name="compose_detail_favorite">お気に入り状態</string>
+    <string name="compose_detail_summary_expand">もっと見る</string>
+    <string name="compose_detail_summary_collapse">折りたたむ</string>
+    <string name="compose_detail_load_failed">詳細の読み込みに失敗しました。再試行してください。</string>
+    <string name="compose_detail_not_aired">未放送</string>
+    <string name="compose_search_back">戻る</string>
+    <string name="compose_search_clear">クリア</string>
+    <string name="compose_search_history_title">検索履歴</string>
+    <string name="compose_search_end">これ以上の結果はありません</string>
 </resources>
