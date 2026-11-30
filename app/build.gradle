@@ -81,6 +81,7 @@ dependencies {
     implementation platform(deps.compose.bom)
     implementation deps.compose.ui
     implementation deps.compose.material3
+    implementation deps.compose.icons_extended
     implementation deps.compose.activity
     implementation deps.compose.navigation
     implementation deps.compose.lifecycle_runtime

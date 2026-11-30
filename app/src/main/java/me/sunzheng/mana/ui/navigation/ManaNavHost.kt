@@ -111,7 +111,14 @@ fun ManaNavHost(
                 }
 
                 composable(ManaRoutes.HOST) {
-                    HostScreen(onConfirmed = { navController.popBackStack() })
+                    HostScreen(
+                        onConfirmed = {
+                            // 从登录页进入时返回登录页；登出后 HOST 是起始页，则进入账户页。
+                            if (!navController.popBackStack()) {
+                                navController.navigate(ManaRoutes.LOGIN)
+                            }
+                        },
+                    )
                 }
 
                 composable(ManaRoutes.FAVORITES) {

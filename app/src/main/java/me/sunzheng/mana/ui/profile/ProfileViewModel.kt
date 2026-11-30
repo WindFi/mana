@@ -31,6 +31,7 @@ import me.sunzheng.mana.account.auth.SessionOrigin
 import me.sunzheng.mana.core.net.v2.routing.RoutingPreferences
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.ui.download.DownloadPathGateway
+import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ThemeModeController
 import me.sunzheng.mana.ui.theme.ThemeOption
 import me.sunzheng.mana.utils.PreferenceManager as ManaPreferenceManager
@@ -391,7 +392,9 @@ class DefaultProfileSessionActions @Inject constructor(
         )
         sessionLogout.clearSession(origin)
         context.startActivity(
+            // TC-122：确认退出后回到 Host 设置页，而不是登录页。
             MainActivity.intentFor(context, loggedIn = false)
+                .putExtra(MainActivity.EXTRA_START_ROUTE, ManaRoutes.HOST)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
     }

@@ -215,4 +215,7 @@
     <string name="compose_search_clear">クリア</string>
     <string name="compose_search_history_title">検索履歴</string>
     <string name="compose_search_end">これ以上の結果はありません</string>
+    <string name="password_show">パスワードを表示</string>
+    <string name="password_hide">パスワードを隠す</string>
+    <string name="logout_confirm_message">このアカウントからログアウトしますか？</string>
 </resources>

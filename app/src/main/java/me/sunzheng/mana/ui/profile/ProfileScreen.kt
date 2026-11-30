@@ -102,6 +102,7 @@ fun ProfileScreen(
     }
 
     var showConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
+    var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
 
     DownloadPathDialogHost(controller = downloadPathController)
 
@@ -124,8 +125,18 @@ fun ProfileScreen(
             context.startActivity(Intent(context, DownloadManagerActivity::class.java))
         },
         onThemeModeChange = viewModel::setThemeMode,
-        onLogoutClick = viewModel::logout,
+        onLogoutClick = { showLogoutDialog = true },
     )
+
+    if (showLogoutDialog) {
+        ProfileLogoutDialog(
+            onConfirm = {
+                showLogoutDialog = false
+                viewModel.logout()
+            },
+            onDismiss = { showLogoutDialog = false },
+        )
+    }
 
     if (showConcurrencyDialog) {
         ProfileConcurrencyDialog(

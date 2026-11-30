@@ -108,6 +108,7 @@ def compose = [:]
 compose.bom = "androidx.compose:compose-bom:$versions.compose_bom"
 compose.ui = "androidx.compose.ui:ui"
 compose.material3 = "androidx.compose.material3:material3:$versions.compose_material3"
+compose.icons_extended = "androidx.compose.material:material-icons-extended"
 compose.activity = "androidx.activity:activity-compose:$versions.compose_activity"
 compose.navigation = "androidx.navigation:navigation-compose:$versions.compose_navigation"
 compose.lifecycle_runtime = "androidx.lifecycle:lifecycle-runtime-compose:$versions.compose_lifecycle"

@@ -378,4 +378,7 @@
     <!-- T6：下载管理页 -->
     <string name="compose_download_back">Back</string>
     <string name="compose_download_actions">More actions</string>
+    <string name="password_show">Show password</string>
+    <string name="password_hide">Hide password</string>
+    <string name="logout_confirm_message">Sign out of this account?</string>
 </resources>

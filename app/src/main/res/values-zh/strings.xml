@@ -232,4 +232,7 @@
     <string name="compose_search_clear">清除</string>
     <string name="compose_search_history_title">搜索历史</string>
     <string name="compose_search_end">没有更多结果</string>
+    <string name="password_show">显示密码</string>
+    <string name="password_hide">隐藏密码</string>
+    <string name="logout_confirm_message">确认退出当前账号？</string>
 </resources>
