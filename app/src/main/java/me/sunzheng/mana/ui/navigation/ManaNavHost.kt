@@ -22,7 +22,6 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.dialog
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -111,7 +110,7 @@ fun ManaNavHost(
                     }
                 }
 
-                dialog(ManaRoutes.HOST) {
+                composable(ManaRoutes.HOST) {
                     HostScreen(onConfirmed = { navController.popBackStack() })
                 }
 

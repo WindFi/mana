@@ -41,7 +41,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.ManaTopAppBar
 import me.sunzheng.mana.ui.navigation.ManaNavHost
-import me.sunzheng.mana.ui.theme.LocalManaDarkTheme
+import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
 /** 三栏切换与统一顶栏的仪器测试锚点（`MainScaffoldTest` 使用）。 */
@@ -129,12 +129,8 @@ fun MainScaffold(
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        // TC-022：顶栏收起后状态栏区域也要保持与当前主题一致的颜色，不能露出窗口的旧红色。
-        val topBarSurface = if (LocalManaDarkTheme.current) {
-            MaterialTheme.colorScheme.surface
-        } else {
-            MaterialTheme.colorScheme.primary
-        }
+        // TC-022 / TC-120：顶栏与状态栏区域使用和整页同一个主题进度插值出的品牌色。
+        val topBarSurface = LocalManaBrandContainerColor.current
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()

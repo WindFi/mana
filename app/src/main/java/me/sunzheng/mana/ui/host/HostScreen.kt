@@ -2,15 +2,21 @@ package me.sunzheng.mana.ui.host
 
 import android.content.Context
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,14 +31,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.util.PatternsCompat
 import me.sunzheng.mana.R
+import me.sunzheng.mana.ui.components.ManaTopAppBar
 import me.sunzheng.mana.utils.PreferenceManager
 
 /**
- * 节点配置（对位 `HostFragment` + `fragment_hostdialog`，架构 7.1 的门控对话框路由）。
+ * 节点配置（对位 `HostFragment` + `fragment_hostdialog` 的旧版全屏页）。
  *
- * 1:1 保留基线的判定与落盘：`PatternsCompat.WEB_URL` 校验，非法时提示 `error_invalid_host` 并停留；
- * 合法则写入 `global` 私有 SP 的 `host` 键并关闭对话框。节点未配置时由 `ManaNavHost` 自动弹出，
- * 登录页顶栏的「节点」也是同一入口。
+ * 登录前是独立页面：顶栏 + Host 输入 + 「开始」按钮，不是 dialog / bottom sheet（TC-119）。
+ * 校验与落盘保持基线：`PatternsCompat.WEB_URL` 校验，非法时提示 `error_invalid_host` 并停留；
+ * 合法则写入 `global` 私有 SP 的 `host` 键，然后由路由层返回登录页。
  */
 @Composable
 fun HostScreen(onConfirmed: () -> Unit) {
@@ -63,48 +70,51 @@ fun HostScreen(onConfirmed: () -> Unit) {
         onConfirmed()
     }
 
-    AlertDialog(
-        onDismissRequest = onConfirmed,
-        title = { Text(text = stringResource(R.string.title_action_node)) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = {
-                        host = it
-                        error = false
-                    },
-                    label = { Text(stringResource(R.string.hint_fragment_login_host)) },
-                    singleLine = true,
-                    isError = error,
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { confirm() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                )
-                if (error) {
-                    Text(
-                        text = invalidMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
+    Scaffold(
+        topBar = {
+            ManaTopAppBar(title = stringResource(R.string.title_action_node))
         },
-        confirmButton = {
-            TextButton(onClick = { confirm() }) {
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 24.dp)
+                .verticalScroll(rememberScrollState())
+                .imePadding(),
+        ) {
+            Spacer(modifier = Modifier.height(24.dp))
+            OutlinedTextField(
+                value = host,
+                onValueChange = {
+                    host = it
+                    error = false
+                },
+                label = { Text(stringResource(R.string.hint_fragment_login_host)) },
+                singleLine = true,
+                isError = error,
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { confirm() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (error) {
+                Text(
+                    text = invalidMessage,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = { confirm() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(text = stringResource(R.string.title_start))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onConfirmed) {
-                Text(text = stringResource(android.R.string.cancel))
-            }
-        },
-    )
+        }
+    }
 }

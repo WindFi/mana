@@ -9,7 +9,8 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import me.sunzheng.mana.ui.theme.LocalManaDarkTheme
+import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
+import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
 
 /**
  * 全 App 唯一的统一顶栏（Q2）。
@@ -30,15 +31,13 @@ fun ManaTopAppBar(
     scrollBehavior: TopAppBarScrollBehavior? = null,
     brandContainer: Boolean = false,
 ) {
-    val darkTheme = LocalManaDarkTheme.current
-    val useBrandContainer = brandContainer && !darkTheme
-    val containerColor = if (useBrandContainer) {
-        MaterialTheme.colorScheme.primary
+    val containerColor = if (brandContainer) {
+        LocalManaBrandContainerColor.current
     } else {
         MaterialTheme.colorScheme.surface
     }
-    val contentColor = if (useBrandContainer) {
-        MaterialTheme.colorScheme.onPrimary
+    val contentColor = if (brandContainer) {
+        LocalManaBrandContentColor.current
     } else {
         MaterialTheme.colorScheme.onSurface
     }
@@ -72,7 +71,7 @@ fun ManaTopAppBar(
         },
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = containerColor,
-            scrolledContainerColor = if (useBrandContainer) {
+            scrolledContainerColor = if (brandContainer) {
                 containerColor
             } else {
                 MaterialTheme.colorScheme.surfaceContainer

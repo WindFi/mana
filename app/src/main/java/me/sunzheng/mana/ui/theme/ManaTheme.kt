@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -69,6 +70,12 @@ val ManaDarkColorScheme: ColorScheme = darkColorScheme(
 
 /** 当前是否处于深色主题；供需要区分深浅色的品牌组件（如一级页 AppBar）读取。 */
 val LocalManaDarkTheme = staticCompositionLocalOf { false }
+
+/** 一级页 AppBar 容器色：浅色 `#E62117` → 深色 surface，和整页共用同一个主题进度。 */
+val LocalManaBrandContainerColor = staticCompositionLocalOf { ManaLightColorScheme.primary }
+
+/** 一级页 AppBar 前景色：浅色 onPrimary → 深色 onSurface，同样跟随主题进度。 */
+val LocalManaBrandContentColor = staticCompositionLocalOf { ManaLightColorScheme.onPrimary }
 
 /** Expressive 字阶（emphasized 系列）已内置于 Material 3 的默认 [Typography]。 */
 val ManaTypography: Typography = Typography()
@@ -175,6 +182,8 @@ fun ManaTheme(
         if (supportsDynamicColor) dynamicDarkColorScheme(context) else ManaDarkColorScheme
     }
     val colorScheme = lerpColorScheme(lightColors, darkColors, progress)
+    val brandContainerColor = lerp(lightColors.primary, darkColors.surface, progress)
+    val brandContentColor = lerp(lightColors.onPrimary, darkColors.onSurface, progress)
 
     // 系统栏图标与整页同步换相：进度跨过 0.5 才翻转，避免图标先变。
     val useDarkSystemBars = progress >= 0.5f
@@ -186,10 +195,20 @@ fun ManaTheme(
                 isAppearanceLightStatusBars = !useDarkSystemBars
                 isAppearanceLightNavigationBars = !useDarkSystemBars
             }
+            // TC-121：三键导航的系统栏与 App 底部三栏同色；关闭系统对比度遮罩避免出现色带。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                activity.window.isNavigationBarContrastEnforced = false
+            }
+            @Suppress("DEPRECATION")
+            activity.window.navigationBarColor = colorScheme.surfaceContainer.toArgb()
         }
     }
 
-    CompositionLocalProvider(LocalManaDarkTheme provides darkTheme) {
+    CompositionLocalProvider(
+        LocalManaDarkTheme provides darkTheme,
+        LocalManaBrandContainerColor provides brandContainerColor,
+        LocalManaBrandContentColor provides brandContentColor,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = ManaTypography,
