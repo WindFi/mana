@@ -1,15 +1,21 @@
 package me.sunzheng.mana.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -35,6 +41,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.ManaTopAppBar
 import me.sunzheng.mana.ui.navigation.ManaNavHost
+import me.sunzheng.mana.ui.theme.LocalManaDarkTheme
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
 /** 三栏切换与统一顶栏的仪器测试锚点（`MainScaffoldTest` 使用）。 */
@@ -121,6 +128,13 @@ fun MainScaffold(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        // TC-022：顶栏收起后状态栏区域也要保持与当前主题一致的颜色，不能露出窗口的旧红色。
+        val topBarSurface = if (LocalManaDarkTheme.current) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -129,26 +143,37 @@ fun MainScaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (showChrome) {
-                    ManaTopAppBar(
-                        title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
-                        modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                        brandContainer = true,
-                        primaryAction = if (currentRoute == ManaRoutes.HOME) {
-                            {
-                                IconButton(
-                                    onClick = { navController.navigate(ManaRoutes.searchRoute()) },
-                                ) {
-                                    Icon(
-                                        imageVector = ShellIcons.Search,
-                                        contentDescription = stringResource(R.string.action_search),
-                                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = statusBarTop)
+                            .background(topBarSurface),
+                    ) {
+                        ManaTopAppBar(
+                            title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
+                            modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                            brandContainer = true,
+                            primaryAction = if (currentRoute == ManaRoutes.HOME) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            navController.navigate(ManaRoutes.searchRoute())
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = ShellIcons.Search,
+                                            contentDescription = stringResource(
+                                                R.string.action_search
+                                            ),
+                                        )
+                                    }
                                 }
-                            }
-                        } else {
-                            null
-                        },
-                        scrollBehavior = scrollBehavior,
-                    )
+                            } else {
+                                null
+                            },
+                            scrollBehavior = scrollBehavior,
+                        )
+                    }
                 }
             },
             bottomBar = {
