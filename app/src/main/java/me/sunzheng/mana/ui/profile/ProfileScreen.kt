@@ -4,13 +4,18 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,22 +23,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.sunzheng.mana.R
+import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.ui.DownloadManagerActivity
 import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.ui.download.DownloadPathDialogHost
 import me.sunzheng.mana.ui.download.DownloadPermissionUi
 import me.sunzheng.mana.ui.download.rememberDownloadPathController
+import me.sunzheng.mana.ui.theme.ThemeOption
 
 /** 「我的」页仪器测试锚点（8 项设置 + 下载管理 + 登出）。 */
 object ProfileTestTags {
@@ -49,6 +59,9 @@ object ProfileTestTags {
     const val THEME = "mana-profile-theme"
     const val CURRENT_NODE = "mana-profile-current-node"
     const val LOGOUT = "mana-profile-logout"
+
+    /** 主题单选项（TC-004）：直接展示在设置页，点击即生效。 */
+    fun themeOption(index: Int): String = "mana-profile-theme-option-$index"
 }
 
 /**
@@ -91,7 +104,6 @@ fun ProfileScreen(
         viewModel.refresh()
     }
 
-    var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
 
     DownloadPathDialogHost(controller = downloadPathController)
@@ -114,21 +126,9 @@ fun ProfileScreen(
             notificationPermissionRequester()
             context.startActivity(Intent(context, DownloadManagerActivity::class.java))
         },
-        onThemeClick = { showThemeDialog = true },
+        onThemeModeChange = viewModel::setThemeMode,
         onLogoutClick = viewModel::logout,
     )
-
-    if (showThemeDialog) {
-        ProfileThemeDialog(
-            options = state.themeOptions,
-            selectedMode = state.themeMode,
-            onSelect = { mode ->
-                viewModel.setThemeMode(mode)
-                showThemeDialog = false
-            },
-            onDismiss = { showThemeDialog = false },
-        )
-    }
 
     if (showConcurrencyDialog) {
         ProfileConcurrencyDialog(
@@ -166,7 +166,7 @@ internal fun ProfileContent(
     onConcurrencyClick: () -> Unit = {},
     onPathClick: () -> Unit = {},
     onDownloadManagerClick: () -> Unit = {},
-    onThemeClick: () -> Unit = {},
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     onLogoutClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -233,11 +233,11 @@ internal fun ProfileContent(
             summary = stringResource(R.string.compose_profile_download_manager_summary),
             onClick = onDownloadManagerClick,
         )
-        ActionRow(
-            tag = ProfileTestTags.THEME,
-            title = stringResource(R.string.title_theme),
+        ThemeSection(
+            options = state.themeOptions,
+            selectedMode = state.themeMode,
             summary = themeSummary,
-            onClick = onThemeClick,
+            onSelect = onThemeModeChange,
         )
         ReadOnlyRow(
             tag = ProfileTestTags.CURRENT_NODE,
@@ -251,6 +251,60 @@ internal fun ProfileContent(
             summary = null,
             onClick = onLogoutClick,
         )
+    }
+}
+
+/**
+ * 深浅模式单选项（TC-004）：直接内联在设置页，点击即生效，不弹 dialog / 遮罩。
+ *
+ * 选项来自 `ThemeModeController.options`（API 24–28 两项、API 29+ 三项），本组件只按顺序渲染，
+ * 不硬编码第三项；选中项摘要同步显示在标题行。
+ */
+@Composable
+private fun ThemeSection(
+    options: List<ThemeOption>,
+    selectedMode: ThemeMode,
+    summary: String,
+    onSelect: (ThemeMode) -> Unit,
+) {
+    Column(modifier = Modifier.testTag(ProfileTestTags.THEME)) {
+        ListItem(
+            headlineContent = { Text(text = stringResource(R.string.title_theme)) },
+            supportingContent = {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+        )
+        Column(modifier = Modifier.selectableGroup()) {
+            options.forEachIndexed { index, option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ProfileTestTags.themeOption(index))
+                        .selectable(
+                            selected = option.mode == selectedMode,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(option.mode) },
+                        )
+                        .padding(start = 20.dp, top = 4.dp, bottom = 4.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = option.mode == selectedMode,
+                        onClick = null,
+                    )
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

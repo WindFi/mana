@@ -83,7 +83,7 @@ fun FavoritesScreen(
         )
         Box(modifier = Modifier.fillMaxSize()) {
             when {
-                state.isLoading -> ManaStateViews.Loading()
+                state.isLoading && state.rows.isEmpty() -> ManaStateViews.Loading()
 
                 state.errorMessage != null && state.rows.isEmpty() -> ManaStateViews.Error(
                     message = state.errorMessage.orEmpty(),

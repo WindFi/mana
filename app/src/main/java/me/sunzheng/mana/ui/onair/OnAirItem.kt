@@ -67,6 +67,9 @@ fun OnAirItem(
             ?.takeIf { it.isNotBlank() }
             ?.let { HostUtil.makeUp(host, it) }
     }
+    val coverPlaceholderColor = remember(bangumi.coverImage?.dominantColor, bangumi.cover_color) {
+        bangumi.coverImage?.dominantColor ?: bangumi.cover_color
+    }
     val title = displayTitle(bangumi, jaFirst)
     val airDate = remember(context, bangumi.airDate, bangumi.airWeekday) {
         airDateText(context, bangumi.airDate, bangumi.airWeekday)
@@ -90,6 +93,7 @@ fun OnAirItem(
                         contentDescription = title,
                         width = 96.dp,
                         height = 128.dp,
+                        placeholderColor = coverPlaceholderColor,
                     )
                 }
                 favoriteStatusLabel(row.favoriteStatus)?.let { labelRes ->

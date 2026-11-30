@@ -872,6 +872,8 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.position.observe(this) { position ->
             val adapter = episodeAdapter ?: return@observe
             val model = adapter.list.getOrNull(position) ?: return@observe
+            // 当前集高亮随实际播放位置同步（TC-117）：列表已按 episodeNo 升序，position 与之一致。
+            playerViewModel.onEpisodeIndexChanged(position)
             val label =
                 if (viewModel.isJaFirst || TextUtils.isEmpty(model.title)) model.subtitle else model.title
             playerViewModel.onTitleChanged(label?.toString())
@@ -1050,7 +1052,8 @@ class VideoPlayerActivity @Inject constructor() :
         val adapter = episodeAdapter
             ?: MediaDescriptionAdapter2(this, emptyList()).also { episodeAdapter = it }
         adapter.addAll(items)
-        adapter.list.reverse()
+        // TC-117：播放页选集按 episodeNo 升序（集号小的在上），不 reverse；
+        // 封面数字仍是 `${count - position}`，由 publishEpisodes 投影。
         adapter.notifyDataSetChanged()
         publishEpisodes()
     }

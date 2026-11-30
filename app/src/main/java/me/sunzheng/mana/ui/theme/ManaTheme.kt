@@ -141,7 +141,9 @@ fun lerpColorScheme(light: ColorScheme, dark: ColorScheme, fraction: Float): Col
 @Composable
 fun ManaTheme(
     themeMode: ThemeMode,
-    dynamicColor: Boolean = true,
+    // TC-009：浅色主色必须恒为基线红 `#E62117`，不随壁纸取色改变色相。动态取色关闭是默认值，
+    // 仅预览 / 测试可显式打开。
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -195,7 +197,7 @@ fun ManaTheme(
 @Composable
 fun ManaTheme(
     controller: ThemeModeController,
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val themeMode by controller.themeMode.collectAsStateWithLifecycle()

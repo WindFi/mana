@@ -217,7 +217,7 @@ private fun SearchBody(
             onSelect = onHistorySelected,
         )
 
-        state.isLoading -> ManaStateViews.Loading()
+        state.isLoading && state.results.isEmpty() -> ManaStateViews.Loading()
 
         state.errorMessage != null && state.results.isEmpty() -> ManaStateViews.Error(
             message = state.errorMessage.orEmpty(),

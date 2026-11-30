@@ -49,6 +49,8 @@ data class EpisodeDownloadUi(
 @Immutable
 data class EpisodeUi(
     val id: UUID,
+    /** 集号；详情选集按它倒序、播放页选集按它升序。 */
+    val episodeNo: Int = 0,
     val numberLabel: String,
     val name: String?,
     val nameCn: String?,
@@ -59,6 +61,10 @@ data class EpisodeUi(
     val watchedPercent: Int,
     val isCurrent: Boolean,
     val download: EpisodeDownloadUi? = null,
+    /** 选集行 128×96 缩略图（原始 URL，展示时再按 host 补全）；空 URL 由占位块兜底。 */
+    val thumbnailUrl: String? = null,
+    /** 服务端下发的缩略图主色，用于占位块（TC-010）。 */
+    val thumbnailColor: String? = null,
 )
 
 /**
@@ -115,6 +121,7 @@ internal fun buildEpisodeUiList(
             val task = downloadTasks[entity.id]
             EpisodeUi(
                 id = entity.id,
+                episodeNo = entity.episodeNo,
                 numberLabel = entity.episodeNo.toString(),
                 name = entity.name,
                 nameCn = entity.nameCn,
@@ -125,6 +132,8 @@ internal fun buildEpisodeUiList(
                     ?.let { ((it.percentage * 100f).toInt()).coerceIn(1, 100) }
                     ?: 0,
                 isCurrent = entity.id == currentEpisodeId,
+                thumbnailUrl = entity.thumbnailImage?.url ?: entity.thumbnail,
+                thumbnailColor = entity.thumbnailImage?.dominantColor ?: entity.thumbnailColor,
                 download = task?.let {
                     EpisodeDownloadUi(
                         status = DownloadStatus.fromCode(it.status),

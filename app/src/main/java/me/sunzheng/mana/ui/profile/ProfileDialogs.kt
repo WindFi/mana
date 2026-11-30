@@ -18,55 +18,12 @@ import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
-import me.sunzheng.mana.ThemeMode
-import me.sunzheng.mana.ui.theme.ThemeOption
 
 /** 「我的」页对话框的仪器测试锚点。 */
 object ProfileDialogTestTags {
-    const val THEME_DIALOG = "mana-profile-theme-dialog"
     const val CONCURRENCY_DIALOG = "mana-profile-concurrency-dialog"
 
-    fun themeOption(index: Int): String = "mana-profile-theme-option-$index"
-
     fun concurrencyOption(value: Int): String = "mana-profile-concurrency-option-$value"
-}
-
-/**
- * 深浅模式选项对话框（对位基线 `pref_key_dark_theme` 的 ListPreference）。
- *
- * 选项**不由本组件决定**：`ThemeModeController.options` 已按 API 过滤（API 24–28 两项、
- * API 29+ 三项），本组件只按传入顺序渲染，禁止硬编码三项。
- */
-@Composable
-internal fun ProfileThemeDialog(
-    options: List<ThemeOption>,
-    selectedMode: ThemeMode,
-    onSelect: (ThemeMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        modifier = Modifier.testTag(ProfileDialogTestTags.THEME_DIALOG),
-        onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(R.string.title_theme)) },
-        text = {
-            Column {
-                options.forEachIndexed { index, option ->
-                    RadioRow(
-                        modifier = Modifier.testTag(ProfileDialogTestTags.themeOption(index)),
-                        label = option.label,
-                        selected = option.mode == selectedMode,
-                        onClick = { onSelect(option.mode) },
-                    )
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.download_cancel))
-            }
-        },
-    )
 }
 
 /**

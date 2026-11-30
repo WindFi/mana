@@ -13,7 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -66,7 +66,8 @@ fun HomeScreen(
     viewModel: MainViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
-    var jaFirst by remember { mutableStateOf(readJaFirst(context)) }
+    // 页面状态在切栏后保持（TC-021）：偏好值用 saveable 保存，返回前台再重读。
+    var jaFirst by rememberSaveable { mutableStateOf(readJaFirst(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         jaFirst = readJaFirst(context)
     }

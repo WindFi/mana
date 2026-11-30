@@ -53,6 +53,7 @@ import me.sunzheng.mana.download.ui.DownloadManagerUiState
 import me.sunzheng.mana.download.ui.DownloadManagerViewModel
 import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
+import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.components.ManaTopAppBar
 
 /** 下载管理页的仪器测试锚点。 */
@@ -290,7 +291,10 @@ internal fun DownloadManagerContent(
                 StorageBanner(health = health, onAction = { onStorageAction(health) })
             }
             Box(modifier = Modifier.fillMaxSize()) {
-                if (state.hasLoaded && state.rows.isEmpty()) {
+                if (!state.hasLoaded) {
+                    // TC-115：下载管理首屏数据返回前与其它四个入口一致，用骨架屏而非空白列表。
+                    ManaStateViews.Loading(rows = 4)
+                } else if (state.rows.isEmpty()) {
                     Text(
                         text = stringResource(R.string.download_empty),
                         style = MaterialTheme.typography.bodyLargeEmphasized,

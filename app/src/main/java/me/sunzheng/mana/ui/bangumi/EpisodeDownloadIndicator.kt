@@ -122,13 +122,14 @@ fun EpisodeDownloadIndicator(
     val visuals = downloadIndicatorVisuals(status, downloadedBytes, totalBytes)
     Box(
         modifier = modifier
-            .size(48.dp)
+            // 详情选集行尾的下载按钮与基线 `btn_episode_download` 同为 40dp。
+            .size(40.dp)
             .testTag(EpisodeDownloadIndicatorTestTags.INDICATOR),
         contentAlignment = Alignment.Center,
     ) {
         if (visuals.showRing) {
             val ringModifier = Modifier
-                .size(40.dp)
+                .size(34.dp)
                 .testTag(EpisodeDownloadIndicatorTestTags.PROGRESS)
             if (visuals.indeterminate) {
                 CircularProgressIndicator(

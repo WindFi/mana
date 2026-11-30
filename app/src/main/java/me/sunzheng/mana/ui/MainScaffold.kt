@@ -104,6 +104,11 @@ fun MainScaffold(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     fun selectTab(route: String) {
+        // TC-021：切栏不重建页面。目标栏已在返回栈里时直接弹回该实例，复用其 ViewModel
+        // 与已保存的滚动 / 筛选状态；只有目标栏尚未创建时才新建一条并恢复其状态。
+        if (navController.popBackStack(route, inclusive = false, saveState = true)) {
+            return
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true

@@ -6,8 +6,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,17 +27,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +46,22 @@ import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.ManaImage
 import me.sunzheng.mana.videoplayer.gesture.GestureMath
+
+/** 播放页覆盖层控件与手势浮层的测试锚点（TC-116 / TC-117 / TC-118）。 */
+object PlayerTestTags {
+    const val TOP_BAR = "mana-player-top-bar"
+    const val BOTTOM_BAR = "mana-player-bottom-bar"
+    const val EPISODE_PANEL = "mana-player-episode-panel"
+    const val GESTURE_OVERLAY = "mana-player-gesture-overlay"
+    const val GESTURE_VALUE = "mana-player-gesture-value"
+    const val GESTURE_SEEK = "mana-player-gesture-seek"
+    const val MENU_SOURCE = "mana-player-menu-source"
+    const val MENU_NODE = "mana-player-menu-node"
+    const val MENU_EPISODES = "mana-player-menu-episodes"
+    const val MENU_FEEDBACK = "mana-player-menu-feedback"
+
+    fun episodeRow(mediaId: String): String = "mana-player-episode-$mediaId"
+}
 
 /**
  * 播放页的覆盖层控件（顶部栏 / 底部控制条 / 右侧面板 / 手势浮层）。
@@ -52,12 +71,22 @@ import me.sunzheng.mana.videoplayer.gesture.GestureMath
  *
  * 配色说明：播放页画布固定为黑色（迁移前 `activity_video_player` 的
  * `android:background="@android:color/black"`），因此覆盖层前景使用固定的
- * `Color.White`，与视频画面对比度一致；面板 / 控制条背景仍取主题角色，
- * 深浅切换时随整页同帧插值（架构 8.3）。
+ * `Color.White`，与视频画面对比度一致；面板 / 控制条背景按基线使用半透明黑。
  */
 private val OnVideoContent: Color = Color.White
 
-/** 顶部栏：返回 + 标题 + 选集 / 片源 / 节点 / 反馈入口。 */
+/** 旧 `AppBarLayout` / 控制条相同的 0.9 alpha 黑底。 */
+private val PlayerBarBackground: Color = Color.Black.copy(alpha = 0.9f)
+
+/** 旧右侧面板 / 手势浮层的 `#77000000` 半透明深色底。 */
+private val PlayerPanelBackground: Color = Color.Black.copy(alpha = 0.47f)
+
+/**
+ * 顶部栏：返回 + 标题 + 顶部菜单。
+ *
+ * 菜单顺序与旧 `video_menu.xml` 的 `orderInCategory` 一致：**源 → 节点 → 选集 → 反馈**。
+ * 「源」「节点」是文字项，只有多片源 / 支持节点时出现；「选集」「反馈」为图标（TC-116）。
+ */
 @Composable
 fun PlayerTopBar(
     state: PlayerUiState,
@@ -71,7 +100,8 @@ fun PlayerTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f))
+            .background(PlayerBarBackground)
+            .testTag(PlayerTestTags.TOP_BAR)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -92,15 +122,11 @@ fun PlayerTopBar(
                 .weight(1f)
                 .padding(horizontal = 8.dp),
         )
-        TextButton(onClick = onOpenEpisodes) {
-            Text(
-                text = stringResource(R.string.title_action_video_list),
-                color = OnVideoContent,
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
         if (state.canShowSource) {
-            TextButton(onClick = onOpenSources) {
+            TextButton(
+                onClick = onOpenSources,
+                modifier = Modifier.testTag(PlayerTestTags.MENU_SOURCE),
+            ) {
                 Text(
                     text = stringResource(R.string.title_action_source),
                     color = OnVideoContent,
@@ -109,7 +135,10 @@ fun PlayerTopBar(
             }
         }
         if (state.canShowNode) {
-            TextButton(onClick = onOpenNodes) {
+            TextButton(
+                onClick = onOpenNodes,
+                modifier = Modifier.testTag(PlayerTestTags.MENU_NODE),
+            ) {
                 Text(
                     text = state.nodeLabel?.let {
                         stringResource(R.string.title_action_node_state, it)
@@ -120,7 +149,20 @@ fun PlayerTopBar(
                 )
             }
         }
-        IconButton(onClick = onFeedback) {
+        IconButton(
+            onClick = onOpenEpisodes,
+            modifier = Modifier.testTag(PlayerTestTags.MENU_EPISODES),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic__menu_list_white_24px),
+                contentDescription = stringResource(R.string.title_action_video_list),
+                tint = OnVideoContent,
+            )
+        }
+        IconButton(
+            onClick = onFeedback,
+            modifier = Modifier.testTag(PlayerTestTags.MENU_FEEDBACK),
+        ) {
             Icon(
                 painter = painterResource(R.drawable.ic_menu_feedback_24px),
                 contentDescription = stringResource(R.string.title_feedback),
@@ -131,10 +173,10 @@ fun PlayerTopBar(
 }
 
 /**
- * 底部控制条：播放 / 暂停 + 进度条 + 时间。
+ * 底部控制条：与旧 `view_playback_controllerview` 1:1。
  *
- * 拖动进度条期间用 [PlayerUiState] 之外的本地状态显示拖拽值，避免 200ms 节流把
- * 手指位置弹回去；松手后一次性提交 seek。
+ * 进度条独占一行；下一行左侧播放 / 暂停，右侧「当前时间 / 总时长」。
+ * 拖动进度条期间用 UiState 之外的本地状态显示拖拽值，避免 200ms 节流把手指位置弹回去。
  */
 @Composable
 fun PlayerBottomBar(
@@ -155,10 +197,33 @@ fun PlayerBottomBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .background(PlayerBarBackground)
+            .testTag(PlayerTestTags.BOTTOM_BAR),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 第一行：进度条独占（旧 `DefaultTimeBar` 高度 13dp）。
+        Slider(
+            value = fraction,
+            onValueChange = {
+                onDragFractionChange(it)
+                onSeekPreview((it * duration).toLong())
+            },
+            onValueChangeFinished = {
+                val target = (fraction * duration).toLong()
+                onSeekFinished(target)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .padding(horizontal = 8.dp),
+        )
+        // 第二行：左播放/暂停，右时间。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(start = 4.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             IconButton(onClick = onPlayPause) {
                 Icon(
                     painter = painterResource(
@@ -173,32 +238,23 @@ fun PlayerBottomBar(
                     modifier = Modifier.size(32.dp),
                 )
             }
-            Slider(
-                value = fraction,
-                onValueChange = {
-                    onDragFractionChange(it)
-                    onSeekPreview((it * duration).toLong())
-                },
-                onValueChangeFinished = {
-                    val target = (fraction * duration).toLong()
-                    onSeekFinished(target)
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp),
-            )
+            Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = "${GestureMath.formatTime(state.positionMs)} / " +
+                text = "${GestureMath.formatTime(state.positionMs)}/" +
                     GestureMath.formatTime(duration),
                 color = OnVideoContent,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 8.dp),
             )
         }
     }
 }
 
-/** 选集面板：缩略图 + 集数 + 标题，当前集高亮。 */
+/**
+ * 播放页选集面板（TC-117）：右侧约 240dp、半透明深色底、占满屏高、单列纵向。
+ *
+ * 每行封面约 128dp 高，封面上叠加集数与标题（标题最多 2 行）；当前集有可见选中态。
+ * 列表按 `episodeNo` 升序（集号小的在上），封面数字为 `count - position`，不是最新集。
+ */
 @Composable
 fun PlayerEpisodePanel(
     episodes: List<PlayerEpisode>,
@@ -206,47 +262,57 @@ fun PlayerEpisodePanel(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    PlayerSidePanel(
-        title = stringResource(R.string.title_action_video_list),
-        modifier = modifier,
+    LazyColumn(
+        modifier = modifier
+            .width(PANEL_WIDTH)
+            .fillMaxHeight()
+            .background(PlayerPanelBackground)
+            .clipToBounds()
+            .testTag(PlayerTestTags.EPISODE_PANEL),
+        contentPadding = PaddingValues(4.dp),
     ) {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(items = episodes, key = { it.mediaId }) { episode ->
-                val selected = episode.index == currentIndex
-                Row(
+        items(items = episodes, key = { it.mediaId }) { episode ->
+            val selected = episode.index == currentIndex
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp)
+                    .height(EPISODE_COVER_HEIGHT)
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        } else {
+                            Color.Transparent
+                        }
+                    )
+                    .clickable { onSelect(episode.index) }
+                    .testTag(PlayerTestTags.episodeRow(episode.mediaId)),
+            ) {
+                ManaImage(
+                    url = episode.thumbnailUrl,
+                    contentDescription = episode.title,
+                    width = PANEL_WIDTH - 8.dp,
+                    height = EPISODE_COVER_HEIGHT,
+                )
+                // 标题叠在封面顶部（旧 `item_video_list` 的标题背景条），最多 2 行。
+                Text(
+                    text = episode.title.orEmpty(),
+                    color = OnVideoContent,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                            } else {
-                                Color.Transparent
-                            }
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ManaImage(
-                        url = episode.thumbnailUrl,
-                        contentDescription = episode.title,
-                        width = 64.dp,
-                        height = 36.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = episode.displayNumber.toString(),
-                        color = OnVideoContent,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.width(28.dp),
-                    )
-                    Text(
-                        text = episode.title.orEmpty(),
-                        color = OnVideoContent,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                // 集数居中；数字来自 `count - position`（Activity 投影），不表示最新集。
+                Text(
+                    text = episode.displayNumber.toString(),
+                    color = OnVideoContent,
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
         }
     }
@@ -259,10 +325,7 @@ fun PlayerSourcePanel(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    PlayerSidePanel(
-        title = stringResource(R.string.title_action_source),
-        modifier = modifier,
-    ) {
+    PlayerSidePanel(modifier = modifier) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(items = sources, key = { it.id }) { source ->
                 TextButton(
@@ -288,10 +351,7 @@ fun PlayerNodePanel(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    PlayerSidePanel(
-        title = stringResource(R.string.title_action_node),
-        modifier = modifier,
-    ) {
+    PlayerSidePanel(modifier = modifier) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(items = nodes, key = { it.index }) { node ->
                 val alpha = if (node.enabled) 1f else 0.4f
@@ -316,94 +376,95 @@ fun PlayerNodePanel(
     }
 }
 
-/** 统一右侧面板外壳：从右滑入 / 滑出。 */
+/** 统一右侧面板外壳：与旧 `activity_video_player.xml` 相同的 240dp、半透明深色、占满屏高。 */
 @Composable
 fun PlayerSidePanel(
-    title: String,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     Column(
         modifier = modifier
-            .width(280.dp)
+            .width(PANEL_WIDTH)
             .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f))
+            .background(PlayerPanelBackground)
             .padding(vertical = 12.dp),
     ) {
-        Text(
-            text = title,
-            color = OnVideoContent,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
         content()
     }
 }
 
-/** 亮度 / 音量 / 进度手势浮层。 */
+/**
+ * 亮度 / 音量 / 进度手势浮层（TC-118）。
+ *
+ * 画面中央的半透明深色浮层；亮度 / 音量为「图标 + 横向进度条 + 数值」的一行，
+ * 横向滑动显示「当前时间/总时长」。与基线一致，不是卡片 / 对话框造型。
+ */
 @Composable
 fun PlayerGestureOverlay(state: PlayerUiState) {
     val hint = state.gestureHint
     val seek = state.seekHint
     if (hint == null && seek == null) return
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f),
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.padding(24.dp),
-        ) {
-            when {
-                hint != null -> Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            when (hint.kind) {
-                                PlayerGestureKind.BRIGHTNESS -> when {
-                                    hint.value < 30 -> R.drawable.brightness_low
-                                    hint.value < 75 -> R.drawable.brightness_half
-                                    else -> R.drawable.brightness_high
-                                }
-
-                                else -> when {
-                                    hint.value < 30 -> R.drawable.volume_down
-                                    hint.value < 75 -> R.drawable.volume_half
-                                    else -> R.drawable.volume_up
-                                }
+        when {
+            hint != null -> Row(
+                modifier = Modifier
+                    .background(PlayerPanelBackground)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag(PlayerTestTags.GESTURE_OVERLAY),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(
+                        when (hint.kind) {
+                            PlayerGestureKind.BRIGHTNESS -> when {
+                                hint.value < 30 -> R.drawable.brightness_low
+                                hint.value < 75 -> R.drawable.brightness_half
+                                else -> R.drawable.brightness_high
                             }
-                        ),
-                        contentDescription = stringResource(
-                            when (hint.kind) {
-                                PlayerGestureKind.BRIGHTNESS -> R.string.brightness
-                                else -> R.string.vol
-                            },
-                            "",
-                        ),
-                        tint = OnVideoContent,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = hint.value.toString(),
-                        color = OnVideoContent,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    LinearProgressIndicator(
-                        progress = { (hint.value.coerceIn(0, 100)) / 100f },
-                        modifier = Modifier
-                            .padding(top = 8.dp)
-                            .width(120.dp),
-                    )
-                }
 
-                seek != null -> Text(
-                    text = "${GestureMath.formatTime(seek.positionMs)} / " +
-                        GestureMath.formatTime(seek.durationMs),
+                            else -> when {
+                                hint.value < 30 -> R.drawable.volume_down
+                                hint.value < 75 -> R.drawable.volume_half
+                                else -> R.drawable.volume_up
+                            }
+                        }
+                    ),
+                    contentDescription = stringResource(
+                        when (hint.kind) {
+                            PlayerGestureKind.BRIGHTNESS -> R.string.brightness
+                            else -> R.string.vol
+                        },
+                        "",
+                    ),
+                    tint = OnVideoContent,
+                )
+                LinearProgressIndicator(
+                    progress = { (hint.value.coerceIn(0, 100)) / 100f },
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .width(120.dp)
+                        .height(4.dp),
+                )
+                Text(
+                    text = hint.value.toString(),
                     color = OnVideoContent,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .testTag(PlayerTestTags.GESTURE_VALUE)
+                        .padding(horizontal = 4.dp),
                 )
             }
+
+            seek != null -> Text(
+                text = "${GestureMath.formatTime(seek.positionMs)}/" +
+                    GestureMath.formatTime(seek.durationMs),
+                color = OnVideoContent,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .background(PlayerPanelBackground)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .testTag(PlayerTestTags.GESTURE_SEEK),
+            )
         }
     }
 }
@@ -416,16 +477,17 @@ fun PlayerWatchProgressPrompt(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-        shape = MaterialTheme.shapes.medium,
-        modifier = modifier.padding(16.dp),
+    Column(
+        modifier = modifier
+            .background(PlayerPanelBackground)
+            .padding(horizontal = 16.dp)
+            .testTag("mana-player-watch-progress"),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onAccept) {
                 Text(
                     text = prompt.text,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = OnVideoContent,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -433,7 +495,7 @@ fun PlayerWatchProgressPrompt(
                 Icon(
                     imageVector = PlayerCloseIcon,
                     contentDescription = stringResource(R.string.compose_player_dismiss),
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = OnVideoContent,
                 )
             }
         }
@@ -529,3 +591,6 @@ private val PlayerCloseIcon: ImageVector by lazy {
         }
     }.build()
 }
+
+private val PANEL_WIDTH = 240.dp
+private val EPISODE_COVER_HEIGHT = 128.dp

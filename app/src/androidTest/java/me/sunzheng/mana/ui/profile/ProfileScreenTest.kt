@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -112,24 +113,36 @@ class ProfileScreenTest {
     }
 
     @Test
-    fun themeDialogRendersExactlyTheProvidedOptions() {
+    fun themeSectionRendersExactlyTheProvidedRadioOptions() {
         val controller = ThemeModeModule.provideThemeModeController(context)
+        var selectedMode by mutableStateOf(ThemeMode.LIGHT)
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
-                ProfileThemeDialog(
-                    options = controller.options,
-                    selectedMode = ThemeMode.LIGHT,
-                    onSelect = {},
-                    onDismiss = {},
+                ProfileContent(
+                    state = ProfileUiState(
+                        themeOptions = controller.options,
+                        themeMode = selectedMode,
+                    ),
+                    onThemeModeChange = { selectedMode = it },
                 )
             }
         }
 
-        controller.options.forEachIndexed { index, _ ->
-            composeRule.onNodeWithTag(ProfileDialogTestTags.themeOption(index))
-                .assertIsDisplayed()
+        // 主题项直接以单选项呈现：每项都可见、可点，且没有 dialog 遮罩。
+        controller.options.forEachIndexed { index, option ->
+            composeRule.onNodeWithTag(ProfileTestTags.themeOption(index))
+                .performScrollTo()
+                .assertExists()
+                .assert(hasText(option.label))
         }
-        composeRule.onNodeWithTag(ProfileDialogTestTags.themeOption(controller.options.size))
+        composeRule.onNodeWithTag(ProfileTestTags.themeOption(controller.options.size))
             .assertDoesNotExist()
+
+        // 点选第二项即生效，不经过对话框。
+        composeRule.onNodeWithTag(ProfileTestTags.themeOption(1))
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(controller.options[1].mode, selectedMode)
     }
 }
