@@ -41,7 +41,8 @@ import me.sunzheng.mana.utils.HostUtil
  * - 单列纵向列表，每行左侧 128×96dp 封面、右侧集号 / 标题 / 放送日，行尾 40dp 下载按钮；
  * - 列表按 `episodeNo` **倒序**，最新集在最上方（TC-056，顺序反了判失败）；
  * - 未放送集取消点击并隐藏下载按钮，**不置灰**；
- * - 封面底部 3dp 观看进度条；「看过态」与「当前集」只用底色区分，不画红色描边框（TC-056）；
+ * - 所有可展示行基础样式一致：背景、文字颜色、字重、边框不因当前集 / 选中集变化；
+ *   观看差异只体现在封面底部 3dp 进度条（TC-056 v1.5）；
  * - 封面空 URL / 未加载完成时由 [ManaImage] 显示同尺寸占位块（TC-010）。
  */
 @Composable
@@ -107,16 +108,9 @@ private fun EpisodeRow(
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
 ) {
-    val containerColor = when {
-        episode.isCurrent -> MaterialTheme.colorScheme.primaryContainer
-        episode.watched -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
-    val contentColor = when {
-        episode.isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
-        episode.watched -> MaterialTheme.colorScheme.onSecondaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    // TC-056 v1.5：当前集 / 看过集不再换底色、字色或字重，所有可展示行用同一套基础样式。
+    val containerColor = MaterialTheme.colorScheme.surfaceContainer
+    val contentColor = MaterialTheme.colorScheme.onSurface
     Card(
         modifier = Modifier
             .fillMaxWidth()
