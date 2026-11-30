@@ -471,6 +471,9 @@ class VideoPlayerActivity @Inject constructor() :
             stopIntent.action = VideoPlaybackService.ACTION_STOP
             stopService(stopIntent)
         }
+        // CR-01：actions 反向持有宿主 Activity，且 ViewModel 跨配置变更存活；销毁时先断开，
+        // 避免已销毁的 Activity 留在 ViewModel 上（新实例会在 onCreate 重新注入）。
+        playerViewModel.actions = null
         super.onDestroy()
     }
 

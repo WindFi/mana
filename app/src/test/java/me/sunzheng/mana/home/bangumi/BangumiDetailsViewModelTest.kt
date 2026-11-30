@@ -148,10 +148,14 @@ class BangumiDetailsViewModelTest {
 
         val updated = reduceDownloadTasks(previous, tasks)
 
-        val firstUi = updated.episodes.first { it.id == first.id }.download!!
+        val firstUi = checkNotNull(updated.episodes.first { it.id == first.id }.download) {
+            "第 1 集应归约出下载任务"
+        }
         assertEquals(DownloadStatus.COMPLETED, firstUi.status)
         assertEquals(100L, firstUi.totalBytes)
-        val secondUi = updated.episodes.first { it.id == second.id }.download!!
+        val secondUi = checkNotNull(updated.episodes.first { it.id == second.id }.download) {
+            "第 2 集应归约出下载任务"
+        }
         assertEquals(DownloadStatus.PAUSED, secondUi.status)
         assertEquals(30L, secondUi.downloadedBytes)
     }

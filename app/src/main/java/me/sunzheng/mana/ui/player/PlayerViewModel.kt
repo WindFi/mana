@@ -345,4 +345,15 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         dismissWatchProgressPrompt()
         seekTo(prompt.seekPositionMs)
     }
+
+    // ---------------------------------------------------------------- 生命周期
+
+    /**
+     * CR-01：宿主 Activity 通过 [actions] 反向持有引擎命令出口，而 ViewModel 可能晚于宿主销毁
+     * （跨配置变更 / 宿主重建），清理时必须断开该引用，避免已销毁的 Activity 被长期持有。
+     */
+    override fun onCleared() {
+        actions = null
+        super.onCleared()
+    }
 }
