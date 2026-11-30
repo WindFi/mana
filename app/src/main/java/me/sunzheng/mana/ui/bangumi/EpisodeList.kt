@@ -34,6 +34,7 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.home.bangumi.EpisodeUi
 import me.sunzheng.mana.ui.components.ManaImage
+import me.sunzheng.mana.utils.HostUtil
 
 /**
  * 详情页选集列表（对位旧 `RecyclerView` + `EpisodeAdapter` 的单列行式布局）。
@@ -145,7 +146,7 @@ private fun EpisodeRow(
                 val coverUrl = remember(coverHost, episode.thumbnailUrl) {
                     episode.thumbnailUrl
                         ?.takeIf { it.isNotBlank() }
-                        ?.let { me.sunzheng.mana.utils.HostUtil.makeUp(coverHost, it) }
+                        ?.let { HostUtil.makeUp(coverHost, it) }
                 }
                 ManaImage(
                     url = coverUrl,
