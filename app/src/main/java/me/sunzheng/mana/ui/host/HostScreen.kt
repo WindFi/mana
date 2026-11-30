@@ -14,8 +14,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -75,10 +77,15 @@ fun HostScreen(onConfirmed: () -> Unit) {
 
     Scaffold(
         topBar = {
-            ManaTopAppBar(title = stringResource(R.string.title_action_node))
+            // TC-119：登录前 Host 页标题为 Mana。
+            ManaTopAppBar(title = stringResource(R.string.app_name))
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { confirm() }) {
+            FloatingActionButton(
+                onClick = { confirm() },
+                // 与账户页使用同一 imePadding 策略，三键/手势导航下与键盘距离一致。
+                modifier = Modifier.imePadding(),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = stringResource(R.string.title_start),
@@ -109,6 +116,18 @@ fun HostScreen(onConfirmed: () -> Unit) {
                     imeAction = ImeAction.Go,
                 ),
                 keyboardActions = KeyboardActions(onGo = { confirm() }),
+                trailingIcon = if (host.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { host = "" }) {
+                            Icon(
+                                imageVector = Icons.Filled.Clear,
+                                contentDescription = stringResource(R.string.clear_text),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             if (error) {

@@ -2,6 +2,8 @@ package me.sunzheng.mana.ui.navigation
 
 import android.content.Context
 import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -18,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -93,11 +96,21 @@ fun ManaNavHost(
                     }
                 }
 
-                composable(ManaRoutes.LOGIN) {
+                // Host 与账户页之间只换内容：关闭路由转场，FAB 保持在原位（TC-123）。
+                composable(
+                    route = ManaRoutes.LOGIN,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
                     LoginScreen(
                         onLoggedIn = {
                             navController.navigate(ManaRoutes.HOME) {
-                                popUpTo(ManaRoutes.LOGIN) { inclusive = true }
+                                // 清掉登录前的 Host / 账户栈，首页成为新的根。
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    inclusive = true
+                                }
                             }
                         },
                         onOpenHost = { navController.navigate(ManaRoutes.HOST) },
@@ -110,7 +123,13 @@ fun ManaNavHost(
                     }
                 }
 
-                composable(ManaRoutes.HOST) {
+                composable(
+                    route = ManaRoutes.HOST,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
                     HostScreen(
                         onConfirmed = {
                             // 从登录页进入时返回登录页；登出后 HOST 是起始页，则进入账户页。

@@ -218,4 +218,5 @@
     <string name="password_show">パスワードを表示</string>
     <string name="password_hide">パスワードを隠す</string>
     <string name="logout_confirm_message">このアカウントからログアウトしますか？</string>
+    <string name="clear_text">クリア</string>
 </resources>

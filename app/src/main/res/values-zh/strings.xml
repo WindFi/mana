@@ -235,4 +235,5 @@
     <string name="password_show">显示密码</string>
     <string name="password_hide">隐藏密码</string>
     <string name="logout_confirm_message">确认退出当前账号？</string>
+    <string name="clear_text">清除</string>
 </resources>

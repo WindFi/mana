@@ -89,7 +89,8 @@ class MainActivity @Inject constructor() : ComponentActivity() {
         if (startRoute == null) {
             accountViewModel.isLoginLiveData.observe(this) { isLoggedIn ->
                 if (startRoute == null) {
-                    startRoute = if (isLoggedIn) ManaRoutes.HOME else ManaRoutes.LOGIN
+                    // TC-119：未登录默认停在 Host 设置页，Host 确认后才进入账户页。
+                    startRoute = if (isLoggedIn) ManaRoutes.HOME else ManaRoutes.HOST
                 }
             }
             accountViewModel.checkIsLogin(this)
@@ -108,25 +109,25 @@ class MainActivity @Inject constructor() : ComponentActivity() {
         return if (intent.getBooleanExtra(EXTRA_LOGGED_IN, false)) {
             ManaRoutes.HOME
         } else {
-            ManaRoutes.LOGIN
+            ManaRoutes.HOST
         }
     }
 
     companion object {
-        /** 起始路由（[ManaRoutes.HOME] / [ManaRoutes.LOGIN]）；LAUNCHER 冷启动时由本 Activity 自己判定。 */
+        /** 起始路由（[ManaRoutes.HOME] / [ManaRoutes.HOST]）；LAUNCHER 冷启动时由本 Activity 自己判定。 */
         const val EXTRA_START_ROUTE = "me.sunzheng.mana.extra.START_ROUTE"
 
         /** 兼容只转交会话结果的调用方；[EXTRA_START_ROUTE] 优先。 */
         const val EXTRA_LOGGED_IN = "me.sunzheng.mana.extra.LOGGED_IN"
 
-        /** 构造进入本宿主的 Intent；[loggedIn] 决定落在 `home` 还是 `login` 门控路由。 */
+        /** 构造进入本宿主的 Intent；[loggedIn] 决定落在 `home` 还是登录前的 `host` 门控路由。 */
         @JvmStatic
         fun intentFor(context: Context, loggedIn: Boolean): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_LOGGED_IN, loggedIn)
                 .putExtra(
                     EXTRA_START_ROUTE,
-                    if (loggedIn) ManaRoutes.HOME else ManaRoutes.LOGIN,
+                    if (loggedIn) ManaRoutes.HOME else ManaRoutes.HOST,
                 )
     }
 }
