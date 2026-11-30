@@ -260,8 +260,8 @@ private fun DetailBanner(
 }
 
 /**
- * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到旧版 `contentScrim` 的主色。
- * 标题与图标保持白色，和旧 `CollapsingToolbarLayout` + `Toolbar` 的 overlay 表现一致。
+ * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到旧版 `contentScrim` 红。
+ * 标题与图标保持白色；深色主题也用旧版红（而不是深色主题的浅粉 `primary`），保证对比度。
  */
 @Composable
 private fun DetailTopBar(
@@ -270,7 +270,8 @@ private fun DetailTopBar(
     onBack: () -> Unit,
 ) {
     val fraction = collapsedFraction.coerceIn(0f, 1f)
-    val scrim = MaterialTheme.colorScheme.primary
+    // 旧 `contentScrim` 在夜间仍是 #E62117；深色主题的 primary 是浅粉，白字压不住（R2-01）。
+    val scrim = DETAIL_SCRIM_COLOR
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -524,4 +525,5 @@ private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
 private val SUMMARY_TOGGLE_WIDTH = 72.dp
+private val DETAIL_SCRIM_COLOR = Color(0xFFE62117)
 private const val PARALLAX_FACTOR = 0.5f
