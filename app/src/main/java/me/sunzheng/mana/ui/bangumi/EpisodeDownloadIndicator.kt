@@ -1,19 +1,26 @@
 package me.sunzheng.mana.ui.bangumi
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -125,43 +132,65 @@ fun EpisodeDownloadIndicator(
 ) {
     val visuals = downloadIndicatorVisuals(status, downloadedBytes, totalBytes)
     val description = stringResource(visuals.contentDescriptionRes)
-    Box(
-        modifier = modifier
-            // 详情选集行尾的下载按钮与基线 `btn_episode_download` 同为 40dp（TC-056）。
-            // 语义节点必须落在这个 40dp 容器上：QA 以 `content-desc` 节点的 bounds 判定尺寸，
-            // 若把描述留在内部 24dp 图标上会被测成 24dp。
-            .size(40.dp)
-            .testTag(EpisodeDownloadIndicatorTestTags.INDICATOR)
-            .semantics {
-                contentDescription = description
-                role = Role.Button
+    val clickAction by rememberUpdatedState(onClick)
+    val clickEnabled by rememberUpdatedState(enabled)
+    // 用 pointerInput 处理点击，而不是 `Modifier.clickable`：后者会把触摸范围扩到
+    // ViewConfiguration 的 48dp 最小触摸目标，无障碍节点 bounds（touchBoundsInRoot）随之
+    // 变成 48dp，与 TC-056 要求的 40dp 不符。这里保持 40dp 的布局与触摸范围，
+    // 同时用 semantics 的 onClick 保留无障碍点击动作。
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides BUTTON_SIZE) {
+        Box(
+            modifier = modifier
+                .size(BUTTON_SIZE)
+                .testTag(EpisodeDownloadIndicatorTestTags.INDICATOR)
+                .semantics {
+                    contentDescription = description
+                    role = Role.Button
+                    if (!clickEnabled) {
+                        disabled()
+                    }
+                    onClick(label = null) {
+                        if (clickEnabled) {
+                            clickAction()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                .pointerInput(enabled) {
+                    if (enabled) {
+                        detectTapGestures { clickAction() }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (visuals.showRing) {
+                val ringModifier = Modifier
+                    .size(34.dp)
+                    .testTag(EpisodeDownloadIndicatorTestTags.PROGRESS)
+                if (visuals.indeterminate) {
+                    CircularProgressIndicator(
+                        modifier = ringModifier,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        progress = { visuals.fraction },
+                        modifier = ringModifier,
+                        strokeWidth = 2.dp,
+                    )
+                }
             }
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (visuals.showRing) {
-            val ringModifier = Modifier
-                .size(34.dp)
-                .testTag(EpisodeDownloadIndicatorTestTags.PROGRESS)
-            if (visuals.indeterminate) {
-                CircularProgressIndicator(
-                    modifier = ringModifier,
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                CircularProgressIndicator(
-                    progress = { visuals.fraction },
-                    modifier = ringModifier,
-                    strokeWidth = 2.dp,
-                )
-            }
+            Icon(
+                painter = painterResource(visuals.iconRes),
+                // 描述已上移到 40dp 容器，图标本身只做装饰。
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
         }
-        Icon(
-            painter = painterResource(visuals.iconRes),
-            // 描述已上移到 40dp 容器，图标本身只做装饰。
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-        )
     }
 }
+
+private val BUTTON_SIZE = 40.dp
