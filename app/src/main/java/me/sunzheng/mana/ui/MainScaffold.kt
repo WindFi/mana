@@ -113,8 +113,11 @@ fun MainScaffold(
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
-    // 三栏的访问历史：系统返回回到上一个页面，而不是固定回首页。
-    val tabHistory = remember { mutableStateListOf(startRoute) }
+    // 三栏的访问历史：只记录首页/收藏/我的。登录前的 HOST/LOGIN 不属于三栏历史；
+    // 登录成功后首页是根，不能因为原始 startRoute 是 HOST 就把 Host 放进回退栈。
+    val initialTab = ShellTab.entries.firstOrNull { it.route == startRoute }?.route
+        ?: ManaRoutes.HOME
+    val tabHistory = remember { mutableStateListOf(initialTab) }
 
     fun navigateToTab(route: String) {
         // TC-021：切栏不重建页面。目标栏已在返回栈里时直接弹回该实例，复用其 ViewModel
@@ -132,6 +135,8 @@ fun MainScaffold(
     }
 
     fun selectTab(route: String) {
+        // 防御：HOST/LOGIN 等非一级页不进入三栏历史。
+        if (ShellTab.entries.none { it.route == route }) return
         if (route == currentRoute) return
         if (tabHistory.lastOrNull() != route) {
             tabHistory.add(route)

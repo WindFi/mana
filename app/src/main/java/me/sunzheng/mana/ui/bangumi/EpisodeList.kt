@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -124,6 +123,8 @@ private fun EpisodeRow(
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .testTag(BangumiDetailsTestTags.episodeRow(episode.id.toString()))
             .clickable(enabled = episode.aired, onClick = onClick),
+        // 封面和该行 Card 共用同一 shape（Material3 默认 CornerMedium / 12dp）。
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
             containerColor = containerColor,
             contentColor = contentColor,
@@ -140,8 +141,8 @@ private fun EpisodeRow(
             Box(
                 modifier = Modifier
                     .size(width = COVER_WIDTH, height = COVER_HEIGHT)
-                    // 与首页列表封面统一为 8dp 圆角（TC-119 后续锁定项）。
-                    .clip(RoundedCornerShape(8.dp)),
+                    // 与该行 Card 的 shape 一致；详情页大封面仍使用首页的 8dp。
+                    .clip(MaterialTheme.shapes.medium),
             ) {
                 val coverUrl = remember(coverHost, episode.thumbnailUrl) {
                     episode.thumbnailUrl
