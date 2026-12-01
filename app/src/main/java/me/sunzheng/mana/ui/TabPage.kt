@@ -4,12 +4,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -22,14 +21,14 @@ import me.sunzheng.mana.ui.navigation.ManaRoutes
 internal val LocalTabViewModelStoreOwner = staticCompositionLocalOf<ViewModelStoreOwner?> { null }
 
 /** 当前一级页路由；用于让正在进入的页面覆盖正在退出的页面，消除交接帧重叠。 */
-internal val LocalTabCurrentRoute = staticCompositionLocalOf { ManaRoutes.HOME }
+internal val LocalTabCurrentRoute = compositionLocalOf { ManaRoutes.HOME }
 
 /** 当前一级页的返回处理；为 null 时交给系统/导航默认行为。 */
 internal val LocalTabBackHandler = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * 一级页宿主：不引入自定义 View/控件。
- * - 页面根铺不透明主题底色，并按当前 route 提升 zIndex；
+ * - 页面根按当前 route 提升 zIndex，并用 alpha 隐藏非当前页；
  * - 用 Activity 的 ViewModelStore 复用一级页数据；
  * - 在当前页内安装 BackHandler，保证系统返回只离开当前页。
  */
@@ -47,9 +46,9 @@ internal fun TabPage(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(if (route == currentRoute) 1f else 0f)
-            .graphicsLayer { alpha = if (visible) 1f else 0f }
-            // 快速切栏时两个目的地可能同帧存在；不透明根避免旧页内容透出/切裂。
-            .background(MaterialTheme.colorScheme.background),
+            // 快速切栏时两个目的地可能同帧存在；只隐藏旧页，不铺不透明底，
+            // 否则详情返回的 popExit 淡出会被目标一级页首帧遮住（TC-059）。
+            .graphicsLayer { alpha = if (visible) 1f else 0f },
     ) {
         if (owner == null) {
             content()
