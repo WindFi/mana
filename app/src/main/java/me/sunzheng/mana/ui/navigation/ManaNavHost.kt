@@ -7,6 +7,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -15,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -205,15 +207,23 @@ fun ManaNavHost(
                     ),
                 ) { entry ->
                     val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
-                    ProvideTransitionScope {
-                        SearchScreen(
-                            initialQuery = query,
-                            onBack = { navController.popBackStack() },
-                            onBangumiClick = { entity ->
-                                BangumiPreviewCache.remember(entity)
-                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
-                            },
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(2f),
+                    ) {
+                        ProvideTransitionScope {
+                            SearchScreen(
+                                initialQuery = query,
+                                onBack = { navController.popBackStack() },
+                                onBangumiClick = { entity ->
+                                    BangumiPreviewCache.remember(entity)
+                                    navController.navigate(
+                                        ManaRoutes.detailRoute(entity.id.toString()),
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -224,11 +234,17 @@ fun ManaNavHost(
                     ),
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
-                    ProvideTransitionScope {
-                        BangumiDetailsRoute(
-                            bangumiId = bangumiId,
-                            onBack = { navController.popBackStack() },
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(2f),
+                    ) {
+                        ProvideTransitionScope {
+                            BangumiDetailsRoute(
+                                bangumiId = bangumiId,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
                     }
                 }
             }

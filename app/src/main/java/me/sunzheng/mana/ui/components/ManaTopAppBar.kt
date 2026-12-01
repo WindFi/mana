@@ -1,6 +1,5 @@
 package me.sunzheng.mana.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,17 +54,13 @@ fun ManaTopAppBar(
     ) {
         TopAppBar(
             title = {
-                AnimatedContent(
-                    targetState = title,
-                    label = "ManaTopAppBarTitle",
-                ) { currentTitle ->
-                    Text(
-                        text = currentTitle,
-                        style = MaterialTheme.typography.titleLargeEmphasized,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                // 一级页快速切换时标题必须与内容同一帧更新，避免标题/内容错配。
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             },
             modifier = modifier,
             navigationIcon = {
