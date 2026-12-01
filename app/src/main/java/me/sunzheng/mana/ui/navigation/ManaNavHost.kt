@@ -92,7 +92,7 @@ fun ManaNavHost(
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
-                    TabPage {
+                    TabPage(ManaRoutes.HOME) {
                         ProvideTransitionScope {
                             HomeScreen(
                                 onBangumiClick = { entity ->
@@ -162,7 +162,7 @@ fun ManaNavHost(
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
-                    TabPage {
+                    TabPage(ManaRoutes.FAVORITES) {
                         ProvideTransitionScope {
                             FavoritesScreen(
                                 onBangumiClick = { entity ->
@@ -183,7 +183,7 @@ fun ManaNavHost(
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
-                    TabPage {
+                    TabPage(ManaRoutes.PROFILE) {
                         ProfileScreen()
                     }
                 }

@@ -262,6 +262,7 @@ fun MainScaffold(
                 ) {
                     CompositionLocalProvider(
                         LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                        LocalTabCurrentRoute provides currentRoute,
                         LocalTabBackHandler provides tabBackHandler,
                     ) {
                         navHostContent(navController)
