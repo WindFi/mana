@@ -112,11 +112,8 @@ fun MainScaffold(
     fun selectTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
         if (route == currentRoute) return
-        // 目标栏已在返回栈里：直接弹回该实例，复用其 ViewModel 与已保存的滚动/筛选状态。
-        if (navController.popBackStack(route, inclusive = false)) {
-            return
-        }
-        // 首次进入该栏：压入返回栈，系统返回自然按访问顺序回上一页。
+        // TC-024：每次点一级页都留下这一次访问。即使目标页已在栈里也压入新的
+        // 返回栈条目，系统返回只弹出栈顶，不会把中间页清掉。
         navController.navigate(route) {
             launchSingleTop = true
         }
