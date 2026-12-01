@@ -66,6 +66,8 @@ import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.onair.airDateText
 import me.sunzheng.mana.ui.onair.displayTitle
 import me.sunzheng.mana.ui.onair.sharedBangumiCover
+import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
+import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager
 
@@ -146,7 +148,12 @@ fun BangumiDetailsScreen(
         bangumi?.coverImage?.dominantColor ?: bangumi?.cover_color
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        // 不透明底：转场交接帧里来源页仍会被组合，详情页没有底色时会把来源页的文字透出来。
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         when {
             !state.hasContent && state.errorMessage != null -> Column(
                 modifier = Modifier
@@ -260,8 +267,11 @@ private fun DetailBanner(
 }
 
 /**
- * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到旧版 `contentScrim` 红。
- * 标题与图标保持白色；深色主题也用旧版红（而不是深色主题的浅粉 `primary`），保证对比度。
+ * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到主题色。
+ *
+ * 折叠态底色取与一级页 AppBar 相同的品牌容器色（浅色旧版红、深色 surface），
+ * 深色模式下不再固定为红；标题与图标取同一主题的前景色，保证对比度（TC-053，
+ * 用户验收「深色下 Toolbar 折叠色跟随主题」）。
  */
 @Composable
 private fun DetailTopBar(
@@ -270,8 +280,8 @@ private fun DetailTopBar(
     onBack: () -> Unit,
 ) {
     val fraction = collapsedFraction.coerceIn(0f, 1f)
-    // 旧 `contentScrim` 在夜间仍是 #E62117；深色主题的 primary 是浅粉，白字压不住（R2-01）。
-    val scrim = DETAIL_SCRIM_COLOR
+    val scrim = LocalManaBrandContainerColor.current
+    val contentColor = LocalManaBrandContentColor.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -285,12 +295,12 @@ private fun DetailTopBar(
             Icon(
                 imageVector = DetailBackIcon,
                 contentDescription = stringResource(R.string.compose_detail_back),
-                tint = Color.White,
+                tint = contentColor,
             )
         }
         Text(
             text = title,
-            color = Color.White,
+            color = contentColor,
             style = MaterialTheme.typography.titleLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -525,5 +535,4 @@ private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
 private val SUMMARY_TOGGLE_WIDTH = 72.dp
-private val DETAIL_SCRIM_COLOR = Color(0xFFE62117)
 private const val PARALLAX_FACTOR = 0.5f

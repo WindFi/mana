@@ -7,6 +7,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -18,6 +20,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
@@ -232,12 +235,22 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
+                    // 进入详情时不淡入：页面根已铺不透明主题底，若同时淡入，700ms 内来源页文字
+                    // 会透过来与详情文字重叠。initialAlpha=1 保留与原默认一致的 700ms 转场时钟，
+                    // 共享元素动效不受影响；返回仍走默认 popExit 淡出（TC-059）。
+                    enterTransition = {
+                        fadeIn(animationSpec = tween(700), initialAlpha = 1f)
+                    },
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
+                    // 从搜索键盘里进入详情时收起 IME，避免详情页底下残留键盘（用户验收遗留项）。
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) { keyboard?.hide() }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .zIndex(2f),
+                            // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
+                            .zIndex(3f),
                     ) {
                         ProvideTransitionScope {
                             BangumiDetailsRoute(
