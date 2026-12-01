@@ -39,7 +39,7 @@ data class FavoritesRow(
  * 收藏页不可变 UiState。
  *
  * [filterIndex] 同时是收藏状态值（0 = 全部，1 = 想看 … 5 = 抛弃），与基线 spinner position
- * 直接透传 `filter(status)` 的语义一致。切换筛选时清空旧列表，避免旧筛选数据回闪（TC-041）。
+ * 直接透传 `filter(status)` 的语义一致。切换筛选时保留旧列表，新结果通过 animateItem 差分替换。
  */
 @Immutable
 data class FavoritesUiState(
@@ -56,18 +56,21 @@ data class FavoritesUiState(
  * 收藏页 UiState 归约：**纯函数**，可被 JVM 单测直接覆盖。
  *
  * - `LOADING`：保留既有行（有缓存时不清空），空列表才进入加载态；
- * - `SUCCESS`：以最新数据重建行；
+ * - `SUCCESS`：以最新数据重建行（空结果就是空态，不再保留旧筛选数据）；
  * - `ERROR`：保留既有行，仅记录错误文案。
  */
 internal fun reduceFavoritesState(
     previous: FavoritesUiState,
     resource: Resource<List<BangumiAndFavorites>>,
 ): FavoritesUiState {
-    val data = resource.data
-    val rows = if (data.isNullOrEmpty()) {
-        previous.rows
-    } else {
-        data.map { FavoritesRow(it.entity, it.state.status) }
+    val rows = when {
+        resource.code == Status.SUCCESS -> resource.data.orEmpty().map {
+            FavoritesRow(it.entity, it.state.status)
+        }
+        resource.data != null -> resource.data.map {
+            FavoritesRow(it.entity, it.state.status)
+        }
+        else -> previous.rows
     }
     return previous.copy(
         rows = rows,
@@ -101,9 +104,13 @@ class MyFavoriteViewModel @Inject constructor() : ViewModel() {
     /** 收藏页（Compose）入口：按筛选索引加载列表，索引即收藏状态值。 */
     fun selectFilter(index: Int) {
         val status = index.coerceIn(MIN_FILTER_INDEX, MAX_FILTER_INDEX)
-        // 切换筛选先清空旧数据，避免旧筛选结果回闪；加载态由随后的 Resource 归约维持。
+        // 切换筛选保留旧列表，等待新结果差分替换；只有首次加载（列表为空）才显示骨架。
         _uiState.update {
-            it.copy(filterIndex = status, rows = emptyList(), isLoading = true, errorMessage = null)
+            it.copy(
+                filterIndex = status,
+                isLoading = it.rows.isEmpty(),
+                errorMessage = null,
+            )
         }
         loadJob?.cancel()
         loadJob = viewModelScope.launch {

@@ -73,13 +73,13 @@ class MainScaffoldTest {
                             startDestination = ManaRoutes.HOME,
                         ) {
                             composable(ManaRoutes.HOME) {
-                                TabPage(ManaRoutes.HOME) { FakeHomePage() }
+                                TabPage { FakeHomePage() }
                             }
                             composable(ManaRoutes.FAVORITES) {
-                                TabPage(ManaRoutes.FAVORITES) { FakePage("favorites-page") }
+                                TabPage { FakePage("favorites-page") }
                             }
                             composable(ManaRoutes.PROFILE) {
-                                TabPage(ManaRoutes.PROFILE) { FakePage("profile-page") }
+                                TabPage { FakePage("profile-page") }
                             }
                         }
                     }

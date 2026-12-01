@@ -87,7 +87,7 @@ fun ManaNavHost(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 composable(ManaRoutes.HOME) {
-                    TabPage(ManaRoutes.HOME) {
+                    TabPage {
                         ProvideTransitionScope {
                             HomeScreen(
                                 onBangumiClick = { entity ->
@@ -145,7 +145,7 @@ fun ManaNavHost(
                 }
 
                 composable(ManaRoutes.FAVORITES) {
-                    TabPage(ManaRoutes.FAVORITES) {
+                    TabPage {
                         ProvideTransitionScope {
                             FavoritesScreen(
                                 onBangumiClick = { entity ->
@@ -160,7 +160,7 @@ fun ManaNavHost(
                 }
 
                 composable(ManaRoutes.PROFILE) {
-                    TabPage(ManaRoutes.PROFILE) {
+                    TabPage {
                         ProfileScreen()
                     }
                 }

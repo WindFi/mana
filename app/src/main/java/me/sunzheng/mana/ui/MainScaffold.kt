@@ -26,8 +26,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -113,21 +113,43 @@ fun MainScaffold(
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val context = LocalContext.current
-    val tabStateHolder = rememberSaveableStateHolder()
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
-    val tabPageCache = remember(tabStateHolder, tabViewModelOwner) {
-        tabViewModelOwner?.let { TabPageCache(tabStateHolder, it) }
+
+    // 三栏访问历史只记录一级页；登录前的 HOST/LOGIN 不进入这里。
+    val initialTab = ShellTab.entries.firstOrNull { it.route == startRoute }?.route
+        ?: ManaRoutes.HOME
+    val tabHistory = remember { mutableStateListOf(initialTab) }
+
+    fun navigateToTab(route: String) {
+        // 已在返回栈中：弹回原实例，保留滚动/筛选状态，不再创建重复条目。
+        if (navController.popBackStack(route, inclusive = false, saveState = true)) {
+            return
+        }
+        navController.navigate(route) {
+            // 不要用 graph.startDestination：登录后根是 HOME，graph 根仍是 HOST。
+            popUpTo(ManaRoutes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
     }
 
     fun selectTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
-        if (route == currentRoute) return
-        // TC-024：每次点一级页都留下这一次访问。即使目标页已在栈里也压入新的
-        // 返回栈条目，系统返回只弹出栈顶，不会把中间页清掉。
-        navController.navigate(route) {
-            launchSingleTop = true
+        if (route == navController.currentDestination?.route) return
+        if (tabHistory.lastOrNull() != route) {
+            tabHistory.add(route)
         }
+        navigateToTab(route)
     }
+
+    fun handleTabBack() {
+        if (tabHistory.size <= 1) return
+        tabHistory.removeAt(tabHistory.lastIndex)
+        navigateToTab(tabHistory.last())
+    }
+
+    val tabBackHandler: (() -> Unit)? =
+        if (showChrome && tabHistory.size > 1) ::handleTabBack else null
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
@@ -236,7 +258,10 @@ fun MainScaffold(
                         .fillMaxHeight()
                         .testTag(ShellTestTags.CONTENT),
                 ) {
-                    CompositionLocalProvider(LocalTabPageCache provides tabPageCache) {
+                    CompositionLocalProvider(
+                        LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                        LocalTabBackHandler provides tabBackHandler,
+                    ) {
                         navHostContent(navController)
                     }
                 }
