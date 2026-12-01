@@ -72,9 +72,15 @@ class MainScaffoldTest {
                             navController = controller,
                             startDestination = ManaRoutes.HOME,
                         ) {
-                            composable(ManaRoutes.HOME) { FakeHomePage() }
-                            composable(ManaRoutes.FAVORITES) { FakePage("favorites-page") }
-                            composable(ManaRoutes.PROFILE) { FakePage("profile-page") }
+                            composable(ManaRoutes.HOME) {
+                                TabPage(ManaRoutes.HOME) { FakeHomePage() }
+                            }
+                            composable(ManaRoutes.FAVORITES) {
+                                TabPage(ManaRoutes.FAVORITES) { FakePage("favorites-page") }
+                            }
+                            composable(ManaRoutes.PROFILE) {
+                                TabPage(ManaRoutes.PROFILE) { FakePage("profile-page") }
+                            }
                         }
                     }
                 }

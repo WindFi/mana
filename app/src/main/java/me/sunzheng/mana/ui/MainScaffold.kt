@@ -24,7 +24,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -32,6 +35,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -108,6 +112,12 @@ fun MainScaffold(
     val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val context = LocalContext.current
+    val tabStateHolder = rememberSaveableStateHolder()
+    val tabViewModelOwner = remember(context) { context.findHostActivity() }
+    val tabPageCache = remember(tabStateHolder, tabViewModelOwner) {
+        tabViewModelOwner?.let { TabPageCache(tabStateHolder, it) }
+    }
 
     fun selectTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -226,7 +236,9 @@ fun MainScaffold(
                         .fillMaxHeight()
                         .testTag(ShellTestTags.CONTENT),
                 ) {
-                    navHostContent(navController)
+                    CompositionLocalProvider(LocalTabPageCache provides tabPageCache) {
+                        navHostContent(navController)
+                    }
                 }
             }
         }

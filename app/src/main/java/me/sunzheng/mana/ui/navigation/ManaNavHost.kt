@@ -36,6 +36,7 @@ import me.sunzheng.mana.ui.bangumi.BangumiDetailsRoute
 import me.sunzheng.mana.ui.bangumi.BangumiPreviewCache
 import me.sunzheng.mana.ui.favorites.FavoritesScreen
 import me.sunzheng.mana.ui.feedback.FeedbackScreen
+import me.sunzheng.mana.ui.TabPage
 import me.sunzheng.mana.ui.home.HomeScreen
 import me.sunzheng.mana.ui.host.HostScreen
 import me.sunzheng.mana.ui.login.LoginScreen
@@ -86,13 +87,17 @@ fun ManaNavHost(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 composable(ManaRoutes.HOME) {
-                    ProvideTransitionScope {
-                        HomeScreen(
-                            onBangumiClick = { entity ->
-                                BangumiPreviewCache.remember(entity)
-                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
-                            },
-                        )
+                    TabPage(ManaRoutes.HOME) {
+                        ProvideTransitionScope {
+                            HomeScreen(
+                                onBangumiClick = { entity ->
+                                    BangumiPreviewCache.remember(entity)
+                                    navController.navigate(
+                                        ManaRoutes.detailRoute(entity.id.toString()),
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -140,18 +145,24 @@ fun ManaNavHost(
                 }
 
                 composable(ManaRoutes.FAVORITES) {
-                    ProvideTransitionScope {
-                        FavoritesScreen(
-                            onBangumiClick = { entity ->
-                                BangumiPreviewCache.remember(entity)
-                                navController.navigate(ManaRoutes.detailRoute(entity.id.toString()))
-                            },
-                        )
+                    TabPage(ManaRoutes.FAVORITES) {
+                        ProvideTransitionScope {
+                            FavoritesScreen(
+                                onBangumiClick = { entity ->
+                                    BangumiPreviewCache.remember(entity)
+                                    navController.navigate(
+                                        ManaRoutes.detailRoute(entity.id.toString()),
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
 
                 composable(ManaRoutes.PROFILE) {
-                    ProfileScreen()
+                    TabPage(ManaRoutes.PROFILE) {
+                        ProfileScreen()
+                    }
                 }
 
                 composable(ManaRoutes.FEEDBACK) {
