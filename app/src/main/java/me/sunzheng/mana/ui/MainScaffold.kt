@@ -1,6 +1,5 @@
 package me.sunzheng.mana.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -26,8 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -38,7 +35,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
@@ -113,35 +109,17 @@ fun MainScaffold(
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
-    // 三栏的访问历史：只记录首页/收藏/我的。登录前的 HOST/LOGIN 不属于三栏历史；
-    // 登录成功后首页是根，不能因为原始 startRoute 是 HOST 就把 Host 放进回退栈。
-    val initialTab = ShellTab.entries.firstOrNull { it.route == startRoute }?.route
-        ?: ManaRoutes.HOME
-    val tabHistory = remember { mutableStateListOf(initialTab) }
-
-    fun navigateToTab(route: String) {
-        // TC-021：切栏不重建页面。目标栏已在返回栈里时直接弹回该实例，复用其 ViewModel
-        // 与已保存的滚动 / 筛选状态；只有目标栏尚未创建时才新建一条并恢复其状态。
-        if (navController.popBackStack(route, inclusive = false, saveState = true)) {
-            return
-        }
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
-
     fun selectTab(route: String) {
-        // 防御：HOST/LOGIN 等非一级页不进入三栏历史。
         if (ShellTab.entries.none { it.route == route }) return
         if (route == currentRoute) return
-        if (tabHistory.lastOrNull() != route) {
-            tabHistory.add(route)
+        // 目标栏已在返回栈里：直接弹回该实例，复用其 ViewModel 与已保存的滚动/筛选状态。
+        if (navController.popBackStack(route, inclusive = false)) {
+            return
         }
-        navigateToTab(route)
+        // 首次进入该栏：压入返回栈，系统返回自然按访问顺序回上一页。
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -255,12 +233,6 @@ fun MainScaffold(
                 }
             }
         }
-    }
-
-    // 首页/收藏/我的三页按访问顺序回退；返回不会在三栏之间做固定切换。
-    BackHandler(enabled = showChrome && tabHistory.size > 1) {
-        tabHistory.removeAt(tabHistory.lastIndex)
-        tabHistory.lastOrNull()?.let(::navigateToTab)
     }
 }
 
