@@ -3,11 +3,16 @@ package me.sunzheng.mana.ui.host
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,7 +52,7 @@ import me.sunzheng.mana.utils.PreferenceManager
  * 合法则写入 `global` 私有 SP 的 `host` 键，然后由路由层返回登录页。
  */
 @Composable
-fun HostScreen(onConfirmed: () -> Unit) {
+fun HostScreen(onConfirmed: (viaIme: Boolean) -> Unit) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val preferences = remember(context) {
@@ -61,18 +66,22 @@ fun HostScreen(onConfirmed: () -> Unit) {
     var error by rememberSaveable { mutableStateOf(false) }
     val invalidMessage = stringResource(R.string.error_invalid_host)
 
-    fun confirm() {
+    fun confirm(viaIme: Boolean) {
         val candidate = host.trim()
         if (candidate.isEmpty() || !PatternsCompat.WEB_URL.matcher(candidate).matches()) {
             error = true
             return
         }
         error = false
-        focusManager.clearFocus()
+        // 从键盘 Go 进入账户页时保留焦点/键盘，由账户页首个输入框接手，
+        // 保证两页切换「只换内容、FAB 不动」（TC-123）。
+        if (!viaIme) {
+            focusManager.clearFocus()
+        }
         preferences.edit()
             .putString(PreferenceManager.Global.STR_KEY_HOST, candidate)
             .apply()
-        onConfirmed()
+        onConfirmed(viaIme)
     }
 
     Scaffold(
@@ -82,9 +91,13 @@ fun HostScreen(onConfirmed: () -> Unit) {
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { confirm() },
-                // 与账户页使用同一 imePadding 策略，三键/手势导航下与键盘距离一致。
-                modifier = Modifier.imePadding(),
+                onClick = { confirm(viaIme = false) },
+                // Scaffold 的 FAB 槽位已按 contentWindowInsets 让出导航栏；这里只补 IME 超出
+                // 导航栏的高度，避免两者相加把 FAB 抬到键盘上方 64dp（用户验收「FAB 太高」）。
+                // 三键/手势导航下都只保留 16dp 间距（TC-123）。
+                modifier = Modifier.windowInsetsPadding(
+                    WindowInsets.ime.exclude(WindowInsets.navigationBars),
+                ),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
@@ -115,7 +128,7 @@ fun HostScreen(onConfirmed: () -> Unit) {
                     autoCorrectEnabled = false,
                     imeAction = ImeAction.Go,
                 ),
-                keyboardActions = KeyboardActions(onGo = { confirm() }),
+                keyboardActions = KeyboardActions(onGo = { confirm(viaIme = true) }),
                 trailingIcon = if (host.isNotEmpty()) {
                     {
                         IconButton(onClick = { host = "" }) {

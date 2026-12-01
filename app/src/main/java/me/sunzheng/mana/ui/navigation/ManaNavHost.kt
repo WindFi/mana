@@ -15,7 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -83,6 +86,8 @@ fun ManaNavHost(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    // Host 页用键盘 Go 进账户页时，由账户页首个输入框接手焦点/键盘，保证两页切换「只换内容」（TC-123）。
+    var focusLoginUsername by remember { mutableStateOf(false) }
     SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalManaSharedTransitionScope provides this) {
             NavHost(
@@ -120,6 +125,8 @@ fun ManaNavHost(
                     popExitTransition = { ExitTransition.None },
                 ) {
                     LoginScreen(
+                        autoFocusUsername = focusLoginUsername,
+                        onAutoFocusConsumed = { focusLoginUsername = false },
                         onLoggedIn = {
                             navController.navigate(ManaRoutes.HOME) {
                                 // 清掉整个登录前图（含可能已被弹出的 HOST），首页成为新的根，
@@ -147,7 +154,8 @@ fun ManaNavHost(
                     popExitTransition = { ExitTransition.None },
                 ) {
                     HostScreen(
-                        onConfirmed = {
+                        onConfirmed = { viaIme ->
+                            focusLoginUsername = viaIme
                             // 从登录页进入时返回登录页；登出后 HOST 是起始页，则进入账户页。
                             // 不要对起始页调用 popBackStack：部分导航版本会成功弹出 HOST，
                             // 导致登录成功后返回栈里只剩 LOGIN。
