@@ -256,6 +256,8 @@ fun MainScaffold(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        // 快速切栏时先铺底，避免 NavHost 内容交接瞬间透出白/黑帧。
+                        .background(MaterialTheme.colorScheme.background)
                         .testTag(ShellTestTags.CONTENT),
                 ) {
                     CompositionLocalProvider(

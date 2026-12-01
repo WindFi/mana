@@ -20,7 +20,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -86,7 +85,13 @@ fun ManaNavHost(
                 startDestination = startRoute,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                composable(ManaRoutes.HOME) {
+                composable(
+                    route = ManaRoutes.HOME,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
                     TabPage {
                         ProvideTransitionScope {
                             HomeScreen(
@@ -112,10 +117,12 @@ fun ManaNavHost(
                     LoginScreen(
                         onLoggedIn = {
                             navController.navigate(ManaRoutes.HOME) {
-                                // 清掉登录前的 Host / 账户栈，首页成为新的根。
-                                popUpTo(navController.graph.findStartDestination().id) {
+                                // 清掉整个登录前图（含可能已被弹出的 HOST），首页成为新的根，
+                                // 避免返回时回到登录页/账户页。
+                                popUpTo(navController.graph.id) {
                                     inclusive = true
                                 }
+                                launchSingleTop = true
                             }
                         },
                     )
@@ -137,14 +144,24 @@ fun ManaNavHost(
                     HostScreen(
                         onConfirmed = {
                             // 从登录页进入时返回登录页；登出后 HOST 是起始页，则进入账户页。
-                            if (!navController.popBackStack()) {
+                            // 不要对起始页调用 popBackStack：部分导航版本会成功弹出 HOST，
+                            // 导致登录成功后返回栈里只剩 LOGIN。
+                            if (navController.previousBackStackEntry != null) {
+                                navController.popBackStack()
+                            } else {
                                 navController.navigate(ManaRoutes.LOGIN)
                             }
                         },
                     )
                 }
 
-                composable(ManaRoutes.FAVORITES) {
+                composable(
+                    route = ManaRoutes.FAVORITES,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
                     TabPage {
                         ProvideTransitionScope {
                             FavoritesScreen(
@@ -159,7 +176,13 @@ fun ManaNavHost(
                     }
                 }
 
-                composable(ManaRoutes.PROFILE) {
+                composable(
+                    route = ManaRoutes.PROFILE,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
                     TabPage {
                         ProfileScreen()
                     }
