@@ -113,7 +113,6 @@ fun ManaNavHost(
                                 }
                             }
                         },
-                        onOpenHost = { navController.navigate(ManaRoutes.HOST) },
                     )
                     // 节点未配置 ⇒ 自动弹 host 对话框路由（架构 14 节「节点未配置」）。
                     LaunchedEffect(Unit) {

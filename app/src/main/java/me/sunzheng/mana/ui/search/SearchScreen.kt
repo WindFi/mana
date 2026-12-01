@@ -269,6 +269,7 @@ private fun SearchResultList(
             OnAirItem(
                 row = OnAirRow(entity),
                 jaFirst = jaFirst,
+                modifier = Modifier.animateItem(),
                 onClick = { onBangumiClick(entity) },
             )
         }

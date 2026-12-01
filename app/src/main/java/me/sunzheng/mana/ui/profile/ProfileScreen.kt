@@ -15,11 +15,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,7 +31,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import me.sunzheng.mana.download.config.DownloadPreferences
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +56,7 @@ object ProfileTestTags {
     const val BACKGROUND_PLAYBACK = "mana-profile-background-playback"
     const val FLOATING_WINDOW = "mana-profile-floating-window"
     const val DOWNLOAD_CONCURRENCY = "mana-profile-download-concurrency"
+    const val DOWNLOAD_CONCURRENCY_SLIDER = "mana-profile-download-concurrency-slider"
     const val DOWNLOAD_PATH = "mana-profile-download-path"
     const val DOWNLOAD_MANAGER = "mana-profile-download-manager"
     const val THEME = "mana-profile-theme"
@@ -101,7 +107,6 @@ fun ProfileScreen(
         viewModel.refresh()
     }
 
-    var showConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
 
     DownloadPathDialogHost(controller = downloadPathController)
@@ -112,7 +117,7 @@ fun ProfileScreen(
         onJaFirstChange = viewModel::setJaFirst,
         onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
         onFloatingWindowChange = viewModel::requestFloatingWindowToggle,
-        onConcurrencyClick = { showConcurrencyDialog = true },
+        onConcurrencyChange = viewModel::setDownloadConcurrency,
         onPathClick = {
             when (val health = state.storageHealth) {
                 is StorageHealth.Invalid -> downloadPathController.showRecoveryDialog(health)
@@ -138,17 +143,6 @@ fun ProfileScreen(
         )
     }
 
-    if (showConcurrencyDialog) {
-        ProfileConcurrencyDialog(
-            current = state.downloadConcurrency,
-            onSelect = { value ->
-                viewModel.setDownloadConcurrency(value)
-                showConcurrencyDialog = false
-            },
-            onDismiss = { showConcurrencyDialog = false },
-        )
-    }
-
     if (state.pendingOverlayPermission) {
         DownloadPermissionUi.OverlayPermissionDialog(
             onGoToSettings = {
@@ -171,7 +165,7 @@ internal fun ProfileContent(
     onJaFirstChange: (Boolean) -> Unit = {},
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     onFloatingWindowChange: (Boolean) -> Unit = {},
-    onConcurrencyClick: () -> Unit = {},
+    onConcurrencyChange: (Int) -> Unit = {},
     onPathClick: () -> Unit = {},
     onDownloadManagerClick: () -> Unit = {},
     onThemeModeChange: (ThemeMode) -> Unit = {},
@@ -220,14 +214,11 @@ internal fun ProfileContent(
             enabled = state.floatingWindowEnabled,
             onCheckedChange = onFloatingWindowChange,
         )
-        ActionRow(
+        ConcurrencySliderRow(
             tag = ProfileTestTags.DOWNLOAD_CONCURRENCY,
             title = stringResource(R.string.pref_title_download_concurrency),
-            summary = stringResource(
-                R.string.download_concurrency_summary,
-                state.downloadConcurrency,
-            ),
-            onClick = onConcurrencyClick,
+            value = state.downloadConcurrency,
+            onChange = onConcurrencyChange,
         )
         ActionRow(
             tag = ProfileTestTags.DOWNLOAD_PATH,
@@ -310,6 +301,46 @@ private fun ThemeSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * 最大同时下载数滑块：范围沿用下载模块的 [DownloadPreferences.MIN_CONCURRENCY]..[MAX_CONCURRENCY]。
+ * 拖动时只更新本地显示，松手后写回；避免每一帧都触发 SharedPreferences 写入。
+ */
+@Composable
+private fun ConcurrencySliderRow(
+    tag: String,
+    title: String,
+    value: Int,
+    onChange: (Int) -> Unit,
+) {
+    var sliderValue by remember(value) { mutableFloatStateOf(value.toFloat()) }
+    Column(modifier = Modifier.testTag(tag)) {
+        ListItem(
+            headlineContent = { Text(text = title) },
+            supportingContent = {
+                Text(
+                    text = stringResource(
+                        R.string.download_concurrency_summary,
+                        sliderValue.roundToInt(),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+        )
+        Slider(
+            value = sliderValue,
+            onValueChange = { sliderValue = it },
+            onValueChangeFinished = { onChange(sliderValue.roundToInt()) },
+            valueRange = DownloadPreferences.MIN_CONCURRENCY.toFloat()..
+                DownloadPreferences.MAX_CONCURRENCY.toFloat(),
+            steps = DownloadPreferences.MAX_CONCURRENCY - DownloadPreferences.MIN_CONCURRENCY - 1,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag(ProfileTestTags.DOWNLOAD_CONCURRENCY_SLIDER),
+        )
     }
 }
 

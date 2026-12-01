@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,7 +137,12 @@ private fun EpisodeRow(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Box(modifier = Modifier.size(width = COVER_WIDTH, height = COVER_HEIGHT)) {
+            Box(
+                modifier = Modifier
+                    .size(width = COVER_WIDTH, height = COVER_HEIGHT)
+                    // 与首页列表封面统一为 8dp 圆角（TC-119 后续锁定项）。
+                    .clip(RoundedCornerShape(8.dp)),
+            ) {
                 val coverUrl = remember(coverHost, episode.thumbnailUrl) {
                     episode.thumbnailUrl
                         ?.takeIf { it.isNotBlank() }

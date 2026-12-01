@@ -26,7 +26,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -77,7 +76,6 @@ import me.sunzheng.mana.utils.PreferenceManager
 @Composable
 fun LoginScreen(
     onLoggedIn: () -> Unit,
-    onOpenHost: () -> Unit,
     viewModel: AccountViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -156,14 +154,8 @@ fun LoginScreen(
 
     Scaffold(
         topBar = {
-            ManaTopAppBar(
-                title = stringResource(R.string.app_name),
-                primaryAction = {
-                    TextButton(onClick = onOpenHost) {
-                        Text(text = stringResource(R.string.title_action_node))
-                    }
-                },
-            )
+            // 账户页右上角不再放节点按钮；Host 与账户页靠返回栈切换。
+            ManaTopAppBar(title = stringResource(R.string.app_name))
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {

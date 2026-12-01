@@ -127,9 +127,9 @@ fun OnAirScreen(
                         OnAirItem(
                             row = row,
                             jaFirst = jaFirst,
-                            modifier = Modifier.testTag(
-                                OnAirTestTags.item(row.bangumi.id.toString()),
-                            ),
+                            modifier = Modifier
+                                .animateItem()
+                                .testTag(OnAirTestTags.item(row.bangumi.id.toString())),
                             onClick = { onBangumiClick(row.bangumi) },
                         )
                     }

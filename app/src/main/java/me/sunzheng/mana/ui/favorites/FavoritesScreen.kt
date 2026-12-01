@@ -108,6 +108,7 @@ fun FavoritesScreen(
                             jaFirst = jaFirst,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .testTag(FavoritesTestTags.item(row.bangumi.id.toString())),
                             onClick = { onBangumiClick(row.bangumi) },
                         )

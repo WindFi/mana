@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -110,7 +113,10 @@ fun MainScaffold(
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
-    fun selectTab(route: String) {
+    // 三栏的访问历史：系统返回回到上一个页面，而不是固定回首页。
+    val tabHistory = remember { mutableStateListOf(startRoute) }
+
+    fun navigateToTab(route: String) {
         // TC-021：切栏不重建页面。目标栏已在返回栈里时直接弹回该实例，复用其 ViewModel
         // 与已保存的滚动 / 筛选状态；只有目标栏尚未创建时才新建一条并恢复其状态。
         if (navController.popBackStack(route, inclusive = false, saveState = true)) {
@@ -123,6 +129,14 @@ fun MainScaffold(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun selectTab(route: String) {
+        if (route == currentRoute) return
+        if (tabHistory.lastOrNull() != route) {
+            tabHistory.add(route)
+        }
+        navigateToTab(route)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -236,6 +250,12 @@ fun MainScaffold(
                 }
             }
         }
+    }
+
+    // 首页/收藏/我的三页按访问顺序回退；返回不会在三栏之间做固定切换。
+    BackHandler(enabled = showChrome && tabHistory.size > 1) {
+        tabHistory.removeAt(tabHistory.lastIndex)
+        tabHistory.lastOrNull()?.let(::navigateToTab)
     }
 }
 
