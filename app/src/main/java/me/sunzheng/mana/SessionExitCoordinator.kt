@@ -8,6 +8,7 @@ import android.util.Log
 import java.lang.ref.WeakReference
 import androidx.lifecycle.Observer
 import me.sunzheng.mana.account.auth.SessionStateHolder
+import me.sunzheng.mana.ui.navigation.ManaRoutes
 
 /**
  * 「会话被外部清掉」⇒ **任意页面** 都必须离开并回到登录页（openspec change `fix-session-store-defects` design D16）。
@@ -16,13 +17,14 @@ import me.sunzheng.mana.account.auth.SessionStateHolder
  * `LoginActivity` 里的 NavHost。用户在**播放页 / 搜索页 / 收藏页 / 详情页 / 设置页**（都是独立 Activity）
  * 删除系统账号时，数据虽然清了，界面却停在原地 —— 尤其播放器会继续放音。
  *
- * 做法：进程级监听 [SessionStateHolder.revision]，一旦递增（= 会话被外部清掉）且当前页不是登录壳，
- * 就 `NEW_TASK|CLEAR_TASK` 启动 [MainActivity] 并路由到 `login`：**整个返回栈被清掉**（播放器等页面
- * 一起 finish，播放器 `onDestroy` 会自行发 `ACTION_RELEASE`/`ACTION_STOP` ⇒ 播放随之停止），
- * 登录壳重新按判据渲染 `login` 路由。当前页就是登录壳时不动作，交给它自己的会话判定，避免闪一下重建。
+ * 做法：进程级监听 [SessionStateHolder.revision]，一旦递增（= 会话被外部清掉）且当前页不在登录门控页，
+ * 就 `NEW_TASK|CLEAR_TASK` 启动 [MainActivity] 并路由到 `host` / `login` 门控：**整个返回栈被清掉**
+ * （播放器等页面一起 finish，播放器 `onDestroy` 会自行发 `ACTION_RELEASE`/`ACTION_STOP` ⇒ 播放随之停止），
+ * 登录壳重新按判据渲染门控路由。当前页已在门控页时不动作，交给它自己的会话判定，避免闪一下重建。
  *
- * 落位说明：T2 起从 `LoginActivity.kt` 抽为独立文件，便于 T6 归档旧壳后仍可复用；逻辑零变更，
- * 只有重启目标由 `LoginActivity` 改为 `MainActivity` + `login` 路由（架构 4.1 / 7.4）。
+ * 落位说明：T2 起从 `LoginActivity.kt` 抽为独立文件，便于 T6 归档旧壳后仍可复用；T6 起重启目标
+ * 改为 `MainActivity`（架构 4.1 / 7.4），门控判断也随单 Activity 架构改为看 NavHost 当前目的地
+ * （见 [isLoginGateRoute]）。
  *
  * 生命周期：协调器与进程同寿，`observeForever` 不解除（进程级单例，见 [install] 的幂等）。
  */
@@ -48,8 +50,8 @@ class SessionExitCoordinator private constructor(
             return
         }
         val currentActivity = resumedActivity.get()
-        if (currentActivity is LoginActivity) {
-            Log.i(TAG, "会话被清空：当前已在登录壳，交给它自己的会话判定")
+        if (currentActivity.isAtLoginGate()) {
+            Log.i(TAG, "会话被清空：当前已在登录门控页，不重启宿主")
             return
         }
         Log.i(
@@ -115,6 +117,28 @@ class SessionExitCoordinator private constructor(
         }
     }
 }
+
+/**
+ * 当前 Activity 是否**已经在登录门控页**上。
+ *
+ * 旧架构里登录壳是独立 [LoginActivity]，判断退化成类型检查；单 Activity 架构下 `MainActivity`
+ * 同时承载「已登录页面」与 `host` / `login` 门控路由，必须再看 NavHost 当前目的地，
+ * 否则「主动登出 → 已经落在 Host」会被当成需要退出并重启的登录后页面：
+ * 账号监听在 `RECHECK_DELAY_MS` 后补发的 `notifySessionCleared` 会把刚画出来的 Host 整页重建一次。
+ */
+private fun Activity?.isAtLoginGate(): Boolean = when (this) {
+    is LoginActivity -> true
+    is MainActivity -> isShowingLoginGate()
+    else -> false
+}
+
+/**
+ * 登录门控路由：`host`（节点配置）与 `login`（账户页）。
+ *
+ * 命中任一都表示界面已在登录壳上，没有「已登录页面」需要退出；切换宿主只会让页面重建。
+ */
+internal fun isLoginGateRoute(route: String?): Boolean =
+    route == ManaRoutes.HOST || route == ManaRoutes.LOGIN
 
 /**
  * 该版本号变化是否代表「会话刚被外部清掉」。

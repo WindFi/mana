@@ -13,10 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.account.AccountViewModel
@@ -58,6 +60,15 @@ class MainActivity @Inject constructor() : ComponentActivity() {
      */
     private var startRoute by mutableStateOf<String?>(null)
 
+    /**
+     * 当前 `NavHost` 的控制器；用于回答「壳是不是已经停在登录门控页」。
+     *
+     * [SessionExitCoordinator] 需要在「会话被清掉」时判断当前页是不是登录壳：若是就不重启宿主。
+     * 旧架构这条判断靠 `resumedActivity is LoginActivity`；单 Activity 架构下只能看 NavHost 的当前目的地。
+     * 只在 Compose 内赋值（`SideEffect`），持有方是 Activity 自身，不会泄漏到进程级协调器。
+     */
+    private var navController: NavHostController? = null
+
     @OptIn(ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,8 +88,10 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                 } else {
                     // 共享元素作用域必须在 Composition 内、NavHost 之上；T4 把 AnimatedContentScope 透传给列表项。
                     SharedTransitionLayout {
+                        val controller = rememberNavController()
+                        SideEffect { navController = controller }
                         MainScaffold(
-                            navController = rememberNavController(),
+                            navController = controller,
                             startRoute = route,
                         )
                     }
@@ -96,6 +109,19 @@ class MainActivity @Inject constructor() : ComponentActivity() {
             accountViewModel.checkIsLogin(this)
         }
     }
+
+    /**
+     * 壳当前是否停在登录门控页（`host` / `login`）。
+     *
+     * `SessionExitCoordinator` 据此避免「已经在登录壳还再 `NEW_TASK|CLEAR_TASK` 重建宿主」：
+     * 主动登出先清会话（账号库删除账号会被系统账号监听当成「外部删除」，400ms 后广播一次
+     * `notifySessionCleared`），此时宿主已经落在 `host`；若再重启一次，就会把刚画出来的 Host 页
+     * 整页重建（用户可见「闪一下」）。
+     *
+     * `NavHost` 还没组合时用 [startRoute] 兜底，保证首帧之前收到回调也能得到正确判断。
+     */
+    internal fun isShowingLoginGate(): Boolean =
+        isLoginGateRoute(navController?.currentDestination?.route ?: startRoute)
 
     /**
      * 显式转发来的路由优先；只带 [EXTRA_LOGGED_IN] 的旧调用方按布尔落点；
