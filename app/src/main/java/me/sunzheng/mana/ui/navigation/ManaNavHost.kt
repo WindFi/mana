@@ -2,6 +2,7 @@ package me.sunzheng.mana.ui.navigation
 
 import android.content.Context
 import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -9,6 +10,7 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -28,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -98,7 +101,7 @@ fun ManaNavHost(
                 composable(
                     route = ManaRoutes.HOME,
                     enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
+                    exitTransition = { listExitTransition(ExitTransition.None) },
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
@@ -171,7 +174,7 @@ fun ManaNavHost(
                 composable(
                     route = ManaRoutes.FAVORITES,
                     enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
+                    exitTransition = { listExitTransition(ExitTransition.None) },
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
@@ -216,6 +219,8 @@ fun ManaNavHost(
                             defaultValue = null
                         },
                     ),
+                    // 其余去向沿用 NavHost 默认的 700ms 淡出；只有去详情时保留来源页到转场结束。
+                    exitTransition = { listExitTransition(fadeOut(animationSpec = tween(700))) },
                 ) { entry ->
                     val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
                     Box(
@@ -280,6 +285,30 @@ private fun AnimatedContentScope.ProvideTransitionScope(content: @Composable () 
         content()
     }
 }
+
+/**
+ * 列表页（首页 / 收藏 / 搜索结果）在**进入详情**时的退出转场。
+ *
+ * 共享元素 `bangumi-cover-{id}` 的起点是来源列表项里的那张封面：只有来源页在详情进入转场的
+ * 700ms 内仍在组合里，库才能把「出/入」两个 `sharedElement` 配成一次 match，并从来源封面的
+ * 实时 bounds 动画到详情头图。
+ *
+ * 若来源页用 [ExitTransition.None]（没有退出动画），它的出组合条件在第一帧就满足：详情页的
+ * 封面只能拿到自己的 lookahead bounds，`configureActiveMatch` 退化成「起点 = 终点」，观感就是
+ * 进入方向没有动效；返回方向一直正常，因为详情页的 `popExitTransition` 仍是 NavHost 默认的
+ * 700ms 淡出，来源页（详情）在整个转场里都不会被回收。
+ *
+ * 因此只在目标目的地是 [ManaRoutes.DETAIL] 时用 [ExitTransition.KeepUntilTransitionsFinished]
+ * 把来源页保留到转场结束；其余去向（切栏 / 搜索 / 反馈 / 返回）仍用 [fallback]，不改变既有转场。
+ */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.listExitTransition(
+    fallback: ExitTransition,
+): ExitTransition =
+    if (targetState.destination.route == ManaRoutes.DETAIL) {
+        ExitTransition.KeepUntilTransitionsFinished
+    } else {
+        fallback
+    }
 
 /**
  * 反馈页路由宿主（T4 把 `feedback` 并入 NavHost）。
