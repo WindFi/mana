@@ -266,6 +266,15 @@ fun ManaNavHost(
                             animationSpec = tween(300, easing = FastOutSlowInEasing),
                         )
                     },
+                    // 旧版没有单独设 `windowExitTransition` / `windowReturnTransition`，
+                    // 框架默认返回 = 进入的 reverse（`@android:transition/fade`，300ms，FastOutSlowIn）。
+                    // 这里显式补同参数 `fadeOut`：详情淡出 300ms，共享元素同用 300ms `BoundsTransform`
+                    // 飞回被点条目，两个方向都对齐旧版。
+                    popExitTransition = {
+                        fadeOut(
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        )
+                    },
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
                     // 从搜索键盘里进入详情时收起 IME，避免详情页底下残留键盘（用户验收遗留项）。
