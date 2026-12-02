@@ -3,7 +3,6 @@ package me.sunzheng.mana.ui
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,14 +26,11 @@ internal val LocalTabViewModelStoreOwner = staticCompositionLocalOf<ViewModelSto
 /** 当前一级页路由；用于让正在进入的页面覆盖正在退出的页面，消除交接帧重叠。 */
 internal val LocalTabCurrentRoute = compositionLocalOf { ManaRoutes.HOME }
 
-/** 当前一级页的返回处理；为 null 时交给系统/导航默认行为。 */
-internal val LocalTabBackHandler = staticCompositionLocalOf<(() -> Unit)?> { null }
-
 /**
  * 一级页宿主：不引入自定义 View/控件。
  * - 页面根按当前 route 提升 zIndex，并铺不透明主题底色；
  * - 用 Activity 的 ViewModelStore 复用一级页数据；
- * - 在当前页内安装 BackHandler，保证系统返回只离开当前页。
+ * - 不安装返回处理：一级页切栏不压栈（见 `MainScaffold.navigateToTab`），返回交给导航栈 / 系统。
  */
 @Composable
 internal fun TabPage(
@@ -78,9 +74,6 @@ internal fun TabPage(
                 content()
             }
         }
-    }
-    LocalTabBackHandler.current?.let { onBack ->
-        BackHandler(onBack = onBack)
     }
 }
 

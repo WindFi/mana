@@ -26,7 +26,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -92,8 +91,9 @@ internal enum class ShellTab(
  *
  * - 三个一级页的标题由 [ManaTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
  *   不随页面变化（架构 7.3）；
- * - 切栏用 `popUpTo(startDestination){saveState}` + `restoreState` + `launchSingleTop`，
- *   保证三栏各自独立回退栈与滚动位置（架构 7.2）；
+ * - 切栏用 `popUpTo(当前栏){inclusive, saveState}` + `restoreState` + `launchSingleTop`：把当前栏
+ *   自己也弹掉，任一时刻可见返回栈只剩一条一级页条目，返回不跨栏、直接交系统退出（TC-024 / TC-125）；
+ *   各栏滚动位置与筛选 / 分页状态按自身路由保存 / 恢复（架构 7.2 / TC-021 / TC-034）。
  * - 门控路由（`login` / `host`）与二级页不显示三栏与一级顶栏。
  *
  * [navHostContent] 默认就是 [ManaNavHost]；仪器测试注入一个只注册三条路由的假 NavHost，
@@ -115,41 +115,23 @@ fun MainScaffold(
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
 
-    // 三栏访问历史只记录一级页；登录前的 HOST/LOGIN 不进入这里。
-    val initialTab = ShellTab.entries.firstOrNull { it.route == startRoute }?.route
-        ?: ManaRoutes.HOME
-    val tabHistory = remember { mutableStateListOf(initialTab) }
-
     fun navigateToTab(route: String) {
-        // 已在返回栈中：弹回原实例，保留滚动/筛选状态，不再创建重复条目。
-        if (navController.popBackStack(route, inclusive = false, saveState = true)) {
-            return
-        }
+        if (ShellTab.entries.none { it.route == route }) return
+        val fromRoute = navController.currentDestination?.route ?: return
+        if (route == fromRoute) return
         navController.navigate(route) {
-            // 不要用 graph.startDestination：登录后根是 HOME，graph 根仍是 HOST。
-            popUpTo(ManaRoutes.HOME) { saveState = true }
+            // 把当前一级栏自己也弹掉（inclusive）并保存它的状态，使任一时刻可见返回栈只剩目标栏一条：
+            // 系统按键返回与手势返回都由 Navigation 判为「无可弹条目」→ 交系统退出（TC-024 / TC-125），
+            // 不再退回上一栏。状态以「被弹掉的栏」自己的 route 为键存档，回到该栏时 restoreState
+            // 按目标 route 命中，所以滚动位置 / 筛选 / 分页仍保留（TC-021 / TC-034）。
+            popUpTo(fromRoute) {
+                inclusive = true
+                saveState = true
+            }
             launchSingleTop = true
             restoreState = true
         }
     }
-
-    fun selectTab(route: String) {
-        if (ShellTab.entries.none { it.route == route }) return
-        if (route == navController.currentDestination?.route) return
-        if (tabHistory.lastOrNull() != route) {
-            tabHistory.add(route)
-        }
-        navigateToTab(route)
-    }
-
-    fun handleTabBack() {
-        if (tabHistory.size <= 1) return
-        tabHistory.removeAt(tabHistory.lastIndex)
-        navigateToTab(tabHistory.last())
-    }
-
-    val tabBackHandler: (() -> Unit)? =
-        if (showChrome && tabHistory.size > 1) ::handleTabBack else null
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
@@ -206,7 +188,7 @@ fun MainScaffold(
                             NavigationBarItem(
                                 modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                                 selected = selected,
-                                onClick = { if (!selected) selectTab(tab.route) },
+                                onClick = { if (!selected) navigateToTab(tab.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) {
@@ -236,7 +218,7 @@ fun MainScaffold(
                             NavigationRailItem(
                                 modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                                 selected = selected,
-                                onClick = { if (!selected) selectTab(tab.route) },
+                                onClick = { if (!selected) navigateToTab(tab.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) {
@@ -263,7 +245,6 @@ fun MainScaffold(
                     CompositionLocalProvider(
                         LocalTabViewModelStoreOwner provides tabViewModelOwner,
                         LocalTabCurrentRoute provides currentRoute,
-                        LocalTabBackHandler provides tabBackHandler,
                     ) {
                         navHostContent(navController)
                     }

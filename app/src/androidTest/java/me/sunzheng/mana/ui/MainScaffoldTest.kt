@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -44,17 +45,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 主壳（T2）仪器测试：三栏切换、各栏独立回退栈与滚动位置恢复、统一顶栏在三栏间尺寸不变、
- * Tab 文案与顺序、宽窗口切 NavigationRail。
+ * 主壳（T2）仪器测试：三栏切换、切栏后返回栈只剩当前栏一条、各栏滚动位置恢复、
+ * 统一顶栏在三栏间尺寸不变、Tab 文案与顺序、宽窗口切 NavigationRail、
+ * 一级页根返回退桌面（TC-024 / TC-125）。
  *
  * 测试注入一个只注册三条一级路由的假 NavHost，只验证壳本身；真实的 [ManaNavHost] 依赖
  * Hilt 与旧 Activity 过渡桥，不在这里验证。
+ *
+ * 方案 1「切栏清根」的状态恢复门在这里断言：切走时当前栏被 inclusive 弹出并保存，
+ * 切回时 `restoreState` 按目标栏 route 命中，列表滚动位置不回顶（TC-021 / TC-034）。
  */
 @RunWith(AndroidJUnit4::class)
 class MainScaffoldTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /** 假 NavHost 的控制器；由 [setShell] 在组合时捕获，用于断言返回栈条数。 */
+    private lateinit var navController: NavHostController
 
     private val homeLabel: String
         get() = composeRule.activity.getString(R.string.compose_shell_tab_home)
@@ -67,16 +75,18 @@ class MainScaffoldTest {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
                 val shell: @Composable () -> Unit = {
-                    MainScaffold(navController = rememberNavController()) { controller ->
+                    val controller = rememberNavController()
+                    navController = controller
+                    MainScaffold(navController = controller) { navHostController ->
                         NavHost(
-                            navController = controller,
+                            navController = navHostController,
                             startDestination = ManaRoutes.HOME,
                         ) {
                             composable(ManaRoutes.HOME) {
                                 TabPage(ManaRoutes.HOME) { FakeHomePage() }
                             }
                             composable(ManaRoutes.FAVORITES) {
-                                TabPage(ManaRoutes.FAVORITES) { FakePage("favorites-page") }
+                                TabPage(ManaRoutes.FAVORITES) { FakeFavoritesPage() }
                             }
                             composable(ManaRoutes.PROFILE) {
                                 TabPage(ManaRoutes.PROFILE) { FakePage("profile-page") }
@@ -100,6 +110,37 @@ class MainScaffoldTest {
         composeRule.waitForIdle()
     }
 
+    /** 断言当前停在 [route]，且可见返回栈只剩这一条一级条目（切栏不再产生可回退条目）。 */
+    private fun assertOnlyTabOnBackStack(route: String) {
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            assertEquals("当前栏应为 $route", route, navController.currentDestination?.route)
+            assertEquals(
+                "切栏后可见返回栈应只剩当前栏一条，$route 实际是 ${navController.visibleEntries.value}",
+                1,
+                navController.visibleEntries.value.size,
+            )
+            assertEquals(
+                route,
+                navController.visibleEntries.value.first().destination.route,
+            )
+        }
+    }
+
+    /**
+     * 模拟系统返回（按键 / 手势最终都走 `OnBackPressedDispatcher`）。
+     *
+     * 一级页只有一条可见条目时，NavController 的返回回调应处于 disabled，dispatcher 落到
+     * Activity 默认的 `finish()`；若回调被启用（说明切栏又压栈了），这里会弹栈而不是结束，
+     * 断言会失败并暴露回归。
+     */
+    private fun pressSystemBackAndAssertFinishing(reason: String) {
+        composeRule.runOnUiThread {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        assertTrue(reason, composeRule.activity.isFinishing)
+    }
+
     private fun titleHeight(): Float =
         composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot().height.value
 
@@ -121,7 +162,7 @@ class MainScaffoldTest {
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsSelected()
 
         selectTab(ManaRoutes.FAVORITES)
-        composeRule.onNodeWithText("favorites-page").assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsSelected()
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsNotSelected()
 
@@ -174,6 +215,38 @@ class MainScaffoldTest {
     }
 
     @Test
+    fun eachTabLeavesOnlyItselfOnTheVisibleBackStack() {
+        setShell()
+        assertOnlyTabOnBackStack(ManaRoutes.HOME)
+
+        selectTab(ManaRoutes.FAVORITES)
+        assertOnlyTabOnBackStack(ManaRoutes.FAVORITES)
+
+        selectTab(ManaRoutes.PROFILE)
+        assertOnlyTabOnBackStack(ManaRoutes.PROFILE)
+
+        // 往返切回也不能累积条目（TC-024 步骤 4）。
+        selectTab(ManaRoutes.HOME)
+        assertOnlyTabOnBackStack(ManaRoutes.HOME)
+        selectTab(ManaRoutes.FAVORITES)
+        assertOnlyTabOnBackStack(ManaRoutes.FAVORITES)
+    }
+
+    @Test
+    fun repeatedTabSwitchDoesNotAccumulateBackStackEntries() {
+        setShell()
+
+        repeat(3) {
+            selectTab(ManaRoutes.FAVORITES)
+            assertOnlyTabOnBackStack(ManaRoutes.FAVORITES)
+            selectTab(ManaRoutes.PROFILE)
+            assertOnlyTabOnBackStack(ManaRoutes.PROFILE)
+            selectTab(ManaRoutes.HOME)
+            assertOnlyTabOnBackStack(ManaRoutes.HOME)
+        }
+    }
+
+    @Test
     fun scrollPositionIsRestoredAfterSwitchingTabs() {
         setShell()
 
@@ -181,10 +254,58 @@ class MainScaffoldTest {
         composeRule.onNodeWithText("item-30").assertIsDisplayed()
 
         selectTab(ManaRoutes.FAVORITES)
-        composeRule.onNodeWithText("favorites-page").assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
 
         selectTab(ManaRoutes.HOME)
         composeRule.onNodeWithText("item-30").assertIsDisplayed()
+    }
+
+    /**
+     * 方案 1 的状态恢复硬门：首页滚到中部 → 收藏滚到中部 → 我的 → 回首页 → 回收藏，
+     * 两栏的滚动位置都必须按各自 route 的 saved state 恢复（TC-021 / TC-034）。
+     */
+    @Test
+    fun everyTabRestoresItsOwnScrollPositionAfterRoundTrip() {
+        setShell()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performScrollToIndex(30)
+        composeRule.onNodeWithText("item-30").assertIsDisplayed()
+
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).performScrollToIndex(20)
+        composeRule.onNodeWithText("fav-item-20").assertIsDisplayed()
+
+        selectTab(ManaRoutes.PROFILE)
+        composeRule.onNodeWithText("profile-page").assertIsDisplayed()
+
+        selectTab(ManaRoutes.HOME)
+        composeRule.onNodeWithText("item-30").assertIsDisplayed()
+
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithText("fav-item-20").assertIsDisplayed()
+    }
+
+    @Test
+    fun backOnHomeRootFinishesActivity() {
+        setShell()
+        assertOnlyTabOnBackStack(ManaRoutes.HOME)
+        pressSystemBackAndAssertFinishing("首页根返回应退桌面（TC-125）")
+    }
+
+    @Test
+    fun backOnFavoritesRootFinishesActivity() {
+        setShell()
+        selectTab(ManaRoutes.FAVORITES)
+        assertOnlyTabOnBackStack(ManaRoutes.FAVORITES)
+        pressSystemBackAndAssertFinishing("非首页根返回应直接退桌面")
+    }
+
+    @Test
+    fun backOnProfileRootFinishesActivity() {
+        setShell()
+        selectTab(ManaRoutes.PROFILE)
+        assertOnlyTabOnBackStack(ManaRoutes.PROFILE)
+        pressSystemBackAndAssertFinishing("非首页根返回应直接退桌面")
     }
 
     @Test
@@ -195,7 +316,7 @@ class MainScaffoldTest {
         composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
 
         selectTab(ManaRoutes.FAVORITES)
-        composeRule.onNodeWithText("favorites-page").assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
 
         selectTab(ManaRoutes.HOME)
         composeRule.onNodeWithTag(FakeHomeListTag).assertIsDisplayed()
@@ -203,6 +324,7 @@ class MainScaffoldTest {
 }
 
 private const val FakeHomeListTag = "fake-home-list"
+private const val FakeFavoritesListTag = "fake-favorites-list"
 
 @Composable
 private fun FakeHomePage() {
@@ -217,6 +339,24 @@ private fun FakeHomePage() {
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("fake-item-$index"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FakeFavoritesPage() {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(FakeFavoritesListTag),
+    ) {
+        items((0 until 60).toList(), key = { it }) { index ->
+            Text(
+                text = "fav-item-$index",
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("fake-fav-item-$index"),
             )
         }
     }
