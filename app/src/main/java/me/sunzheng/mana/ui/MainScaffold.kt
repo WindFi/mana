@@ -7,13 +7,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,9 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
-import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.navigation.ManaNavHost
-import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
 /** 三栏切换与统一顶栏的仪器测试锚点（`MainScaffoldTest` 使用）。 */
@@ -163,9 +158,6 @@ fun MainScaffold(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        // TC-022 / TC-120：顶栏与状态栏区域使用和整页同一个主题进度插值出的品牌色。
-        val topBarSurface = LocalManaBrandContainerColor.current
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -174,39 +166,31 @@ fun MainScaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (showChrome) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = statusBarTop)
-                            .background(topBarSurface)
-                            // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
-                            .onSizeChanged { topInset = with(density) { it.height.toDp() } },
-                    ) {
-                        ManaTopAppBar(
-                            title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
-                            modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                            brandContainer = true,
-                            primaryAction = if (currentRoute == ManaRoutes.HOME) {
-                                {
-                                    IconButton(
-                                        onClick = {
-                                            navController.navigate(ManaRoutes.searchRoute())
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = ShellIcons.Search,
-                                            contentDescription = stringResource(
-                                                R.string.action_search
-                                            ),
-                                        )
-                                    }
+                    ManaBrandTopAppBar(
+                        title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
+                        modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                        primaryAction = if (currentRoute == ManaRoutes.HOME) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        navController.navigate(ManaRoutes.searchRoute())
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = ShellIcons.Search,
+                                        contentDescription = stringResource(
+                                            R.string.action_search
+                                        ),
+                                    )
                                 }
-                            } else {
-                                null
-                            },
-                            scrollBehavior = scrollBehavior,
-                        )
-                    }
+                            }
+                        } else {
+                            null
+                        },
+                        scrollBehavior = scrollBehavior,
+                        // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
+                        onSizeChanged = { topInset = with(density) { it.height.toDp() } },
+                    )
                 }
             },
             bottomBar = {

@@ -2,7 +2,11 @@ package me.sunzheng.mana.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -11,7 +15,9 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
 import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
 
@@ -92,6 +98,51 @@ fun ManaTopAppBar(
                 actionIconContentColor = contentColor,
             ),
             scrollBehavior = scrollBehavior,
+        )
+    }
+}
+
+/**
+ * 品牌顶栏的完整容器：品牌色同时铺满顶栏与状态栏区域。
+ *
+ * 三个一级页（`MainScaffold`）与二级页（搜索 / 下载管理 / 反馈）共用这一个入口，保证容器色、
+ * 前景色、高度、标题排版、返回与操作图标行为逐项一致（MANA-35）。
+ *
+ * 之所以不直接 `ManaTopAppBar(brandContainer = true)`：Material3 `TopAppBar` 的
+ * `windowInsetsPadding` 把状态栏 inset 加在容器背景**之外**，状态栏那条区域没有底色。
+ * 这里用与整页同一主题进度插值出的品牌色在外层铺满，顶栏本身保持透明容器，
+ * 避免 Material3 内部再动画一次容器色（TC-120）。
+ *
+ * @param onSizeChanged 一级页用它实测顶栏（含状态栏）高度做内容避让；二级页不需要。
+ */
+@Composable
+fun ManaBrandTopAppBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    navigationIcon: (@Composable () -> Unit)? = null,
+    primaryAction: (@Composable () -> Unit)? = null,
+    secondaryAction: (@Composable () -> Unit)? = null,
+    scrollBehavior: TopAppBarScrollBehavior? = null,
+    onSizeChanged: ((IntSize) -> Unit)? = null,
+) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = statusBarTop)
+            .background(LocalManaBrandContainerColor.current)
+            .then(
+                if (onSizeChanged != null) Modifier.onSizeChanged(onSizeChanged) else Modifier
+            ),
+    ) {
+        ManaTopAppBar(
+            title = title,
+            modifier = modifier,
+            navigationIcon = navigationIcon,
+            primaryAction = primaryAction,
+            secondaryAction = secondaryAction,
+            scrollBehavior = scrollBehavior,
+            brandContainer = true,
         )
     }
 }

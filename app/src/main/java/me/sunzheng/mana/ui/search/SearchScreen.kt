@@ -53,7 +53,7 @@ import me.sunzheng.mana.home.search.SearchUiState
 import me.sunzheng.mana.home.search.SearchViewModel
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
 import me.sunzheng.mana.ui.components.ManaStateViews
-import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.home.readJaFirst
 import me.sunzheng.mana.ui.onair.OnAirItem
 
@@ -71,7 +71,8 @@ object SearchTestTags {
  * 1:1 项：历史建议（复用 [SearchSuggestionStore] / `HistorySuggestionProvider`）、空结果文案
  * （`title_empty_data`）、每页 30 条追加；新增「末页结束态」与「加载更多」进度（TC-065）。
  *
- * 顶栏与一级页共用 [ManaTopAppBar]；搜索框放在顶栏下方，提交后收起键盘（TC-066）。
+ * 顶栏与一级页共用 [ManaBrandTopAppBar]（容器色 / 前景色 / 高度 / 标题排版一致）；
+ * 搜索框放在顶栏下方，提交后收起键盘（TC-066）。
  */
 @Composable
 fun SearchScreen(
@@ -128,7 +129,7 @@ fun SearchScreen(
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            ManaTopAppBar(
+            ManaBrandTopAppBar(
                 title = stringResource(R.string.action_search),
                 navigationIcon = {
                     IconButton(onClick = onBack) {

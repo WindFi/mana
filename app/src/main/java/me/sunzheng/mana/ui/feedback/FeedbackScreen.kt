@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.feedback.FeedbackReason
 import me.sunzheng.mana.feedback.FeedbackUiState
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.player.PlayerBackIcon
 
 /**
@@ -71,27 +72,17 @@ fun FeedbackScreen(
         modifier = modifier.imePadding(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = PlayerBackIcon,
-                        contentDescription = stringResource(R.string.compose_player_back),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.title_activity_feedback),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
+            ManaBrandTopAppBar(
+                title = stringResource(R.string.title_activity_feedback),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = PlayerBackIcon,
+                            contentDescription = stringResource(R.string.compose_player_back),
+                        )
+                    }
+                },
+            )
         },
         floatingActionButton = {
             if (state.canSubmit) {

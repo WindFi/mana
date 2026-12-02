@@ -54,7 +54,7 @@ import me.sunzheng.mana.download.ui.DownloadManagerViewModel
 import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
 import me.sunzheng.mana.ui.components.ManaStateViews
-import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 
 /** 下载管理页的仪器测试锚点。 */
 object DownloadManagerTestTags {
@@ -201,7 +201,7 @@ internal fun DownloadManagerContent(
     Scaffold(
         modifier = Modifier.testTag(DownloadManagerTestTags.CONTENT),
         topBar = {
-            ManaTopAppBar(
+            ManaBrandTopAppBar(
                 title = stringResource(R.string.title_download_manager),
                 navigationIcon = {
                     IconButton(
