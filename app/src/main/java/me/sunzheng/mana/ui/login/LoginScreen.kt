@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -210,10 +209,16 @@ fun LoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 96.dp)
+                // IME 留白必须在滚动之前：先让视口收缩到键盘上方，滚动与聚焦 bring-into-view
+                // 才能把密码框带到键盘上方；放在 scroll 内部只会给内容加底部留白，视口仍延伸
+                // 到键盘后面，横屏时密码框会停在键盘下方（MANA-31）。
+                .windowInsetsPadding(
+                    WindowInsets.ime.exclude(WindowInsets.navigationBars),
+                )
                 .verticalScroll(rememberScrollState())
-                .imePadding(),
+                .padding(horizontal = 24.dp)
+                // 保留 FAB 的让位，作为可滚动内容的底部空间；竖屏内容不足一屏时不产生滚动。
+                .padding(bottom = 96.dp),
             verticalArrangement = Arrangement.Top,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

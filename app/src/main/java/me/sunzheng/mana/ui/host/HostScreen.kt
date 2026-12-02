@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -110,9 +109,13 @@ fun HostScreen(onConfirmed: (viaIme: Boolean) -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 24.dp)
+                // 与账户页一致：先把视口收缩到键盘上方再滚动，横屏 + 键盘时输入框 / 校验提示
+                // 可滚动到键盘上方；IME 留白放在 scroll 内部不会收缩视口（MANA-31）。
+                .windowInsetsPadding(
+                    WindowInsets.ime.exclude(WindowInsets.navigationBars),
+                )
                 .verticalScroll(rememberScrollState())
-                .imePadding(),
+                .padding(horizontal = 24.dp),
         ) {
             Spacer(modifier = Modifier.height(24.dp))
             OutlinedTextField(
