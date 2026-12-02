@@ -11,10 +11,8 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -265,13 +263,14 @@ fun ManaNavHost(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // 不透明主题底与详情内容一起从第一帧绘制：
-                            // - 不透明底保证来源页文字不会透到详情文字上（MANA-24）；
-                            // - **不要再叠内容 alpha 淡入**。alpha 淡入会让这层底色单独暴露 2–5 帧
-                            //   （真机实测），浅色模式的浅底色就是「整页白闪」（含状态栏区域），
-                            //   深色模式只是恰好看不出来。页面出场动效由共享元素承担，
-                            //   其起点已在列表页侧修到与被点条目一致。
-                            .background(MaterialTheme.colorScheme.background)
+                            // 这里不再铺一层不透明主题底：`BangumiDetailsScreen` 的根 Box 已经用
+                            // 同一个 `MaterialTheme.colorScheme.background` 铺满整页（含状态栏区域），
+                            // 且与详情内容在同一帧绘制，来源页文字透不过来（MANA-24 不回退）；
+                            // 重复一层底色只会多一次整页绘制，没有任何视觉收益。
+                            // **也不要在这里叠内容 alpha 淡入**：alpha 从 0 起会让底色单独暴露
+                            // 2–5 帧，浅色模式就是「整页白闪」（含状态栏区域，真机实测），
+                            // 深色模式只是恰好看不出来。页面出场动效由共享元素承担，
+                            // 其起点已在列表页侧修到与被点条目一致。
                             // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
                             .zIndex(3f),
                     ) {
