@@ -248,12 +248,16 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
-                    // 页面级转场保持「不改变 alpha 的 700ms fadeIn」：它只作为转场时钟，
-                    // 让来源列表页在共享元素飞行期间留在组合里（配合 [listExitTransition]）。
-                    // 详情页本身从第一帧起就是完整不透明的（见下面 Box 注释），
-                    // 因此不会出现来源页文字透出，也不会出现整页空白帧。
+                    // 页面级转场需要一个「真的会跑」的 700ms 时钟，但视觉上必须不可见：
+                    // - `fadeIn(initialAlpha = 1f)` 是 alpha 1→1 的空动画：Compose 的 Transition 不会启动它
+                    //   （TransitionAnimationState 构造时 isFinished=true，updateTargetValue 在目标值未变时直接返回），
+                    //   于是 AnimatedContent 的进入转场是 0 时长，来源列表页当帧就出组合，
+                    //   bangumi-cover-{id} 配不成 match，共享元素退化成两端静态封面（MANA-27 实机复核 FAIL）。
+                    // - 改成 0.99f：alpha 0.99→1 是真实动画 ⇒ 转场真的跑满 700ms ⇒ 来源页留在组合里
+                    //   （配合 [listExitTransition]）⇒ match 生效、封面从被点条目位置连续飞到详情头图。
+                    //   0.99 只会混入 ≤1% 的来源页，肉眼不可见；首帧仍是完整详情页，不会出现空白帧。
                     enterTransition = {
-                        fadeIn(animationSpec = tween(700), initialAlpha = 1f)
+                        fadeIn(animationSpec = tween(700), initialAlpha = 0.99f)
                     },
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
