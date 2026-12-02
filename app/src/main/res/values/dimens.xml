@@ -11,11 +11,12 @@
     <dimen name="summary_content_margin">32dp</dimen>
 
     <!--
-        播放页历史进度提示（「跳转至 xx:xx」）的位置，对齐旧版
-        fragment_video_player.xml 的 viewgroup_watchprogress：
-        layout_gravity="bottom" + layout_marginBottom="32dp"，水平贴屏幕左侧。
-        以后适配只改这里，不在 Compose 代码里写死 dp / 屏幕比例。
+        播放页历史进度提示（「跳转至 xx:xx」）的位置。
+        用户口径（MANA-32 拍板 B）：屏幕左侧 + 距屏幕底部约 1/3 屏高。
+        按播放页横屏实际高度 411.4dp 核算（1080×2400 @420dpi 模拟器，与
+        1440×3120 @560dpi 真机的 dp 高度相同）：1/3 ≈ 137.1dp，取最近的
+        4dp 倍数 136dp。以后适配只改这里，不在 Compose 代码里写死 dp / 屏幕比例。
     -->
     <dimen name="player_history_progress_start_margin">0dp</dimen>
-    <dimen name="player_history_progress_bottom_margin">32dp</dimen>
+    <dimen name="player_history_progress_bottom_margin">136dp</dimen>
 </resources>
