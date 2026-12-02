@@ -289,8 +289,10 @@ fun ManaNavHost(
                             // 重复一层底色只会多一次整页绘制，没有任何视觉收益。
                             // **也不要在这里叠内容 alpha 淡入**：alpha 从 0 起会让底色单独暴露
                             // 2–5 帧，浅色模式就是「整页白闪」（含状态栏区域，真机实测），
-                            // 深色模式只是恰好看不出来。页面出场动效由共享元素承担，
-                            // 其起点已在列表页侧修到与被点条目一致。
+                            // 深色模式只是恰好看不出来。页面级 300ms 淡入 / 淡出由本 route 的
+                            // `enterTransition` / `popExitTransition` 提供，共享元素只负责封面飞行，
+                            // 其起点已在列表页侧修到与被点条目一致
+                            // （`initialAlpha = 1f` 是旧口径，已随 `cb17c36` 移除）。
                             // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
                             .zIndex(3f),
                     ) {
@@ -319,13 +321,13 @@ private fun AnimatedContentScope.ProvideTransitionScope(content: @Composable () 
  * 列表页（首页 / 收藏 / 搜索结果）在**进入详情**时的退出转场。
  *
  * 共享元素 `bangumi-cover-{id}` 的起点是来源列表项里的那张封面：只有来源页在详情进入转场的
- * 700ms 内仍在组合里，库才能把「出/入」两个 `sharedElement` 配成一次 match，并从来源封面的
+ * 300ms 内仍在组合里，库才能把「出/入」两个 `sharedElement` 配成一次 match，并从来源封面的
  * 实时 bounds 动画到详情头图。
  *
  * 若来源页用 [ExitTransition.None]（没有退出动画），它的出组合条件在第一帧就满足：详情页的
  * 封面只能拿到自己的 lookahead bounds，`configureActiveMatch` 退化成「起点 = 终点」，观感就是
- * 进入方向没有动效；返回方向一直正常，因为详情页的 `popExitTransition` 仍是 NavHost 默认的
- * 700ms 淡出，来源页（详情）在整个转场里都不会被回收。
+ * 进入方向没有动效；返回方向一直正常，因为详情页的 `popExitTransition` 是 300ms `FastOutSlowIn`
+ * 淡出，来源页（详情）在整个转场里都不会被回收。
  *
  * 因此只在目标目的地是 [ManaRoutes.DETAIL] 时用 [ExitTransition.KeepUntilTransitionsFinished]
  * 把来源页保留到转场结束；其余去向（切栏 / 搜索 / 反馈 / 返回）仍用 [fallback]，不改变既有转场。
