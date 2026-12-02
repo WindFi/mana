@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
@@ -99,6 +100,10 @@ object BangumiDetailsTestTags {
  * 顶栏参数逐项对位旧版 `fragment_bangumidetails.xml`：AppBar 198dp / 顶栏 56dp（均在状态栏之下）、
  * 折叠行程 142dp、banner 视差系数 0.5、`contentScrim` 随折叠线性淡入；一级页的统一样式不适用于本
  * 二级页，因此顶栏在 banner 上叠加。
+ *
+ * 标题按用户拍板的 B 版走 Material 默认折叠大标题（[CollapsingDetailTitle]）：展开态 34sp 在
+ * banner 左下，随折叠线性上移并缩到顶栏 20sp / 72dp。B 版是**新增行为**，旧版标题本身不动
+ * （`Toolbar` pin 模式），单独一笔提交便于用户不认可时整体 revert 改 C。
  */
 @Composable
 fun BangumiDetailsScreen(
@@ -222,9 +227,14 @@ fun BangumiDetailsScreen(
             }
         }
 
-        DetailTopBar(
+        DetailTopBar(onBack = onBack)
+
+        // B 版折叠大标题：展开态在 banner 左下，随折叠线性上移并缩小到顶栏标题位。
+        CollapsingDetailTitle(
             title = title,
-            onBack = onBack,
+            collapseFraction = collapseFraction,
+            statusBarTop = statusBarTop,
+            expandedBannerHeight = expandedBannerHeight,
         )
 
         SnackbarHost(
@@ -300,17 +310,15 @@ private fun DetailBanner(
 }
 
 /**
- * 钉在 banner 上的标题栏（对位旧版 `Toolbar`）：
+ * 钉在 banner 上的顶栏（只保留返回键与状态栏 inset，对位旧版 `Toolbar` 的位置 / 触控几何）：
  *
  * - 高度 `?attr/actionBarSize` = 56dp，位于状态栏之下，滚动时始终钉住；
  * - 返回图标 24dp、图标左缘距屏幕 16dp（48dp 触控区从 4dp 起）；
- * - 标题从 72dp 起（旧 `Toolbar` 的 `contentInsetStartWithNavigation`），20sp、常规字重、
- *   单行省略，颜色取主题品牌前景色（浅色白 / 深色 onSurface）；
+ * - 标题不在这里画：B 版由 [CollapsingDetailTitle] 统一画展开 / 折叠两态；
  * - 底色不在这里画：旧版 `contentScrim` 盖满整个 AppBar，见 [DetailBanner]。
  */
 @Composable
 private fun DetailTopBar(
-    title: String,
     onBack: () -> Unit,
 ) {
     val contentColor = LocalManaBrandContentColor.current
@@ -332,22 +340,60 @@ private fun DetailTopBar(
                 tint = contentColor,
             )
         }
-        Text(
-            text = title,
-            color = contentColor,
-            // 旧 Toolbar 标题：20sp / 常规字重 / 单行省略（AppCompat ActionBar.Title）。
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Normal,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 20.dp, end = 16.dp),
-        )
     }
+}
+
+/**
+ * B 版折叠大标题（新增行为，按 Material `CollapsingToolbarLayout` 默认参数复刻，可整体 revert）：
+ *
+ * - 展开态：`TextAppearance.Design.CollapsingToolbar.Expanded`（AppCompat Display1）= 34sp，
+ *   `Widget.Design.CollapsingToolbar` 的 `expandedTitleMargin` = 32dp，bottom|start 落在 banner 左下；
+ * - 折叠态：AppCompat `ActionBar.Title` = 20sp，start|center_vertical，落在顶栏 72dp / 垂直中心
+ *   （`contentInsetStartWithNavigation`）；
+ * - 字号与位置随折叠比例**线性**插值（本工程 AppCompat 主题下 `titleCollapseMode` 默认 scale，
+ *   是同一段文本连续缩放，不是 fade）；
+ * - 字重常规、颜色取主题品牌前景色；行高按 1.2 × 字号近似，用于把「底边距 / 垂直中心」换算成
+ *   Compose Text 的左上角偏移；两端位置即 32dp 底边距与顶栏中心，都精确落在上表数值。
+ */
+@Composable
+private fun CollapsingDetailTitle(
+    title: String,
+    collapseFraction: Float,
+    statusBarTop: Dp,
+    expandedBannerHeight: Dp,
+) {
+    if (title.isEmpty()) return
+    val fraction = collapseFraction.coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val textSize = (EXPANDED_TITLE_SIZE_SP + (COLLAPSED_TITLE_SIZE_SP - EXPANDED_TITLE_SIZE_SP) * fraction).sp
+    val lineHeight = textSize * TITLE_LINE_HEIGHT_SCALE
+    val lineHeightDp = with(density) { lineHeight.toDp() }
+    val expandedLineHeightDp = with(density) {
+        (EXPANDED_TITLE_SIZE_SP.sp * TITLE_LINE_HEIGHT_SCALE).toDp()
+    }
+    // 展开态文本底 = banner 底 − 32dp；折叠态文本中心 = 顶栏垂直中心。
+    val expandedCenter = expandedBannerHeight - EXPANDED_TITLE_MARGIN_BOTTOM - expandedLineHeightDp / 2
+    val collapsedCenter = statusBarTop + TOOLBAR_HEIGHT / 2
+    val center = expandedCenter + (collapsedCenter - expandedCenter) * fraction
+    val top = center - lineHeightDp / 2
+    val start = EXPANDED_TITLE_MARGIN_START +
+        (COLLAPSED_TITLE_MARGIN_START - EXPANDED_TITLE_MARGIN_START) * fraction
+    Text(
+        text = title,
+        color = LocalManaBrandContentColor.current,
+        style = MaterialTheme.typography.titleLarge.copy(
+            fontSize = textSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = 0.sp,
+        ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset(y = top)
+            .padding(start = start, end = TITLE_END_PADDING),
+    )
 }
 
 /** 头图下方的元信息 + 简介 + 集数标签。 */
@@ -573,6 +619,17 @@ private val LEGACY_APP_BAR_HEIGHT = 198.dp
 
 /** 旧版 `?attr/actionBarSize`：折叠态高度 / 钉住顶栏高度。 */
 private val TOOLBAR_HEIGHT = 56.dp
+
+// B 版折叠标题：Material `CollapsingToolbarLayout` 默认参数
+// （`TextAppearance.Design.CollapsingToolbar.Expanded` ← AppCompat Display1 = 34sp；
+// 折叠态 `ActionBar.Title` = 20sp；`Widget.Design.CollapsingToolbar` 的 expandedTitleMargin = 32dp）。
+private const val EXPANDED_TITLE_SIZE_SP = 34f
+private const val COLLAPSED_TITLE_SIZE_SP = 20f
+private const val TITLE_LINE_HEIGHT_SCALE = 1.2f
+private val EXPANDED_TITLE_MARGIN_START = 32.dp
+private val EXPANDED_TITLE_MARGIN_BOTTOM = 32.dp
+private val COLLAPSED_TITLE_MARGIN_START = 72.dp
+private val TITLE_END_PADDING = 16.dp
 private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
