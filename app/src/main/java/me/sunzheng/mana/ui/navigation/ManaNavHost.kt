@@ -250,10 +250,10 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
-                    // 页面级转场仍保持「不改变 alpha 的 700ms fadeIn」：它只作为转场时钟，
+                    // 页面级转场保持「不改变 alpha 的 700ms fadeIn」：它只作为转场时钟，
                     // 让来源列表页在共享元素飞行期间留在组合里（配合 [listExitTransition]）。
-                    // 详情页的「出现」交给下面的内容淡入完成（见 Box 注释），
-                    // 因此不会出现 MANA-24 那种来源页文字与详情文字互相透出的叠影。
+                    // 详情页本身从第一帧起就是完整不透明的（见下面 Box 注释），
+                    // 因此不会出现来源页文字透出，也不会出现整页空白帧。
                     enterTransition = {
                         fadeIn(animationSpec = tween(700), initialAlpha = 1f)
                     },
@@ -265,32 +265,21 @@ fun ManaNavHost(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // 静态不透明底：转场第一帧就把来源页整体遮住，随后只淡入详情内容。
-                            // 相比「整页 alpha 从 0 到 1」，来源页文字永远不会透到详情文字上；
-                            // 相比硬切，页面有了与返回方向对称的淡入。
+                            // 不透明主题底与详情内容一起从第一帧绘制：
+                            // - 不透明底保证来源页文字不会透到详情文字上（MANA-24）；
+                            // - **不要再叠内容 alpha 淡入**。alpha 淡入会让这层底色单独暴露 2–5 帧
+                            //   （真机实测），浅色模式的浅底色就是「整页白闪」（含状态栏区域），
+                            //   深色模式只是恰好看不出来。页面出场动效由共享元素承担，
+                            //   其起点已在列表页侧修到与被点条目一致。
                             .background(MaterialTheme.colorScheme.background)
                             // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
                             .zIndex(3f),
                     ) {
                         ProvideTransitionScope {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    // 详情内容淡入，曲线取主题 effects spec（与返回的整页淡出同一套动效语言，
-                                    // 不写死时长）；exit 保持 None，返回方向仍由页面级 popExit 淡出，行为不变。
-                                    .animateEnterExit(
-                                        enter = fadeIn(
-                                            MaterialTheme.motionScheme
-                                                .defaultEffectsSpec<Float>(),
-                                        ),
-                                        exit = ExitTransition.None,
-                                    ),
-                            ) {
-                                BangumiDetailsRoute(
-                                    bangumiId = bangumiId,
-                                    onBack = { navController.popBackStack() },
-                                )
-                            }
+                            BangumiDetailsRoute(
+                                bangumiId = bangumiId,
+                                onBack = { navController.popBackStack() },
+                            )
                         }
                     }
                 }
