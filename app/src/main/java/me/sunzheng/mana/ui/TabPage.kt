@@ -6,20 +6,25 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import me.sunzheng.mana.ui.navigation.ManaRoutes
+import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
 
 /** 一级页的 ViewModel 放到 Activity 作用域，切栏不重建数据。 */
 internal val LocalTabViewModelStoreOwner = staticCompositionLocalOf<ViewModelStoreOwner?> { null }
@@ -44,6 +49,8 @@ internal fun TabPage(
     // 一级页自己避让「有顶栏 / 底栏时」的内边距：内容区始终整屏，进入二级页时来源页的布局
     // 与共享元素坐标不会因为顶栏消失而上移（共享元素起点 / 返回落点才与用户看到的位置一致）。
     val tabInsets = LocalShellTabInsets.current
+    val topInset = tabInsets.calculateTopPadding()
+    val bottomInset = tabInsets.calculateBottomPadding()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -69,14 +76,40 @@ internal fun TabPage(
                             }
                         }
                 },
-            )
-            .padding(tabInsets),
+            ),
     ) {
-        if (owner == null) {
-            content()
-        } else {
-            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        // 顶栏 / 底栏的「替身」：只铺在一级页让出来的那两条内边距上。
+        //
+        // 进入二级页时主壳会立刻把顶栏 / 底栏隐藏，而来源一级页仍要按离开前的内边距落位
+        // （共享元素起点需要它不重排）。若这两条边距只剩主题底色，浅色模式下就是
+        // 「状态栏 + banner 区一条浅色空带」（真机实测 7–14 帧）；这里用与栏相同的颜色补上，
+        // 隐藏前后的观感一致。详情 / 搜索等整屏不透明页会把整页盖住，不会露出这条带。
+        if (topInset > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topInset)
+                    .background(LocalManaBrandContainerColor.current),
+            )
+        }
+        if (bottomInset > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(bottomInset)
+                    // M3 NavigationBar 的默认容器色（NavigationBarDefaults.containerColor）。
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
+            )
+        }
+        Box(modifier = Modifier.fillMaxSize().padding(tabInsets)) {
+            if (owner == null) {
                 content()
+            } else {
+                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                    content()
+                }
             }
         }
     }
