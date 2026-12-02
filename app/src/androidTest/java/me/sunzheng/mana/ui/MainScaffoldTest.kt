@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -133,13 +134,27 @@ class MainScaffoldTest {
      * 一级页只有一条可见条目时，NavController 的返回回调应处于 disabled，dispatcher 落到
      * Activity 默认的 `finish()`；若回调被启用（说明切栏又压栈了），这里会弹栈而不是结束，
      * 断言会失败并暴露回归。
+     *
+     * `onBackPressed()` 之后系统退场动画（手势导航下由 Quickstep 接管）会让 `finish()` /
+     * `DESTROYED` 异步到达，同步读 `isFinishing` 会与之竞态：这里带超时上限轮询终态，
+     * 超时后仍用同一断言判失败，不放宽成「调用过返回就算过」。
      */
     private fun pressSystemBackAndAssertFinishing(reason: String) {
+        val activity = composeRule.activity
         composeRule.runOnUiThread {
-            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            activity.onBackPressedDispatcher.onBackPressed()
         }
-        assertTrue(reason, composeRule.activity.isFinishing)
+
+        val deadlineNanos = System.nanoTime() + FINISH_WAIT_TIMEOUT_MS * NANOS_PER_MILLI
+        while (!isFinishingOrDestroyed(activity) && System.nanoTime() < deadlineNanos) {
+            Thread.sleep(FINISH_POLL_INTERVAL_MS)
+        }
+        assertTrue(reason, isFinishingOrDestroyed(activity))
     }
+
+    /** 退桌面终态：`finish()` 已调用或 Activity 已走到 `DESTROYED`（系统退场异步完成）。 */
+    private fun isFinishingOrDestroyed(activity: ComponentActivity): Boolean =
+        activity.isFinishing || activity.lifecycle.currentState == Lifecycle.State.DESTROYED
 
     private fun titleHeight(): Float =
         composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot().height.value
@@ -326,6 +341,11 @@ class MainScaffoldTest {
         composeRule.onNodeWithTag(FakeHomeListTag).assertIsDisplayed()
     }
 }
+
+/** 等待系统退场动画把 Activity 带到 finish / DESTROYED 的上限。 */
+private const val FINISH_WAIT_TIMEOUT_MS = 5_000L
+private const val FINISH_POLL_INTERVAL_MS = 50L
+private const val NANOS_PER_MILLI = 1_000_000L
 
 private const val FakeHomeListTag = "fake-home-list"
 private const val FakeFavoritesListTag = "fake-favorites-list"
