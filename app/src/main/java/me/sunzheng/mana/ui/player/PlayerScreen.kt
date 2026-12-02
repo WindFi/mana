@@ -7,6 +7,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,10 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import me.sunzheng.mana.R
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
 
 /**
@@ -153,7 +156,14 @@ fun PlayerScreen(
                 prompt = prompt,
                 onAccept = viewModel::acceptWatchProgressPrompt,
                 onDismiss = viewModel::dismissWatchProgressPrompt,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                // 旧版 viewgroup_watchprogress：layout_gravity="bottom" + marginBottom=32dp，
+                // 水平贴屏幕左侧。偏移只从 dimens 取，代码里不写死 dp / 屏幕比例。
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = dimensionResource(R.dimen.player_history_progress_start_margin),
+                        bottom = dimensionResource(R.dimen.player_history_progress_bottom_margin),
+                    ),
             )
         }
     }

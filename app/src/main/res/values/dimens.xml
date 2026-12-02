@@ -9,4 +9,13 @@
     <dimen name="content_vertival_margin">8dp</dimen>
     <dimen name="content_horizontal_margin">4dp</dimen>
     <dimen name="summary_content_margin">32dp</dimen>
+
+    <!--
+        播放页历史进度提示（「跳转至 xx:xx」）的位置，对齐旧版
+        fragment_video_player.xml 的 viewgroup_watchprogress：
+        layout_gravity="bottom" + layout_marginBottom="32dp"，水平贴屏幕左侧。
+        以后适配只改这里，不在 Compose 代码里写死 dp / 屏幕比例。
+    -->
+    <dimen name="player_history_progress_start_margin">0dp</dimen>
+    <dimen name="player_history_progress_bottom_margin">32dp</dimen>
 </resources>
