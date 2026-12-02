@@ -53,8 +53,8 @@ import me.sunzheng.mana.download.ui.DownloadManagerUiState
 import me.sunzheng.mana.download.ui.DownloadManagerViewModel
 import me.sunzheng.mana.download.ui.DownloadPathController
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
-import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.ui.components.ManaStateViews
 
 /** 下载管理页的仪器测试锚点。 */
 object DownloadManagerTestTags {

@@ -52,8 +52,8 @@ import me.sunzheng.mana.home.main.OnAirRow
 import me.sunzheng.mana.home.search.SearchUiState
 import me.sunzheng.mana.home.search.SearchViewModel
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
-import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.home.readJaFirst
 import me.sunzheng.mana.ui.onair.OnAirItem
 
