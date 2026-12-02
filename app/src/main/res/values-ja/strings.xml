@@ -210,7 +210,6 @@
     <string name="compose_detail_summary_expand">もっと見る</string>
     <string name="compose_detail_summary_collapse">折りたたむ</string>
     <string name="compose_detail_load_failed">詳細の読み込みに失敗しました。再試行してください。</string>
-    <string name="compose_detail_not_aired">未放送</string>
     <string name="compose_search_back">戻る</string>
     <string name="compose_search_clear">クリア</string>
     <string name="compose_search_history_title">検索履歴</string>

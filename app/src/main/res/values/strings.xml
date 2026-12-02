@@ -350,7 +350,6 @@
     <string name="compose_detail_summary_expand">Show more</string>
     <string name="compose_detail_summary_collapse">Show less</string>
     <string name="compose_detail_load_failed">Failed to load the details. Please retry.</string>
-    <string name="compose_detail_not_aired">Not aired yet</string>
 
     <string name="compose_search_back">Back</string>
     <string name="compose_search_clear">Clear</string>

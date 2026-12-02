@@ -185,10 +185,10 @@ private fun EpisodeRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.weight(1f))
+                // 放送日缺失 (服务端 status=2 但 airDate 为空) 直接留空, 不显示 `未播出`:
+                // 空日期不等于未放送, 对位旧 `EpisodeAdapter` 的 `mUpdateDateTextView.text = airdate`.
                 Text(
-                    text = episode.airDate.ifBlank {
-                        stringResource(R.string.compose_detail_not_aired)
-                    },
+                    text = episode.airDate,
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor.copy(alpha = 0.72f),
                     maxLines = 1,

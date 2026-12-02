@@ -227,7 +227,6 @@
     <string name="compose_detail_summary_expand">展开</string>
     <string name="compose_detail_summary_collapse">收起</string>
     <string name="compose_detail_load_failed">详情加载失败，请重试</string>
-    <string name="compose_detail_not_aired">未播出</string>
     <string name="compose_search_back">返回</string>
     <string name="compose_search_clear">清除</string>
     <string name="compose_search_history_title">搜索历史</string>
