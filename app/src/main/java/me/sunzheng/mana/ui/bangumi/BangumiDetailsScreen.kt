@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -45,7 +47,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -55,9 +56,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.home.bangumi.BangumiDetailsUiState
 import me.sunzheng.mana.home.bangumi.EpisodeUi
@@ -93,7 +96,9 @@ object BangumiDetailsTestTags {
  *   按 `episodeNo` 倒序、最新集在上；未放送集取消点击并隐藏下载按钮、不置灰；
  * - 简介展开折叠按设计稿保留（用户已拍板）。
  *
- * 顶栏带「下载管理」次入口；一级页的统一样式不适用于本二级页，因此顶栏在 banner 上叠加。
+ * 顶栏参数逐项对位旧版 `fragment_bangumidetails.xml`：AppBar 198dp / 顶栏 56dp（均在状态栏之下）、
+ * 折叠行程 142dp、banner 视差系数 0.5、`contentScrim` 随折叠线性淡入；一级页的统一样式不适用于本
+ * 二级页，因此顶栏在 banner 上叠加。
  */
 @Composable
 fun BangumiDetailsScreen(
@@ -127,9 +132,13 @@ fun BangumiDetailsScreen(
     val title = bangumi?.let { displayTitle(it, jaFirst) }.orEmpty()
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val minBannerHeight = TOP_BAR_HEIGHT + statusBarTop
+    // 旧版 `CoordinatorLayout` / `AppBarLayout` 都 fitsSystemWindows：198dp 的 AppBar 在状态栏
+    // **之下**。新版整页 edge-to-edge，banner 从屏幕顶开始画，因此这里要额外加上状态栏高度，
+    // 状态栏以下的可见高度才对得上旧版（展开 198dp / 折叠 56dp）。
+    val expandedBannerHeight = LEGACY_APP_BAR_HEIGHT + statusBarTop
+    val collapsedBannerHeight = TOOLBAR_HEIGHT + statusBarTop
     val maxCollapsePx = with(density) {
-        (BANNER_HEIGHT - minBannerHeight).toPx().coerceAtLeast(0f)
+        (expandedBannerHeight - collapsedBannerHeight).toPx().coerceAtLeast(0f)
     }
     val scrollOffsetPx = if (listState.firstVisibleItemIndex == 0) {
         listState.firstVisibleItemScrollOffset.toFloat()
@@ -138,7 +147,7 @@ fun BangumiDetailsScreen(
     }
     val collapsePx = scrollOffsetPx.coerceIn(0f, maxCollapsePx)
     val collapseFraction = if (maxCollapsePx > 0f) collapsePx / maxCollapsePx else 1f
-    val bannerHeight = BANNER_HEIGHT - with(density) { collapsePx.toDp() }
+    val bannerHeight = expandedBannerHeight - with(density) { collapsePx.toDp() }
     val bannerUrl = remember(host, bangumi?.image, bangumi?.cover, bangumi?.coverImage?.url) {
         (bangumi?.image ?: bangumi?.coverImage?.url)
             ?.takeIf { it.isNotBlank() }
@@ -158,7 +167,8 @@ fun BangumiDetailsScreen(
             !state.hasContent && state.errorMessage != null -> Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = minBannerHeight),
+                    // 无 banner 的错误态：内容从折叠态顶栏（56dp + 状态栏）之下开始。
+                    .padding(top = collapsedBannerHeight),
             ) {
                 ManaStateViews.Error(
                     message = state.errorMessage.orEmpty(),
@@ -184,8 +194,8 @@ fun BangumiDetailsScreen(
                     },
                     header = {
                         Column(modifier = Modifier.testTag(BangumiDetailsTestTags.CONTENT)) {
-                            // 与 banner 等高的占位：滚动时 banner 视差收起，内容从其下方穿过。
-                            Spacer(modifier = Modifier.height(BANNER_HEIGHT))
+                            // 与展开态 banner 等高的占位：滚动时 banner 视差收起，内容从其下方穿过。
+                            Spacer(modifier = Modifier.height(expandedBannerHeight))
                             BangumiHeader(
                                 state = state,
                                 jaFirst = jaFirst,
@@ -200,8 +210,10 @@ fun BangumiDetailsScreen(
                     bannerUrl = bannerUrl,
                     title = title,
                     placeholderColor = bannerPlaceholder,
+                    expandedHeight = expandedBannerHeight,
                     height = bannerHeight,
                     parallaxPx = -collapsePx * PARALLAX_FACTOR,
+                    scrimFraction = collapseFraction,
                     loading = state.isLoading,
                 )
             }
@@ -209,7 +221,6 @@ fun BangumiDetailsScreen(
 
         DetailTopBar(
             title = title,
-            collapsedFraction = collapseFraction,
             onBack = onBack,
         )
 
@@ -223,18 +234,27 @@ fun BangumiDetailsScreen(
 }
 
 /**
- * 详情顶栏 banner：全宽头图约 198dp，随列表滚动收缩（视差系数 0.5），
- * 加载中在底部叠加横向进度条（TC-053）。
+ * 详情顶栏 banner（对位旧版 `AppBarLayout` + `CollapsingToolbarLayout`）：
+ *
+ * - 展开态状态栏以下 198dp、折叠态 56dp，折叠行程 142dp；
+ * - 头图固定按展开高度绘制，按 `layout_collapseMode="parallax"` 的默认倍率 0.5 上移，
+ *   容器只做裁切，不再把头图一起压扁（否则视差会被约束吃掉）；
+ * - `contentScrim`（品牌容器色）随折叠行程线性淡入并盖满整个 banner，等价旧版
+ *   `CollapsingToolbarLayout` 的 scrim；
+ * - 加载中在底部叠加横向进度条（TC-053）。
  */
 @Composable
 private fun DetailBanner(
     bannerUrl: String?,
     title: String,
     placeholderColor: String?,
+    expandedHeight: Dp,
     height: Dp,
     parallaxPx: Float,
+    scrimFraction: Float,
     loading: Boolean,
 ) {
+    val scrim = LocalManaBrandContainerColor.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -247,12 +267,22 @@ private fun DetailBanner(
                 url = bannerUrl,
                 contentDescription = title,
                 width = maxWidth,
-                height = BANNER_HEIGHT,
+                height = expandedHeight,
                 contentScale = ContentScale.Crop,
                 placeholderColor = placeholderColor,
                 modifier = Modifier
+                    // requiredHeight：父容器折叠后只剩 56dp 时，头图仍保持展开高度，位移才可见。
+                    .requiredHeight(expandedHeight)
                     .fillMaxWidth()
                     .graphicsLayer { translationY = parallaxPx },
+            )
+        }
+        val fraction = scrimFraction.coerceIn(0f, 1f)
+        if (fraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(scrim.copy(alpha = fraction)),
             )
         }
         if (loading) {
@@ -267,31 +297,32 @@ private fun DetailBanner(
 }
 
 /**
- * 钉在 banner 上的标题栏：始终可见，随 banner 收起从透明过渡到主题色。
+ * 钉在 banner 上的标题栏（对位旧版 `Toolbar`）：
  *
- * 折叠态底色取与一级页 AppBar 相同的品牌容器色（浅色旧版红、深色 surface），
- * 深色模式下不再固定为红；标题与图标取同一主题的前景色，保证对比度（TC-053，
- * 用户验收「深色下 Toolbar 折叠色跟随主题」）。
+ * - 高度 `?attr/actionBarSize` = 56dp，位于状态栏之下，滚动时始终钉住；
+ * - 返回图标 24dp、图标左缘距屏幕 16dp（48dp 触控区从 4dp 起）；
+ * - 标题从 72dp 起（旧 `Toolbar` 的 `contentInsetStartWithNavigation`），20sp、常规字重、
+ *   单行省略，颜色取主题品牌前景色（浅色白 / 深色 onSurface）；
+ * - 底色不在这里画：旧版 `contentScrim` 盖满整个 AppBar，见 [DetailBanner]。
  */
 @Composable
 private fun DetailTopBar(
     title: String,
-    collapsedFraction: Float,
     onBack: () -> Unit,
 ) {
-    val fraction = collapsedFraction.coerceIn(0f, 1f)
-    val scrim = LocalManaBrandContainerColor.current
     val contentColor = LocalManaBrandContentColor.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(lerp(Color.Transparent, scrim, fraction))
             .statusBarsPadding()
-            .height(TOP_BAR_HEIGHT)
-            .padding(horizontal = 4.dp),
+            .height(TOOLBAR_HEIGHT)
+            .padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(48.dp),
+        ) {
             Icon(
                 imageVector = DetailBackIcon,
                 contentDescription = stringResource(R.string.compose_detail_back),
@@ -301,12 +332,17 @@ private fun DetailTopBar(
         Text(
             text = title,
             color = contentColor,
-            style = MaterialTheme.typography.titleLarge,
+            // 旧 Toolbar 标题：20sp / 常规字重 / 单行省略（AppCompat ActionBar.Title）。
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 20.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Normal,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp),
+                .padding(start = 20.dp, end = 16.dp),
         )
     }
 }
@@ -529,8 +565,11 @@ private fun PathBuilder.backPath() {
     close()
 }
 
-private val BANNER_HEIGHT = 198.dp
-private val TOP_BAR_HEIGHT = 56.dp
+/** 旧版 `AppBarLayout` 展开高度（状态栏以下，`fragment_bangumidetails.xml`）。 */
+private val LEGACY_APP_BAR_HEIGHT = 198.dp
+
+/** 旧版 `?attr/actionBarSize`：折叠态高度 / 钉住顶栏高度。 */
+private val TOOLBAR_HEIGHT = 56.dp
 private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
