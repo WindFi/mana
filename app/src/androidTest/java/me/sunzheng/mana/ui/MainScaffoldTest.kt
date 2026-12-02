@@ -89,7 +89,7 @@ class MainScaffoldTest {
                                 TabPage(ManaRoutes.FAVORITES) { FakeFavoritesPage() }
                             }
                             composable(ManaRoutes.PROFILE) {
-                                TabPage(ManaRoutes.PROFILE) { FakePage("profile-page") }
+                                TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
                             }
                         }
                     }
@@ -167,7 +167,7 @@ class MainScaffoldTest {
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsNotSelected()
 
         selectTab(ManaRoutes.PROFILE)
-        composeRule.onNodeWithText("profile-page").assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeProfileListTag).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsSelected()
 
         selectTab(ManaRoutes.HOME)
@@ -261,8 +261,8 @@ class MainScaffoldTest {
     }
 
     /**
-     * 方案 1 的状态恢复硬门：首页滚到中部 → 收藏滚到中部 → 我的 → 回首页 → 回收藏，
-     * 两栏的滚动位置都必须按各自 route 的 saved state 恢复（TC-021 / TC-034）。
+     * 方案 1 的状态恢复硬门：首页 / 收藏 / 我的各自滚到中部，再按 首页 → 收藏 → 我的 顺序逐栏切回，
+     * 三栏的滚动位置都必须按各自 route 的 saved state 恢复、不回顶（TC-021 / TC-034）。
      */
     @Test
     fun everyTabRestoresItsOwnScrollPositionAfterRoundTrip() {
@@ -276,13 +276,17 @@ class MainScaffoldTest {
         composeRule.onNodeWithText("fav-item-20").assertIsDisplayed()
 
         selectTab(ManaRoutes.PROFILE)
-        composeRule.onNodeWithText("profile-page").assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeProfileListTag).performScrollToIndex(40)
+        composeRule.onNodeWithText("profile-item-40").assertIsDisplayed()
 
         selectTab(ManaRoutes.HOME)
         composeRule.onNodeWithText("item-30").assertIsDisplayed()
 
         selectTab(ManaRoutes.FAVORITES)
         composeRule.onNodeWithText("fav-item-20").assertIsDisplayed()
+
+        selectTab(ManaRoutes.PROFILE)
+        composeRule.onNodeWithText("profile-item-40").assertIsDisplayed()
     }
 
     @Test
@@ -325,6 +329,7 @@ class MainScaffoldTest {
 
 private const val FakeHomeListTag = "fake-home-list"
 private const val FakeFavoritesListTag = "fake-favorites-list"
+private const val FakeProfileListTag = "fake-profile-list"
 
 @Composable
 private fun FakeHomePage() {
@@ -363,9 +368,20 @@ private fun FakeFavoritesPage() {
 }
 
 @Composable
-private fun FakePage(tag: String) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        Text(text = tag, modifier = Modifier.testTag(tag))
+private fun FakeProfilePage() {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(FakeProfileListTag),
+    ) {
+        items((0 until 60).toList(), key = { it }) { index ->
+            Text(
+                text = "profile-item-$index",
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("fake-profile-item-$index"),
+            )
+        }
     }
 }
 
