@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 
@@ -54,6 +55,7 @@ object ManaStateViews {
         modifier: Modifier = Modifier,
         rows: Int = DEFAULT_SKELETON_ROWS,
         showBanner: Boolean = false,
+        bannerHeight: Dp = 198.dp,
     ) {
         Column(
             modifier = modifier
@@ -61,10 +63,11 @@ object ManaStateViews {
                 .testTag(ManaStateTestTags.SKELETON),
         ) {
             if (showBanner) {
+                // 高度由调用方给出（详情页的 banner 含状态栏 inset），避免骨架与最终 banner 高度不一致跳变。
                 SkeletonBlock(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(198.dp),
+                        .height(bannerHeight),
                     shape = RoundedCornerShape(0.dp),
                 )
             }

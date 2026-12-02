@@ -176,7 +176,10 @@ fun BangumiDetailsScreen(
                 )
             }
 
-            !state.hasContent -> ManaStateViews.Loading(showBanner = true)
+            !state.hasContent -> ManaStateViews.Loading(
+                showBanner = true,
+                bannerHeight = expandedBannerHeight,
+            )
 
             else -> {
                 EpisodeList(
