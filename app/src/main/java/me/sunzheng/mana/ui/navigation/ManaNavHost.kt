@@ -8,6 +8,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -248,16 +249,22 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
-                    // 页面级转场需要一个「真的会跑」的 700ms 时钟，但视觉上必须不可见：
-                    // - `fadeIn(initialAlpha = 1f)` 是 alpha 1→1 的空动画：Compose 的 Transition 不会启动它
-                    //   （TransitionAnimationState 构造时 isFinished=true，updateTargetValue 在目标值未变时直接返回），
-                    //   于是 AnimatedContent 的进入转场是 0 时长，来源列表页当帧就出组合，
-                    //   bangumi-cover-{id} 配不成 match，共享元素退化成两端静态封面（MANA-27 实机复核 FAIL）。
-                    // - 改成 0.99f：alpha 0.99→1 是真实动画 ⇒ 转场真的跑满 700ms ⇒ 来源页留在组合里
-                    //   （配合 [listExitTransition]）⇒ match 生效、封面从被点条目位置连续飞到详情头图。
-                    //   0.99 只会混入 ≤1% 的来源页，肉眼不可见；首帧仍是完整详情页，不会出现空白帧。
+                    // 对齐旧版（master `18aab06`）的 Activity 场景转场（复刻映射见下）：
+                    // - 旧版 `BangumiDetailsActivity` 用 `ActivityOptionsCompat.makeSceneTransitionAnimation`
+                    //   启动，主题链最终继承 `android:Theme.Material`，因此拿到平台默认
+                    //   `windowEnterTransition=@android:transition/fade`（Fade，300ms，FastOutSlowIn）
+                    //   与 `windowSharedElementEnterTransition/ExitTransition=@android:transition/move`
+                    //   （ChangeBounds+ChangeTransform+ChangeClipBounds+ChangeImageTransform，300ms）。
+                    // - 这里用同一条 `fadeIn(tween(300, FastOutSlowInEasing))` 复刻「整页淡入」：
+                    //   详情整条路由（含不透明底）从 0 淡到 1，透过它看到被 KeepUntilTransitionsFinished
+                    //   保留的来源列表页 ⇒ 与旧版「新 Activity 淡入覆盖旧页面快照」同观感，同时这段真实
+                    //   动画让转场真的跑起来，bangumi-cover-{id} 才能配成 match、封面连续飞行。
+                    // - 不能用 `initialAlpha = 1f`（alpha 1→1 是空动画，Transition 不会启动，转场 0 时长，
+                    //   共享元素退化成两端静态封面）；也不要再引入「不可见时钟」类 hack。
                     enterTransition = {
-                        fadeIn(animationSpec = tween(700), initialAlpha = 0.99f)
+                        fadeIn(
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        )
                     },
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()

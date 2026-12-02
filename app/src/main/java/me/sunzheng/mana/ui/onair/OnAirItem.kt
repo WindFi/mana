@@ -6,6 +6,8 @@ import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -191,11 +192,12 @@ internal fun favoriteStatusLabel(status: Int): Int? = when (status) {
 internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
     val sharedScope: SharedTransitionScope = LocalManaSharedTransitionScope.current ?: return this
     val animatedScope: AnimatedContentScope = LocalManaAnimatedContentScope.current ?: return this
-    // 曲线取主题的 Expressive spatial spec（与主题插值 / 导航动效同一 MotionScheme，架构 §8 / §10）；
-    // 不传 boundsTransform 时库会退回默认中低刚度 spring，与设计稿不一致。
-    // spec 在组合内读取（MaterialTheme 只能在 @Composable 上下文取），lambda 里只做返回。
-    val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Rect>()
-    val boundsTransform = BoundsTransform { _, _ -> spatialSpec }
+    // 对齐旧版（master `18aab06`）的共享元素动效：旧版是 Activity 场景转场，
+    // 主题链继承 `android:Theme.Material` 后拿到 `windowSharedElementEnterTransition/ExitTransition =
+    // @android:transition/move`（ChangeBounds + ChangeTransform + ChangeClipBounds + ChangeImageTransform），
+    // 时长为平台默认 300ms、插值器为 FastOutSlowIn。这里用同一参数复刻，
+    // 并与 `ManaNavHost` 详情 enter 的 300ms 整页淡入同时结束——转场结束、来源页出组合时飞行刚好落位。
+    val boundsTransform = BoundsTransform { _, _ -> tween(300, easing = FastOutSlowInEasing) }
     return with(sharedScope) {
         this@sharedBangumiCover.sharedElement(
             sharedContentState = rememberSharedContentState(
