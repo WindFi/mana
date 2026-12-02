@@ -11,8 +11,10 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -248,9 +250,10 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
-                    // 进入详情时不淡入：页面根已铺不透明主题底，若同时淡入，700ms 内来源页文字
-                    // 会透过来与详情文字重叠。initialAlpha=1 保留与原默认一致的 700ms 转场时钟，
-                    // 共享元素动效不受影响；返回仍走默认 popExit 淡出（TC-059）。
+                    // 页面级转场仍保持「不改变 alpha 的 700ms fadeIn」：它只作为转场时钟，
+                    // 让来源列表页在共享元素飞行期间留在组合里（配合 [listExitTransition]）。
+                    // 详情页的「出现」交给下面的内容淡入完成（见 Box 注释），
+                    // 因此不会出现 MANA-24 那种来源页文字与详情文字互相透出的叠影。
                     enterTransition = {
                         fadeIn(animationSpec = tween(700), initialAlpha = 1f)
                     },
@@ -262,14 +265,32 @@ fun ManaNavHost(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            // 静态不透明底：转场第一帧就把来源页整体遮住，随后只淡入详情内容。
+                            // 相比「整页 alpha 从 0 到 1」，来源页文字永远不会透到详情文字上；
+                            // 相比硬切，页面有了与返回方向对称的淡入。
+                            .background(MaterialTheme.colorScheme.background)
                             // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
                             .zIndex(3f),
                     ) {
                         ProvideTransitionScope {
-                            BangumiDetailsRoute(
-                                bangumiId = bangumiId,
-                                onBack = { navController.popBackStack() },
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    // 详情内容淡入，曲线取主题 effects spec（与返回的整页淡出同一套动效语言，
+                                    // 不写死时长）；exit 保持 None，返回方向仍由页面级 popExit 淡出，行为不变。
+                                    .animateEnterExit(
+                                        enter = fadeIn(
+                                            MaterialTheme.motionScheme
+                                                .defaultEffectsSpec<Float>(),
+                                        ),
+                                        exit = ExitTransition.None,
+                                    ),
+                            ) {
+                                BangumiDetailsRoute(
+                                    bangumiId = bangumiId,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
                         }
                     }
                 }

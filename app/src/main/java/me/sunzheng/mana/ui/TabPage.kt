@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,6 +41,9 @@ internal fun TabPage(
     val owner = LocalTabViewModelStoreOwner.current
     val currentRoute = LocalTabCurrentRoute.current
     val isCurrent = route == currentRoute
+    // 一级页自己避让「有顶栏 / 底栏时」的内边距：内容区始终整屏，进入二级页时来源页的布局
+    // 与共享元素坐标不会因为顶栏消失而上移（共享元素起点 / 返回落点才与用户看到的位置一致）。
+    val tabInsets = LocalShellTabInsets.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -65,7 +69,8 @@ internal fun TabPage(
                             }
                         }
                 },
-            ),
+            )
+            .padding(tabInsets),
     ) {
         if (owner == null) {
             content()

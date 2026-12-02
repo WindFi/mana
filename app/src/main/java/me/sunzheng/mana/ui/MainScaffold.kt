@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -26,7 +27,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -56,6 +60,19 @@ object ShellTestTags {
     /** 底部 / 侧边栏的一个入口（`home` / `favorites` / `profile`）。 */
     fun navItem(route: String): String = "mana-shell-nav-item-$route"
 }
+
+/**
+ * 一级页需要避让的「有顶栏 / 底栏时」的内边距。
+ *
+ * 三栏与一级顶栏只在一级页显示；进入详情 / 搜索等二级页时它们会消失，但**内容区不跟着变**：
+ * 内容区始终整屏，一级页自己按这个内边距落位（见 [TabPage]）。
+ *
+ * 原因：共享元素 `bangumi-cover-{id}` 的起始 bounds 记在 `SharedTransitionLayout` 的坐标空间里，
+ * 一旦内容区在进入详情的第一帧因顶栏消失而整体上移，被记录到的起点就会比用户看到的封面位置
+ * 高出一个顶栏高度（真机录屏实测 ~144px），进入方向会「先跳一下再飞」，返回方向也会落在
+ * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
+ */
+internal val LocalShellTabInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
 
 /**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
@@ -114,6 +131,8 @@ fun MainScaffold(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
+    // 缓存「有顶栏 / 底栏时」的内边距：二级页不显示三栏，但一级页（含正在退出的来源页）仍要用它。
+    var cachedTabInsets by remember { mutableStateOf(PaddingValues(0.dp)) }
 
     fun navigateToTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -206,13 +225,19 @@ fun MainScaffold(
                 }
             },
         ) { innerPadding ->
+            // 内容区不消费 Scaffold 的内边距（始终整屏），把「有栏时」的内边距留给一级页自己用：
+            // 这样进入二级页、顶栏 / 底栏消失时，来源页的布局与共享元素坐标都不会跳变。
+            if (showChrome && cachedTabInsets != innerPadding) cachedTabInsets = innerPadding
+            val tabInsets = if (showChrome) innerPadding else cachedTabInsets
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 if (showChrome && isWide) {
-                    NavigationRail(modifier = Modifier.testTag(ShellTestTags.NAV_RAIL)) {
+                    NavigationRail(
+                        modifier = Modifier
+                            .padding(top = tabInsets.calculateTopPadding())
+                            .testTag(ShellTestTags.NAV_RAIL),
+                    ) {
                         ShellTab.entries.forEach { tab ->
                             val selected = tab.route == currentRoute
                             NavigationRailItem(
@@ -245,6 +270,7 @@ fun MainScaffold(
                     CompositionLocalProvider(
                         LocalTabViewModelStoreOwner provides tabViewModelOwner,
                         LocalTabCurrentRoute provides currentRoute,
+                        LocalShellTabInsets provides tabInsets,
                     ) {
                         navHostContent(navController)
                     }
