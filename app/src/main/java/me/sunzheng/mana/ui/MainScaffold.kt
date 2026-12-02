@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,19 @@ fun MainScaffold(
     val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
     val showChrome = selectedTab != null
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
+    // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
+    // 一级页时顶栏就会保持收起。只在「gate → 一级页」时复位展开，不改变 tab 互切 / 详情返回
+    // 时既有的顶栏状态（MANA-31）。
+    var previousRoute by remember { mutableStateOf(currentRoute) }
+    LaunchedEffect(currentRoute) {
+        val cameFromGate =
+            previousRoute == ManaRoutes.LOGIN || previousRoute == ManaRoutes.HOST
+        if (selectedTab != null && cameFromGate) {
+            scrollBehavior.state.heightOffset = 0f
+        }
+        previousRoute = currentRoute
+    }
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
     val density = LocalDensity.current
