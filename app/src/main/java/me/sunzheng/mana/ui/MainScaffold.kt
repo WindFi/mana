@@ -38,7 +38,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -131,8 +133,14 @@ fun MainScaffold(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
-    // 缓存「有顶栏 / 底栏时」的内边距：二级页不显示三栏，但一级页（含正在退出的来源页）仍要用它。
-    var cachedTabInsets by remember { mutableStateOf(PaddingValues(0.dp)) }
+    val density = LocalDensity.current
+    // 顶栏 / 底栏的**实测**高度：它们只在一级页存在，进入二级页后不再上报，
+    // 记录值就保持为「离开前」的尺寸，一级页（含正在退出的来源页）据此避让，
+    // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
+    // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
+    // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
+    var topInset by remember { mutableStateOf(0.dp) }
+    var bottomInset by remember { mutableStateOf(0.dp) }
 
     fun navigateToTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -170,7 +178,9 @@ fun MainScaffold(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = statusBarTop)
-                            .background(topBarSurface),
+                            .background(topBarSurface)
+                            // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
+                            .onSizeChanged { topInset = with(density) { it.height.toDp() } },
                     ) {
                         ManaTopAppBar(
                             title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
@@ -201,7 +211,11 @@ fun MainScaffold(
             },
             bottomBar = {
                 if (showChrome && !isWide) {
-                    NavigationBar(modifier = Modifier.testTag(ShellTestTags.NAV_BAR)) {
+                    NavigationBar(
+                        modifier = Modifier
+                            .testTag(ShellTestTags.NAV_BAR)
+                            .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
+                    ) {
                         ShellTab.entries.forEach { tab ->
                             val selected = tab.route == currentRoute
                             NavigationBarItem(
@@ -227,8 +241,16 @@ fun MainScaffold(
         ) { innerPadding ->
             // 内容区不消费 Scaffold 的内边距（始终整屏），把「有栏时」的内边距留给一级页自己用：
             // 这样进入二级页、顶栏 / 底栏消失时，来源页的布局与共享元素坐标都不会跳变。
-            if (showChrome && cachedTabInsets != innerPadding) cachedTabInsets = innerPadding
-            val tabInsets = if (showChrome) innerPadding else cachedTabInsets
+            // 内边距取顶栏 / 底栏的实测记录值（离开一级页后冻结）；记录值尚未产生时用当帧的
+            // Scaffold 内边距兜底，避免一级页首帧少一次避让。
+            val tabInsets = PaddingValues(
+                top = if (topInset > 0.dp) topInset else innerPadding.calculateTopPadding(),
+                bottom = if (isWide || bottomInset <= 0.dp) {
+                    innerPadding.calculateBottomPadding()
+                } else {
+                    bottomInset
+                },
+            )
             Row(
                 modifier = Modifier.fillMaxSize(),
             ) {
