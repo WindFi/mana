@@ -1,19 +1,22 @@
 package me.sunzheng.mana.ui.login
 
 import android.content.Context
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,11 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -65,6 +71,7 @@ import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
 import me.sunzheng.mana.account.AccountViewModel
@@ -94,6 +101,10 @@ fun LoginScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val usernameFocusRequester = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    // 布局几何只用普通数组暂存（不参与重组）：[0] = 密码框顶在窗口中的 y，[1] = 高度。
+    val passwordGeometry = remember { IntArray(2) }
+    val scrollTopInWindow = remember { IntArray(1) }
 
     // 从 Host 的键盘 Go 进入时，由本页用户名框接手焦点/键盘，FAB 不会因 IME 收起而跳变（TC-123）。
     LaunchedEffect(autoFocusUsername) {
@@ -114,6 +125,23 @@ fun LoginScreen(
     val password = passwordValue.text
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var passwordFocused by remember { mutableStateOf(false) }
+
+    // 键盘弹起会改变滚动视口高度；密码框不在视口内时把它滚到视口顶部，保证完整可见。
+    // 只依赖焦点 / 视口尺寸，用户之后手动滚动不会被反复拉回。
+    LaunchedEffect(passwordFocused, scrollState.viewportSize) {
+        if (!passwordFocused || passwordGeometry[1] <= 0) {
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        val topInViewport = passwordGeometry[0] - scrollTopInWindow[0]
+        val viewportHeight = scrollState.viewportSize
+        if (topInViewport >= 0 && topInViewport + passwordGeometry[1] <= viewportHeight) {
+            return@LaunchedEffect
+        }
+        val target = (scrollState.value + topInViewport).coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(target)
+    }
+
     var remember by rememberSaveable {
         mutableStateOf(
             preferences.getBoolean(PreferenceManager.Global.BOOL_IS_REMEMBERD, false),
@@ -171,10 +199,6 @@ fun LoginScreen(
     }
 
     Scaffold(
-        topBar = {
-            // 账户页右上角不再放节点按钮；Host 与账户页靠返回栈切换。
-            ManaTopAppBar(title = stringResource(R.string.app_name))
-        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
@@ -209,92 +233,113 @@ fun LoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                // 顶栏随页面一起滚动：横屏 + 键盘时把顶栏滚出视口后，密码框仍有足够高度完整
+                // 落在键盘上方；竖屏内容不足一屏，不产生滚动，视觉与改动前一致（MANA-31）。
+                // 系统栏前一步已由 innerPadding 让出，这里只消费顶 / 横向，避免顶栏重复加状态栏，
+                // 同时保留 navigationBars 供下面的 IME 差集计算。
+                .consumeWindowInsets(
+                    WindowInsets.systemBars.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
+                    ),
+                )
                 // IME 留白必须在滚动之前：先让视口收缩到键盘上方，滚动与聚焦 bring-into-view
-                // 才能把密码框带到键盘上方；放在 scroll 内部只会给内容加底部留白，视口仍延伸
-                // 到键盘后面，横屏时密码框会停在键盘下方（MANA-31）。
+                // 才能把密码框带到键盘上方（MANA-31）。
                 .windowInsetsPadding(
                     WindowInsets.ime.exclude(WindowInsets.navigationBars),
                 )
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                // 保留 FAB 的让位，作为可滚动内容的底部空间；竖屏内容不足一屏时不产生滚动。
-                .padding(bottom = 96.dp),
-            verticalArrangement = Arrangement.Top,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .onGloballyPositioned {
+                    scrollTopInWindow[0] = it.positionInWindow().y.roundToInt()
+                }
+                .verticalScroll(scrollState),
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text(stringResource(R.string.hint_fragment_login_username)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Next,
-                ),
-                trailingIcon = if (username.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { username = "" }) {
+            // 账户页右上角不再放节点按钮；Host 与账户页靠返回栈切换。
+            ManaTopAppBar(title = stringResource(R.string.app_name))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    // 保留 FAB 的让位，作为可滚动内容的底部空间。
+                    .padding(bottom = 96.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(modifier = Modifier.height(24.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text(stringResource(R.string.hint_fragment_login_username)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    trailingIcon = if (username.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { username = "" }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Clear,
+                                    contentDescription = stringResource(R.string.clear_text),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(usernameFocusRequester),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = passwordValue,
+                    onValueChange = { passwordValue = it },
+                    label = { Text(stringResource(R.string.hint_fragment_login_password)) },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
                             Icon(
-                                imageVector = Icons.Filled.Clear,
-                                contentDescription = stringResource(R.string.clear_text),
+                                imageVector = if (showPassword) {
+                                    Icons.Filled.VisibilityOff
+                                } else {
+                                    Icons.Filled.Visibility
+                                },
+                                contentDescription = stringResource(
+                                    if (showPassword) R.string.password_hide else R.string.password_show,
+                                ),
                             )
                         }
-                    }
-                } else {
-                    null
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(usernameFocusRequester),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = passwordValue,
-                onValueChange = { passwordValue = it },
-                label = { Text(stringResource(R.string.hint_fragment_login_password)) },
-                singleLine = true,
-                visualTransformation = if (showPassword) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) {
-                                Icons.Filled.VisibilityOff
-                            } else {
-                                Icons.Filled.Visibility
-                            },
-                            contentDescription = stringResource(
-                                if (showPassword) R.string.password_hide else R.string.password_show,
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { passwordFocused = it.isFocused },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = remember,
-                    onCheckedChange = { remember = it },
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned {
+                            passwordGeometry[0] = it.positionInWindow().y.roundToInt()
+                            passwordGeometry[1] = it.size.height
+                        }
+                        .onFocusChanged { passwordFocused = it.isFocused },
                 )
-                Text(
-                    text = stringResource(R.string.text_fragment_remember),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = remember,
+                        onCheckedChange = { remember = it },
+                    )
+                    Text(
+                        text = stringResource(R.string.text_fragment_remember),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
     }

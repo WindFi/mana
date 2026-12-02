@@ -51,7 +51,8 @@
             android:name=".MainActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
             android:exported="true"
-            android:theme="@style/AppTheme.MainActivity">
+            android:theme="@style/AppTheme.MainActivity"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
