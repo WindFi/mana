@@ -77,7 +77,8 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.account.AccountViewModel
 import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.Status
-import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.ui.components.ManaBrandStatusBarScrim
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.utils.PreferenceManager
 
 /**
@@ -199,6 +200,8 @@ fun LoginScreen(
     }
 
     Scaffold(
+        // 顶栏在下面的滚动区内（MANA-31），状态栏区域单独铺品牌色，收起态与首页一致。
+        topBar = { ManaBrandStatusBarScrim() },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
@@ -253,7 +256,7 @@ fun LoginScreen(
                 .verticalScroll(scrollState),
         ) {
             // 账户页右上角不再放节点按钮；Host 与账户页靠返回栈切换。
-            ManaTopAppBar(title = stringResource(R.string.app_name))
+            ManaBrandTopAppBar(title = stringResource(R.string.app_name))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

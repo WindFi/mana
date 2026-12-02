@@ -50,7 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.util.PatternsCompat
 import kotlin.math.roundToInt
 import me.sunzheng.mana.R
-import me.sunzheng.mana.ui.components.ManaTopAppBar
+import me.sunzheng.mana.ui.components.ManaBrandStatusBarScrim
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.utils.PreferenceManager
 
 /**
@@ -115,6 +116,8 @@ fun HostScreen(onConfirmed: (viaIme: Boolean) -> Unit) {
     }
 
     Scaffold(
+        // 顶栏在下面的滚动区内（MANA-31），状态栏区域单独铺品牌色，收起态与首页一致。
+        topBar = { ManaBrandStatusBarScrim() },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { confirm(viaIme = false) },
@@ -153,7 +156,7 @@ fun HostScreen(onConfirmed: (viaIme: Boolean) -> Unit) {
                 .verticalScroll(scrollState),
         ) {
             // TC-119：登录前 Host 页标题为 Mana。
-            ManaTopAppBar(title = stringResource(R.string.app_name))
+            ManaBrandTopAppBar(title = stringResource(R.string.app_name))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

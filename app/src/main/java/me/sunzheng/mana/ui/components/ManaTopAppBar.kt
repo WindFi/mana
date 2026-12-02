@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +29,8 @@ import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
  * - [navigationIcon] 供二级页放返回按钮；
  * - 操作位刻意拆成 [primaryAction] / [secondaryAction] 两个槽位，**结构上上限为 2**，
  *   避免某页多放一个图标把顶栏撑高造成视觉跳变。
- * - [brandContainer] 供三个一级页使用：浅色主题下底色为旧版红 `#E62117`，深色仍用 surface。
+ * - [brandContainer] 由 [ManaBrandTopAppBar] 供一级页、搜索 / 下载管理 / 反馈与登录 / Host
+ *   门控页使用：浅色主题下底色为旧版红 `#E62117`，深色仍用 surface。
  */
 @Composable
 fun ManaTopAppBar(
@@ -105,8 +107,8 @@ fun ManaTopAppBar(
 /**
  * 品牌顶栏的完整容器：品牌色同时铺满顶栏与状态栏区域。
  *
- * 三个一级页（`MainScaffold`）与二级页（搜索 / 下载管理 / 反馈）共用这一个入口，保证容器色、
- * 前景色、高度、标题排版、返回与操作图标行为逐项一致（MANA-35）。
+ * 三个一级页（`MainScaffold`）、二级页（搜索 / 下载管理 / 反馈）与门控页（登录 / Host）共用这一个
+ * 入口，保证容器色、前景色、高度、标题排版、返回与操作图标行为逐项一致（MANA-35 / R2-B1）。
  *
  * 之所以不直接 `ManaTopAppBar(brandContainer = true)`：Material3 `TopAppBar` 的
  * `windowInsetsPadding` 把状态栏 inset 加在容器背景**之外**，状态栏那条区域没有底色。
@@ -145,4 +147,25 @@ fun ManaBrandTopAppBar(
             brandContainer = true,
         )
     }
+}
+
+/**
+ * 「顶栏随内容滚动」页面的状态栏品牌色带（登录 / Host，MANA-31）。
+ *
+ * 这两页的顶栏（[ManaBrandTopAppBar]）放在 `verticalScroll` 内，系统栏区域已由外层
+ * `Scaffold` 的 `innerPadding` 让出。把它放进 `Scaffold(topBar = ...)` 即可：高度恰好等于
+ * 被让出的状态栏高度，因此 `innerPadding` 与滚动 / 键盘 insets 顺序都保持不变（见 MANA-31），
+ * 而顶栏随内容滑出视口后，状态栏区域仍保留一条品牌色，与首页收起态一致。
+ *
+ * 纯色块：不参与顶栏布局、不消费 insets、不含交互。
+ */
+@Composable
+fun ManaBrandStatusBarScrim(modifier: Modifier = Modifier) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusBarTop)
+            .background(LocalManaBrandContainerColor.current),
+    )
 }
