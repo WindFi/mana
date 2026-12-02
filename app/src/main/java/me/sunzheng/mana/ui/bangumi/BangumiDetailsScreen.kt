@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,18 +46,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +76,7 @@ import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
 import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager
+import kotlin.math.roundToInt
 
 /** 详情页 UI 测试锚点。 */
 object BangumiDetailsTestTags {
@@ -97,13 +100,15 @@ object BangumiDetailsTestTags {
  *   按 `episodeNo` 倒序、最新集在上；未放送集取消点击并隐藏下载按钮、不置灰；
  * - 简介展开折叠按设计稿保留（用户已拍板）。
  *
- * 顶栏参数逐项对位旧版 `fragment_bangumidetails.xml`：AppBar 198dp / 顶栏 56dp（均在状态栏之下）、
- * 折叠行程 142dp、banner 视差系数 0.5、`contentScrim` 随折叠线性淡入；一级页的统一样式不适用于本
- * 二级页，因此顶栏在 banner 上叠加。
+ * 顶栏参数逐项对位旧版 `fragment_bangumidetails.xml`：旧版在 Android 15+ 是 edge-to-edge 强制，
+ * AppBar 从屏幕 y=0 开始、198dp 总量包含状态栏区域；Toolbar 在状态栏下 56dp 处 pin 住，
+ * 所以 banner 展开 198dp 总量、收起 56dp + 状态栏 inset，折叠行程 100.6dp；banner 视差系数 0.5，
+ * `contentScrim` 随折叠线性淡入。一级页的统一样式不适用于本二级页，因此顶栏在 banner 上叠加。
  *
- * 标题按用户拍板的 B 版走 Material 默认折叠大标题（[CollapsingDetailTitle]）：展开态 34sp 在
- * banner 左下，随折叠线性上移并缩到顶栏 20sp / 72dp。B 版是**新增行为**，旧版标题本身不动
- * （`Toolbar` pin 模式），单独一笔提交便于用户不认可时整体 revert 改 C。
+ * 标题与旧版一致走 Material 折叠大标题（[CollapsingDetailTitle]）：旧版 `CollapsingToolbarLayout`
+ * 通过 `updateTitleFromToolbarIfNeeded()` 接管 Toolbar 标题，展开态 34sp / 32dp 边距在 banner
+ * 左下，折叠后 20sp / 72dp 落到顶栏；字号与位置按用户拍板的线性插值（Material 默认字号插值器
+ * 是 decelerate，这里按 B 版拍板保持线性）。B 提交单独一笔，便于用户不认可时整体 revert 改 C。
  */
 @Composable
 fun BangumiDetailsScreen(
@@ -137,10 +142,11 @@ fun BangumiDetailsScreen(
     val title = bangumi?.let { displayTitle(it, jaFirst) }.orEmpty()
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    // 旧版 `CoordinatorLayout` / `AppBarLayout` 都 fitsSystemWindows：198dp 的 AppBar 在状态栏
-    // **之下**。新版整页 edge-to-edge，banner 从屏幕顶开始画，因此这里要额外加上状态栏高度，
-    // 状态栏以下的可见高度才对得上旧版（展开 198dp / 折叠 56dp）。
-    val expandedBannerHeight = LEGACY_APP_BAR_HEIGHT + statusBarTop
+    // 旧版详情页在 Android 15+ 是 edge-to-edge 强制（`dumpsys window` 实测 `EDGE_TO_EDGE_ENFORCED`）：
+    // 198dp 的 AppBar 从屏幕 y=0 开始画，状态栏覆盖在 banner 上，198dp **已包含**状态栏区域
+    // （旧版实机 banner 下沿 693px = 198dp）。折叠时 Toolbar 仍在状态栏下 56dp 处（pin），
+    // 所以 banner 展开 198dp 总量、收起 56dp + 状态栏 inset，折叠行程 = 100.6dp。
+    val expandedBannerHeight = LEGACY_APP_BAR_HEIGHT
     val collapsedBannerHeight = TOOLBAR_HEIGHT + statusBarTop
     val maxCollapsePx = with(density) {
         (expandedBannerHeight - collapsedBannerHeight).toPx().coerceAtLeast(0f)
@@ -249,9 +255,10 @@ fun BangumiDetailsScreen(
 /**
  * 详情顶栏 banner（对位旧版 `AppBarLayout` + `CollapsingToolbarLayout`）：
  *
- * - 展开态状态栏以下 198dp、折叠态 56dp，折叠行程 142dp；
- * - 头图固定按展开高度绘制，按 `layout_collapseMode="parallax"` 的默认倍率 0.5 上移，
- *   容器只做裁切，不再把头图一起压扁（否则视差会被约束吃掉）；
+ * - 展开态 198dp 总量（edge-to-edge，含状态栏区域）、折叠态 56dp + 状态栏 inset，
+ *   折叠行程 100.6dp（与旧版 `AppBarLayout` 的 `height - toolbarHeight - insetTop` 一致）；
+ * - 头图固定按展开高度绘制、显式放在 banner 顶部，按 `layout_collapseMode="parallax"` 的
+ *   默认倍率 0.5 上移；容器只做裁切，不能让父级对齐 / 收缩再叠加位移（QA B2）；
  * - `contentScrim`（品牌容器色）随折叠行程线性淡入并盖满整个 banner，等价旧版
  *   `CollapsingToolbarLayout` 的 scrim；
  * - 加载中在底部叠加横向进度条（TC-053）。
@@ -276,19 +283,35 @@ private fun DetailBanner(
             .testTag(BangumiDetailsTestTags.BANNER),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            ManaImage(
-                url = bannerUrl,
-                contentDescription = title,
-                width = maxWidth,
-                height = expandedHeight,
-                contentScale = ContentScale.Crop,
-                placeholderColor = placeholderColor,
-                modifier = Modifier
-                    // requiredHeight：父容器折叠后只剩 56dp 时，头图仍保持展开高度，位移才可见。
-                    .requiredHeight(expandedHeight)
-                    .fillMaxWidth()
-                    .graphicsLayer { translationY = parallaxPx },
-            )
+            val imageWidth = maxWidth
+            Layout(
+                content = {
+                    ManaImage(
+                        url = bannerUrl,
+                        contentDescription = title,
+                        width = imageWidth,
+                        height = expandedHeight,
+                        contentScale = ContentScale.Crop,
+                        placeholderColor = placeholderColor,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) { measurables, constraints ->
+                val image = measurables.first().measure(
+                    Constraints(
+                        minWidth = constraints.maxWidth,
+                        maxWidth = constraints.maxWidth,
+                        minHeight = 0,
+                        maxHeight = Constraints.Infinity,
+                    ),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    // 头图固定按展开高度绘制，显式放在 banner 顶部再上移视差位移（-0.5 × 折叠距离）。
+                    // 不能依赖父 Box 的默认对齐 / 收缩裁切：图被按 banner 高度居中时会额外上移
+                    // 折叠距离的一半，实测把半速视差抵消成 1.0×（QA B2）。
+                    image.placeRelative(0, parallaxPx.roundToInt())
+                }
+            }
         }
         val fraction = scrimFraction.coerceIn(0f, 1f)
         if (fraction > 0f) {
@@ -352,8 +375,12 @@ private fun DetailTopBar(
  *   （`contentInsetStartWithNavigation`）；
  * - 字号与位置随折叠比例**线性**插值（本工程 AppCompat 主题下 `titleCollapseMode` 默认 scale，
  *   是同一段文本连续缩放，不是 fade）；
- * - 字重常规、颜色取主题品牌前景色；行高按 1.2 × 字号近似，用于把「底边距 / 垂直中心」换算成
- *   Compose Text 的左上角偏移；两端位置即 32dp 底边距与顶栏中心，都精确落在上表数值。
+ * - 与旧版同源：旧版 `CollapsingToolbarLayout.updateTitleFromToolbarIfNeeded()` 会把 Toolbar 标题
+ *   接管为折叠大标题，本实现按同一套 Material 默认参数复刻（Material 默认字号插值器是
+ *   decelerate；按用户对 B 的拍板保持线性，不改）；
+ * - 字重常规、颜色取主题品牌前景色；文本节点高度用 [rememberTextMeasurer] 按真实字体行高实测
+ *   （本机 CJK 约 1.45 × 字号，20sp 节点 102px / 34sp 173px），不再按 1.2× 估算：
+ *   折叠态节点中心 = 顶栏垂直中心，展开态节点底 = banner 底 − 32dp（QA M1 目标 ≤1dp）。
  */
 @Composable
 private fun CollapsingDetailTitle(
@@ -365,28 +392,42 @@ private fun CollapsingDetailTitle(
     if (title.isEmpty()) return
     val fraction = collapseFraction.coerceIn(0f, 1f)
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val textSize = (EXPANDED_TITLE_SIZE_SP + (COLLAPSED_TITLE_SIZE_SP - EXPANDED_TITLE_SIZE_SP) * fraction).sp
-    val lineHeight = textSize * TITLE_LINE_HEIGHT_SCALE
-    val lineHeightDp = with(density) { lineHeight.toDp() }
-    val expandedLineHeightDp = with(density) {
-        (EXPANDED_TITLE_SIZE_SP.sp * TITLE_LINE_HEIGHT_SCALE).toDp()
+    val textStyle = MaterialTheme.typography.titleLarge.copy(
+        fontSize = textSize,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.sp,
+    )
+    val nodeHeightPx = remember(title, textSize) {
+        textMeasurer.measure(
+            text = AnnotatedString(title),
+            style = textStyle,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+        ).size.height
     }
-    // 展开态文本底 = banner 底 − 32dp；折叠态文本中心 = 顶栏垂直中心。
-    val expandedCenter = expandedBannerHeight - EXPANDED_TITLE_MARGIN_BOTTOM - expandedLineHeightDp / 2
+    val expandedHeightPx = remember(title) {
+        textMeasurer.measure(
+            text = AnnotatedString(title),
+            style = textStyle.copy(fontSize = EXPANDED_TITLE_SIZE_SP.sp),
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+        ).size.height
+    }
+    val nodeHeight = with(density) { nodeHeightPx.toDp() }
+    val expandedNodeHeight = with(density) { expandedHeightPx.toDp() }
+    // 展开态文本节点底 = banner 底 − 32dp；折叠态文本节点中心 = 顶栏垂直中心。
+    val expandedCenter = expandedBannerHeight - EXPANDED_TITLE_MARGIN_BOTTOM - expandedNodeHeight / 2
     val collapsedCenter = statusBarTop + TOOLBAR_HEIGHT / 2
     val center = expandedCenter + (collapsedCenter - expandedCenter) * fraction
-    val top = center - lineHeightDp / 2
+    val top = center - nodeHeight / 2
     val start = EXPANDED_TITLE_MARGIN_START +
         (COLLAPSED_TITLE_MARGIN_START - EXPANDED_TITLE_MARGIN_START) * fraction
     Text(
         text = title,
         color = LocalManaBrandContentColor.current,
-        style = MaterialTheme.typography.titleLarge.copy(
-            fontSize = textSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.Normal,
-            letterSpacing = 0.sp,
-        ),
+        style = textStyle,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
@@ -430,7 +471,9 @@ private fun BangumiHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                // 上间距由 EpisodeList 的 contentPadding(top = 8dp) 提供（旧版 header marginTop 8dp），
+                // 这里不能再叠 8dp，否则 banner 下首个内容间距会变成 16dp（QA M2）。
+                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -625,7 +668,6 @@ private val TOOLBAR_HEIGHT = 56.dp
 // 折叠态 `ActionBar.Title` = 20sp；`Widget.Design.CollapsingToolbar` 的 expandedTitleMargin = 32dp）。
 private const val EXPANDED_TITLE_SIZE_SP = 34f
 private const val COLLAPSED_TITLE_SIZE_SP = 20f
-private const val TITLE_LINE_HEIGHT_SCALE = 1.2f
 private val EXPANDED_TITLE_MARGIN_START = 32.dp
 private val EXPANDED_TITLE_MARGIN_BOTTOM = 32.dp
 private val COLLAPSED_TITLE_MARGIN_START = 72.dp
