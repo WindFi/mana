@@ -133,6 +133,22 @@ private fun Activity?.isAtLoginGate(): Boolean = when (this) {
 }
 
 /**
+ * 门控判定应使用的路由。
+ *
+ * - [hasNavController] 为 `false`（NavHost 尚未组合）：用启动路由 [startRoute] 兜底，它与 NavHost 的
+ *   `startDestination` 同源，首帧之前也能得到正确判断；
+ * - [hasNavController] 为 `true`：只认 NavHost 的当前目的地。此时 [currentDestinationRoute] 为空
+ *   表示还在建图 / 交接，返回 `null`（[isLoginGateRoute] 判 false）—— **不得**回退到启动初值
+ *   [startRoute]（登录后它不再更新），否则可能把已登录页误判成门控而漏掉应有的清栈。
+ *   判 false 只是让协调器多做一次「清栈回门控」，宁可重启，不可漏清。
+ */
+internal fun loginGateRoute(
+    hasNavController: Boolean,
+    currentDestinationRoute: String?,
+    startRoute: String?,
+): String? = if (hasNavController) currentDestinationRoute else startRoute
+
+/**
  * 登录门控路由：`host`（节点配置）与 `login`（账户页）。
  *
  * 命中任一都表示界面已在登录壳上，没有「已登录页面」需要退出；切换宿主只会让页面重建。

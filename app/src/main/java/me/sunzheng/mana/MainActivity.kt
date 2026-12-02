@@ -118,10 +118,20 @@ class MainActivity @Inject constructor() : ComponentActivity() {
      * `notifySessionCleared`），此时宿主已经落在 `host`；若再重启一次，就会把刚画出来的 Host 页
      * 整页重建（用户可见「闪一下」）。
      *
-     * `NavHost` 还没组合时用 [startRoute] 兜底，保证首帧之前收到回调也能得到正确判断。
+     * `NavHost` 还没组合（控制器为 null）时才用 [startRoute] 兜底，它与 NavHost 的
+     * `startDestination` 同源；控制器已存在但暂时取不到当前目的地时按「不在门控」返回 false ——
+     * 宁可让协调器重启宿主（清栈），也不能误判成已在门控而漏掉应有的清理。
      */
-    internal fun isShowingLoginGate(): Boolean =
-        isLoginGateRoute(navController?.currentDestination?.route ?: startRoute)
+    internal fun isShowingLoginGate(): Boolean {
+        val controller = navController
+        return isLoginGateRoute(
+            loginGateRoute(
+                hasNavController = controller != null,
+                currentDestinationRoute = controller?.currentDestination?.route,
+                startRoute = startRoute,
+            ),
+        )
+    }
 
     /**
      * 显式转发来的路由优先；只带 [EXTRA_LOGGED_IN] 的旧调用方按布尔落点；
