@@ -1,6 +1,7 @@
 package me.sunzheng.mana.ui.bangumi
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -11,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
@@ -148,6 +150,10 @@ fun EpisodeDownloadIndicator(
                     contentDescription = description
                     role = Role.Button
                 }
+                // 点击反馈跟随按钮自身形状：本按钮是 40dp 圆形（外环 / 图标均圆形），
+                // 不裁剪时 `clickable` 的 ripple 会按 40dp 方框绘制成方块。
+                // clip 在 clickable 之前，ripple 与内容一起被裁成圆形；尺寸 / 布局不变。
+                .clip(CircleShape)
                 .clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
