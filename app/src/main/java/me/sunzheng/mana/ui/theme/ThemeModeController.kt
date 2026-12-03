@@ -20,12 +20,17 @@ import javax.inject.Singleton
 /**
  * 「我的」页深浅模式可选项的一项。
  *
- * [label] 来自 `R.array.theme_choise`，[value] 来自 `R.array.theme_values`。项数随 API 分化：
- * API 24–28 只有浅色 / 深色两项，API 29+ 才有「跟随系统」，因此 UI 必须动态读取，禁止硬编码三项。
+ * [labelRes] 是模式名称的**字符串资源 id**，在 Compose 侧用 `stringResource` 解析；[value] 来自
+ * `R.array.theme_values`。项数随 API 分化：API 24–28 只有浅色 / 深色两项，API 29+ 才有
+ * 「跟随系统」，因此 UI 必须动态读取，禁止硬编码三项。
+ *
+ * 这里**不缓存已解析的字符串**：`MainActivity` 声明了 `configChanges=locale`，切换应用语言时
+ * Activity 不重建，本类是进程级单例，缓存文案会让深浅模式区块停在旧语言（其余 `stringResource`
+ * 文案已随 Configuration 刷新，表现为「只有深浅模式没有英 / 日翻译」）。
  */
 @Immutable
 data class ThemeOption(
-    val label: String,
+    val labelRes: Int,
     val value: String,
     val mode: ThemeMode,
 )
@@ -114,18 +119,21 @@ object ThemeModeModule {
             supportsFollowSystem = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
         )
 
-    /** 动态读取 `theme_choise` / `theme_values`，禁止在 Compose 侧硬编码三项。 */
-    internal fun readThemeOptions(context: Context): List<ThemeOption> {
-        val labels = context.resources.getStringArray(R.array.theme_choise)
-        val values = context.resources.getStringArray(R.array.theme_values)
-        val size = minOf(labels.size, values.size)
-        return (0 until size).map { index ->
-            val value = values[index]
+    /** 动态读取 `theme_values`，禁止在 Compose 侧硬编码三项；名称只保留资源 id。 */
+    internal fun readThemeOptions(context: Context): List<ThemeOption> =
+        context.resources.getStringArray(R.array.theme_values).map { value ->
+            val mode = ThemeMode.fromPreferenceValue(value)
             ThemeOption(
-                label = labels[index],
+                labelRes = themeLabelRes(mode),
                 value = value,
-                mode = ThemeMode.fromPreferenceValue(value),
+                mode = mode,
             )
         }
+
+    /** 模式名只与 [ThemeMode] 绑定，语言切换时由 Compose 重新解析。 */
+    private fun themeLabelRes(mode: ThemeMode): Int = when (mode) {
+        ThemeMode.LIGHT -> R.string.title_light_theme
+        ThemeMode.DARK -> R.string.title_dark_theme
+        ThemeMode.SYSTEM -> R.string.title_default_theme
     }
 }

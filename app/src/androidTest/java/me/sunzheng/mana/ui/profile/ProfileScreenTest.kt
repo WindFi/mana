@@ -133,7 +133,7 @@ class ProfileScreenTest {
             composeRule.onNodeWithTag(ProfileTestTags.themeOption(index))
                 .performScrollTo()
                 .assertExists()
-                .assert(hasText(option.label))
+                .assert(hasText(context.getString(option.labelRes)))
         }
         composeRule.onNodeWithTag(ProfileTestTags.themeOption(controller.options.size))
             .assertDoesNotExist()

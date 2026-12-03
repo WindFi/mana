@@ -1,6 +1,7 @@
 package me.sunzheng.mana.ui.profile
 
 import kotlinx.coroutines.Dispatchers
+import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.storage.StorageHealth
@@ -108,10 +109,16 @@ class ProfileViewModelTest {
     private fun keys() = ProfilePreferenceKeys.DEFAULT
 
     private fun themeOptions(includeSystem: Boolean): List<ThemeOption> = buildList {
-        add(ThemeOption("Light", ThemeMode.VALUE_LIGHT, ThemeMode.LIGHT))
-        add(ThemeOption("Dark", ThemeMode.VALUE_DARK, ThemeMode.DARK))
+        add(ThemeOption(R.string.title_light_theme, ThemeMode.VALUE_LIGHT, ThemeMode.LIGHT))
+        add(ThemeOption(R.string.title_dark_theme, ThemeMode.VALUE_DARK, ThemeMode.DARK))
         if (includeSystem) {
-            add(ThemeOption("System Default", ThemeMode.VALUE_SYSTEM, ThemeMode.SYSTEM))
+            add(
+                ThemeOption(
+                    R.string.title_default_theme,
+                    ThemeMode.VALUE_SYSTEM,
+                    ThemeMode.SYSTEM,
+                ),
+            )
         }
     }
 

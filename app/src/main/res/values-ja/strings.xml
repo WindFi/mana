@@ -53,9 +53,9 @@
     <string name="pref_description_background_playback">アプリがバックグラウンドに切り替わったときに動画を再生し続ける</string>
     <string name="toast_preference_changed">これらの変更を適用するには，アプリを再起動する必要があります</string>
     <string name="title_friday">金曜日</string>
-    <string name="title_light_theme">オフ</string>
-    <string name="title_dark_theme">オン</string>
-    <string name="title_default_theme">システムの設定</string>
+    <string name="title_light_theme">ライト</string>
+    <string name="title_dark_theme">ダーク</string>
+    <string name="title_default_theme">システムに合わせる</string>
     <string name="title_monday">月曜日</string>
     <string name="title_saturday">土曜日</string>
     <string name="title_tuesday">火曜日</string>
@@ -64,7 +64,7 @@
     <string name="title_sunday">日曜日</string>
     <string name="title_empty_data">空</string>
     <string name="text_seekto">探す %1$s</string>
-    <string name="title_theme">ダークモード</string>
+    <string name="title_theme">テーマ</string>
     <!-- Episode download module (MANA-8) -->
     <string name="pref_key_download_concurrency" translatable="false">download_max_concurrency</string>
     <string-array name="download_concurrency_entries">

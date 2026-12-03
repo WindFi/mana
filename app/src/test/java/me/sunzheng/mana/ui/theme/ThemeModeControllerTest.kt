@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui.theme
 
+import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,9 +25,9 @@ class ThemeModeControllerTest {
     }
 
     private fun allOptions() = listOf(
-        ThemeOption("Light", ThemeMode.VALUE_LIGHT, ThemeMode.LIGHT),
-        ThemeOption("Dark", ThemeMode.VALUE_DARK, ThemeMode.DARK),
-        ThemeOption("System Default", ThemeMode.VALUE_SYSTEM, ThemeMode.SYSTEM),
+        ThemeOption(R.string.title_light_theme, ThemeMode.VALUE_LIGHT, ThemeMode.LIGHT),
+        ThemeOption(R.string.title_dark_theme, ThemeMode.VALUE_DARK, ThemeMode.DARK),
+        ThemeOption(R.string.title_default_theme, ThemeMode.VALUE_SYSTEM, ThemeMode.SYSTEM),
     )
 
     private fun controller(

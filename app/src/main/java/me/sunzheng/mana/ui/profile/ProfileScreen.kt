@@ -175,7 +175,9 @@ internal fun ProfileContent(
     val pathSummary = state.storageHealth
         ?.let { health -> DownloadPathController.formatSettingsSummary(context, health) }
         ?: stringResource(R.string.compose_profile_download_path_summary_loading)
-    val themeSummary = state.themeOptions.firstOrNull { it.mode == state.themeMode }?.label
+    // 名称只存资源 id，在 Compose 里解析：应用语言切换不重建 Activity，缓存字符串会停在旧语言。
+    val themeSummary = state.themeOptions.firstOrNull { it.mode == state.themeMode }
+        ?.let { stringResource(it.labelRes) }
         ?: stringResource(R.string.title_theme)
 
     Column(
@@ -292,7 +294,7 @@ private fun ThemeSection(
                     modifier = Modifier.testTag(ProfileTestTags.themeOption(index)),
                     label = {
                         Text(
-                            text = option.label,
+                            text = stringResource(option.labelRes),
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
