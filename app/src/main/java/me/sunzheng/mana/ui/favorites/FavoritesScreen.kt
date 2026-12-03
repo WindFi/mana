@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
@@ -81,7 +82,18 @@ fun FavoritesScreen(
             selectedIndex = state.filterIndex,
             onSelect = viewModel::selectFilter,
         )
-        Box(modifier = Modifier.fillMaxSize()) {
+        // 列表容器必须自己裁剪（MANA-37）。`Modifier.animateItem()` 的离场 item 是被
+        // `LazyLayoutItemAnimator` 以 DrawModifier 的形式画在 **滚动裁剪之外** 的
+        // （`LazyList` 里 `itemAnimator.modifier` 排在 `scrollableArea` 之前），Compose 只按
+        // `minSizeToFitDisappearingItems` 放宽尺寸、把「越界」交给父节点裁 —— 全屏列表时父节点
+        // 就是窗口，所以看不出问题。收藏页的列表从筛选行下方开始，缺裁剪时旧列表首项的淡出层
+        // 会向上画到列表视口之外，正好落在筛选行矩形里（上方不透明顶栏、下方列表内容各自盖住
+        // 其余部分，只漏出这一条带），表现为连点筛选时残留的卡片叠影。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds(),
+        ) {
             when {
                 state.isLoading && state.rows.isEmpty() -> ManaStateViews.Loading()
 

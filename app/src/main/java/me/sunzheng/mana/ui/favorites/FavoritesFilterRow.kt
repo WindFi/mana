@@ -1,11 +1,13 @@
 package me.sunzheng.mana.ui.favorites
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -21,6 +23,12 @@ import androidx.compose.ui.unit.dp
  *
  * 索引即收藏状态值（0 = 全部，1 = 想看，2 = 看过，3 = 在看，4 = 搁置，5 = 抛弃），与旧
  * `MyFavoritesActivity` 把 spinner position 直接透传 `filter(status)` 的语义一致。
+ *
+ * **本行自带不透明底**（MANA-37）：未选中 `FilterChip` 的容器色是 `Color.Transparent`，
+ * 行内除 chip 文字 / 描边外没有任何不透明绘制，因此本行是「顶栏与列表之间唯一会让下层内容
+ * 透出来」的一条带。底色画在 `horizontalScroll` **外层**，才能覆盖整个视口宽度而不是只覆盖
+ * 可滚动内容；取值与 `TabPage` 的页面底色一致，视觉上无变化。
+ * 越界绘制的来源见 `FavoritesScreen` 列表容器上的 `clipToBounds()`。
  */
 @Composable
 fun FavoritesFilterRow(
@@ -31,6 +39,7 @@ fun FavoritesFilterRow(
 ) {
     Row(
         modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp)
             .testTag(FavoritesTestTags.FILTER_ROW),
