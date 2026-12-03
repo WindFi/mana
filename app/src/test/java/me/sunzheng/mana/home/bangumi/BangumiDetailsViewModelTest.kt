@@ -8,6 +8,7 @@ import me.sunzheng.mana.core.net.v2.database.WatchProgressEntity
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.home.main.BangumiRepository
+import me.sunzheng.mana.ui.bangumi.episodeTitle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -267,21 +268,78 @@ class BangumiDetailsViewModelTest {
 
     // ------------------------------------------------------------ 标题语义
 
-    @Test
-    fun `episode title follows the ja first preference and falls back when missing`() {
-        val withBoth = EpisodeUi(
-            id = UUID.randomUUID(),
-            numberLabel = "1",
-            name = null,
-            nameCn = "中文名",
-            airDate = "",
-            aired = true,
-            watched = false,
-            watchedPercent = 0,
-            isCurrent = false,
-        )
+    private fun episodeUi(
+        name: String? = null,
+        nameCn: String? = null,
+        numberLabel: String = "1",
+    ) = EpisodeUi(
+        id = UUID.randomUUID(),
+        numberLabel = numberLabel,
+        name = name,
+        nameCn = nameCn,
+        airDate = "",
+        aired = true,
+        watched = false,
+        watchedPercent = 0,
+        isCurrent = false,
+    )
 
-        assertEquals("中文名", me.sunzheng.mana.ui.bangumi.episodeTitle(withBoth, jaFirst = true))
-        assertEquals("中文名", me.sunzheng.mana.ui.bangumi.episodeTitle(withBoth, jaFirst = false))
+    @Test
+    fun `japanese app language prefers japanese name regardless of the ja first switch`() {
+        // WORKDOC ja_first 规则 1：应用 / 系统语言是日文 ⇒ name，与开关无关。
+        assertTrue(prefersJapaneseName("ja", jaFirst = false))
+        assertTrue(prefersJapaneseName("JA", jaFirst = false))
+        assertTrue(prefersJapaneseName("ja", jaFirst = true))
+    }
+
+    @Test
+    fun `non japanese app language falls back to the ja first switch`() {
+        assertFalse(prefersJapaneseName("zh", jaFirst = false))
+        assertFalse(prefersJapaneseName("en", jaFirst = false))
+        assertTrue(prefersJapaneseName("en", jaFirst = true))
+        assertFalse(prefersJapaneseName(null, jaFirst = false))
+        assertTrue(prefersJapaneseName(null, jaFirst = true))
+    }
+
+    @Test
+    fun `episode title picks the preferred side and falls back when missing`() {
+        val withBoth = episodeUi(name = "日本語タイトル", nameCn = "中文名")
+
+        assertEquals("日本語タイトル", episodeTitle(withBoth, preferJapanese = true))
+        assertEquals("中文名", episodeTitle(withBoth, preferJapanese = false))
+    }
+
+    @Test
+    fun `episode title falls back to the other locale when preferred side is blank`() {
+        assertEquals(
+            "中文名",
+            episodeTitle(episodeUi(name = "", nameCn = "中文名"), preferJapanese = true),
+        )
+        assertEquals(
+            "日本語タイトル",
+            episodeTitle(episodeUi(name = "日本語タイトル", nameCn = null), preferJapanese = false),
+        )
+    }
+
+    @Test
+    fun `episode title rejects a name that only repeats the episode number label`() {
+        // 服务端 Albireo 的 name_cn 常有「第 3 话」这类与集号重复的值：不能当名称展示，
+        // 否则选集行看起来没有任何名称；应回退到另一侧（通常是 name 的标题）。
+        val duplicated = episodeUi(name = "悪魔", nameCn = "第 3 话", numberLabel = "3")
+
+        assertEquals(
+            "悪魔",
+            episodeTitle(duplicated, preferJapanese = false, numberLabelText = "第 3 话"),
+        )
+        assertEquals(
+            "悪魔",
+            episodeTitle(duplicated, preferJapanese = true, numberLabelText = "第 3 话"),
+        )
+    }
+
+    @Test
+    fun `episode title is empty when both sides are missing`() {
+        assertEquals("", episodeTitle(episodeUi(), preferJapanese = true, numberLabelText = "第 1 话"))
+        assertEquals("", episodeTitle(episodeUi(), preferJapanese = false, numberLabelText = "第 1 话"))
     }
 }

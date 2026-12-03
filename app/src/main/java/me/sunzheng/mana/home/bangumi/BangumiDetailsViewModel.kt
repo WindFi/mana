@@ -32,6 +32,20 @@ import javax.inject.Named
 /** 已放送的集才可播放 / 下载（基线 `EpisodeAdapter.EPISODE_STATUS_AIRED`）。 */
 internal const val EPISODE_STATUS_AIRED = 2L
 
+/**
+ * 选集名称的「日文优先」最终判定（纯函数，JVM 单测直接覆盖）。
+ *
+ * 对位 `workdoc/reference/004-home.bangumi` 记录的 ja_first 规则：
+ * 1. 应用 / 系统语言是日文 ⇒ 显示 `name`（日文名），与「日文优先」开关无关；
+ * 2. 否则由「日文优先」开关决定；
+ * 3. 名称一侧为空时回退另一侧（由 [me.sunzheng.mana.ui.bangumi.episodeTitle] 完成）。
+ *
+ * 语言取自 Compose 当前的 Configuration（而不是偏好里缓存的值）：`MainActivity` 声明了
+ * `configChanges=locale`，切换语言不会重建 Activity，缓存的判定会停在旧语言。
+ */
+internal fun prefersJapaneseName(appLanguage: String?, jaFirst: Boolean): Boolean =
+    jaFirst || appLanguage.equals("ja", ignoreCase = true)
+
 /** 一集的下载态（对应 `EpisodeDownloadButton` 的中心图标 + 外环）。 */
 @Immutable
 data class EpisodeDownloadUi(

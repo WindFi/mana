@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.home.bangumi.EpisodeUi
+import me.sunzheng.mana.home.bangumi.prefersJapaneseName
 import me.sunzheng.mana.ui.components.ManaImage
 import me.sunzheng.mana.utils.HostUtil
 
@@ -114,6 +116,14 @@ private fun EpisodeRow(
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
 ) {
+    // 名称取值口径（对位旧 `EpisodeAdapter` + WORKDOC「ja_first 语义」）：
+    // 应用 / 系统语言是日文 ⇒ 显示 `name`；否则按「日文优先」开关；两侧名称空值互回退。
+    // 这里读 Composition 的 Configuration 而不是缓存值，`MainActivity` 声明了
+    // `configChanges=locale`（语言切换不重建 Activity），缓存的语言 / 文案会停在旧 locale。
+    val appLanguage = LocalConfiguration.current.locales[0].language
+    val preferJapanese = prefersJapaneseName(appLanguage, jaFirst)
+    val numberText = stringResource(R.string.episode_template, episode.numberLabel)
+    val displayName = episodeTitle(episode, preferJapanese, numberText)
     // TC-056 v1.5：当前集 / 看过集不再换底色、字色或字重，所有可展示行用同一套基础样式。
     val containerColor = MaterialTheme.colorScheme.surfaceContainer
     val contentColor = MaterialTheme.colorScheme.onSurface
@@ -151,7 +161,7 @@ private fun EpisodeRow(
                 }
                 ManaImage(
                     url = coverUrl,
-                    contentDescription = episodeTitle(episode, jaFirst),
+                    contentDescription = displayName,
                     width = COVER_WIDTH,
                     height = COVER_HEIGHT,
                     placeholderColor = episode.thumbnailColor,
@@ -173,13 +183,13 @@ private fun EpisodeRow(
                     .height(COVER_HEIGHT),
             ) {
                 Text(
-                    text = stringResource(R.string.episode_template, episode.numberLabel),
+                    text = numberText,
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = episodeTitle(episode, jaFirst),
+                    text = displayName,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -216,16 +226,34 @@ private fun EpisodeRow(
     }
 }
 
-/** 集标题随「日文优先」切换；日文缺失时回退中文（基线 `LanguageSwitchUtils` 语义）。 */
-internal fun episodeTitle(episode: EpisodeUi, jaFirst: Boolean): String {
+/**
+ * 选集行名称（对位旧 `EpisodeAdapter` 的 `mTitleTextView` = `switchLanguageToJa(name, nameCn)`）。
+ *
+ * 取值顺序：`preferJapanese` 一侧 → 另一侧；两侧都空或**只重复集号文案**时返回空串。
+ * 服务端 Albireo 的 `name_cn` 有不少集就是「第 N 话」，直接展示会和上一行集号完全重复，
+ * 看起来就像「没有名称」；这种情况回退到另一侧（通常是 `name` 的日文标题）。
+ * 真没有名称时留空，不臆造文案（旧版 `EpisodeAdapter` 同样直接显示空文本）。
+ */
+internal fun episodeTitle(
+    episode: EpisodeUi,
+    preferJapanese: Boolean,
+    numberLabelText: String = "",
+): String {
     val ja = episode.name?.trim().orEmpty()
     val cn = episode.nameCn?.trim().orEmpty()
-    return if (jaFirst) {
-        ja.ifEmpty { cn }
-    } else {
-        cn.ifEmpty { ja }
+    fun usable(candidate: String): Boolean =
+        candidate.isNotEmpty() && candidate.normalizeName() != numberLabelText.normalizeName()
+    val preferred = if (preferJapanese) ja else cn
+    val fallback = if (preferJapanese) cn else ja
+    return when {
+        usable(preferred) -> preferred
+        usable(fallback) -> fallback
+        else -> ""
     }
 }
+
+/** 比较名称与集号文案时忽略空白（「第 3 话」与「第3话」视为同一条）。 */
+private fun String.normalizeName(): String = filterNot(Char::isWhitespace)
 
 private val COVER_WIDTH = 128.dp
 private val COVER_HEIGHT = 96.dp
