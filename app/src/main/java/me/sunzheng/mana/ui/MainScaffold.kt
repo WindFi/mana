@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -159,6 +161,21 @@ internal fun shellChromeTabRoute(
 }
 
 /**
+ * 转场期间壳层栏是否可接收点击（「点击穿透」的唯一闸门）。
+ *
+ * 壳层栏在二级页转场期间仍画在页面栈**之下**（可见但正被页面逐渐盖住）；此时若它的可点区域保持
+ * 可交互，点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有可见返回栈里**没有**二级页时
+ * 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
+ *
+ * `null` 路由（NavGraph / 门控图条目）不算二级页；门控页（`login` / `host`）本身不是一级页，仍会
+ * 让闸门关闭。抽成纯函数以便 JVM 单测覆盖（[shellChromeTabRoute] 同款口径）。
+ */
+internal fun shellChromeInteractive(
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): Boolean = visibleRoutes.none { route -> route != null && route !in tabRoutes }
+
+/**
  * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
  *
  * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
@@ -200,7 +217,7 @@ fun MainScaffold(
     // 壳层栏在二级页转场期间仍画在页面栈之下（可见但正被页面盖住）：此时它的可点区域若保持可交互，
     // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
     // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
-    val chromeInteractive = visibleRoutes.none { route -> route != null && route !in tabRoutes }
+    val chromeInteractive = shellChromeInteractive(visibleRoutes, tabRoutes)
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
     // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
@@ -404,6 +421,11 @@ fun MainScaffold(
                     LocalTabViewModelStoreOwner provides tabViewModelOwner,
                     LocalTabCurrentRoute provides currentRoute,
                     LocalShellTabInsets provides tabInsets,
+                    // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
+                    // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
+                    // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
+                    // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
                 ) {
                     navHostContent(navController)
                 }

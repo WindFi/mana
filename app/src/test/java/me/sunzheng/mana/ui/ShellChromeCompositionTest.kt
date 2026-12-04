@@ -17,6 +17,9 @@ import org.junit.Test
  *
  * [shellChromeTabRoute] 验证「栏内容按可见的一级页派生」：进入二级页的淡入期间 currentRoute 已是
  * 详情，标题 / 搜索 / 底栏选中态仍须显示来源一级页（CR-01）。
+ *
+ * [shellChromeInteractive] 验证转场期「点击穿透」闸门：可见返回栈里只要有二级页，壳层栏即使仍画在
+ * 页面栈之下也必须拒绝点击；二级页彻底离开后才恢复可交互（CR-04）。
  */
 class ShellChromeCompositionTest {
 
@@ -166,6 +169,58 @@ class ShellChromeCompositionTest {
             shouldComposeShellChrome(
                 currentRoute = null,
                 visibleRoutes = listOf(null, ManaRoutes.HOME),
+                tabRoutes = tabRoutes,
+            ),
+        )
+    }
+
+    @Test
+    fun secondaryPageInVisibleRoutesBlocksChromeClicks() {
+        // 二级页转场期间（详情 / 搜索 / 反馈仍在 visibleEntries）壳层栏虽可见，但必须拦截点击穿透。
+        listOf(
+            ManaRoutes.detailRoute("1"),
+            ManaRoutes.SEARCH,
+            ManaRoutes.FEEDBACK,
+        ).forEach { secondary ->
+            assertFalse(
+                "secondary=$secondary 时壳层栏不应可交互",
+                shellChromeInteractive(
+                    visibleRoutes = listOf(secondary, ManaRoutes.HOME),
+                    tabRoutes = tabRoutes,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun chromeIsInteractiveWhenOnlyTabsAreVisible() {
+        assertTrue(shellChromeInteractive(listOf(ManaRoutes.HOME), tabRoutes))
+        assertTrue(
+            shellChromeInteractive(
+                listOf(ManaRoutes.HOME, ManaRoutes.FAVORITES),
+                tabRoutes,
+            ),
+        )
+    }
+
+    @Test
+    fun emptyVisibleEntriesLeaveChromeInteractive() {
+        // 冷启动首帧 visibleEntries 可能为空：没有二级页，壳层栏可交互。
+        assertTrue(shellChromeInteractive(emptyList(), tabRoutes))
+    }
+
+    @Test
+    fun nullRoutesDoNotBlockChromeWhileGateRoutesDo() {
+        // NavGraph 条目的 route 为 null，不算二级页；门控页（login / host）不是一级页，闸门关闭。
+        assertTrue(
+            shellChromeInteractive(
+                visibleRoutes = listOf(null, ManaRoutes.HOME),
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertFalse(
+            shellChromeInteractive(
+                visibleRoutes = listOf(ManaRoutes.LOGIN, ManaRoutes.HOST),
                 tabRoutes = tabRoutes,
             ),
         )
