@@ -75,18 +75,6 @@ object ShellTestTags {
 internal val LocalShellTabInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
 
 /**
- * 一级页是否绘制「顶栏 / 底栏替身」色块（见 [TabPage]）。
- *
- * - `true`（默认）：进入二级页时主壳立刻隐藏顶栏 / 底栏，来源一级页用与栏相同的底色补上这两条
- *   边距，避免浅色模式下露出一条「背景色空带」（历史 MANA-24 口径）；
- * - `false`：二级页**退场回到一级页**期间。此时一级顶栏 / 底栏要等退场结束才整页出现，若仍画
- *   替身，详情淡出时会先透出一条「空品牌条」——真机逐帧实测品牌条 +90ms 可见、标题 / 底栏要
- *   +322ms 才出，用户感知为「整页 chrome 不同步」。不画替身 ⇒ 退场结束前顶 / 底栏任何部分都不
- *   出现，退场结束再一次性出现。
- */
-internal val LocalShellBarPlaceholdersVisible = staticCompositionLocalOf { true }
-
-/**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
  */
 internal enum class ShellTab(
@@ -180,36 +168,7 @@ fun MainScaffold(
             )
         }
     }
-    val density = LocalDensity.current
-    // 顶栏 / 底栏的**实测**高度：它们只在一级页存在，进入二级页后不再上报，
-    // 记录值就保持为「离开前」的尺寸，一级页（含正在退出的来源页）据此避让，
-    // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
-    // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
-    // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
-    var topInset by remember { mutableStateOf(0.dp) }
-    // 顶栏「完全展开」时的实测高度：顶栏布局高度 = 展开高度 + heightOffset（折叠时 heightOffset
-    // 为负），任意滚动位置都能由这两者反推。二级页退场期间一级页按它提前布局，顶栏一次出现时
-    // 内容不再二次位移。
-    var expandedTopInset by remember { mutableStateOf(0.dp) }
-    var bottomInset by remember { mutableStateOf(0.dp) }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
-    // 「二级页正在退场、当前路由已回到一级页」：此刻 `showChrome` 仍为 false（详情 / 搜索还在
-    // `visibleEntries` 里），直到退场结束才翻 true。这段是回退整页同步的关键：
-    // - 一级页按「顶栏已展开」的最终布局提前落位（`layoutTopInset`），退场结束顶栏出现时内容不再
-    //   二次位移；
-    // - 不画栏替身（`LocalShellBarPlaceholdersVisible` = false），退场结束前不出现任何栏部件；
-    // - 把 `heightOffset` 清零：详情 / 搜索页自身的滚动会经 nestedScroll 收掉隐藏中的一级顶栏，
-    //   不重置会一直停在折叠态、标题与搜索图标不恢复。取舍：回退时顶栏按「展开」显示，不再保持
-    //   列表滚动前的折叠态（与旧版返回后标题恢复一致）；列表滚动位置仍保留，之后下滚会重新折叠。
-    val secondaryExitingOverTab = selectedTab != null && !showChrome
-    LaunchedEffect(secondaryExitingOverTab) {
-        if (secondaryExitingOverTab && expandedTopInset > 0.dp) {
-            // 顶栏以展开态出现；同时把冻结高度对齐到展开高度，退场结束 `showChrome` 翻 true 的
-            // 那一帧就不会因为 `topInset` 还是折叠值而让内容先回跳、下一帧再落回。
-            scrollBehavior.state.heightOffset = 0f
-            topInset = expandedTopInset
-        }
-    }
     // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
     // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
     // 一级页时顶栏就会保持收起。只在「gate → 一级页」时复位展开，不改变 tab 互切 / 详情返回
@@ -225,6 +184,14 @@ fun MainScaffold(
     }
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
+    val density = LocalDensity.current
+    // 顶栏 / 底栏的**实测**高度：它们只在一级页存在，进入二级页后不再上报，
+    // 记录值就保持为「离开前」的尺寸，一级页（含正在退出的来源页）据此避让，
+    // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
+    // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
+    // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
+    var topInset by remember { mutableStateOf(0.dp) }
+    var bottomInset by remember { mutableStateOf(0.dp) }
 
     fun navigateToTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -278,14 +245,7 @@ fun MainScaffold(
                         },
                         scrollBehavior = scrollBehavior,
                         // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
-                        // 同时由「当前高度 − heightOffset」反推完全展开高度，供二级页退场期间
-                        // 一级页提前按展开态布局（顶栏一次出现时内容不再二次位移）。
-                        onSizeChanged = {
-                            topInset = with(density) { it.height.toDp() }
-                            expandedTopInset = with(density) {
-                                (it.height - scrollBehavior.state.heightOffset).toDp()
-                            }
-                        },
+                        onSizeChanged = { topInset = with(density) { it.height.toDp() } },
                     )
                 }
             },
@@ -323,15 +283,8 @@ fun MainScaffold(
             // 这样进入二级页、顶栏 / 底栏消失时，来源页的布局与共享元素坐标都不会跳变。
             // 内边距取顶栏 / 底栏的实测记录值（离开一级页后冻结）；记录值尚未产生时用当帧的
             // Scaffold 内边距兜底，避免一级页首帧少一次避让。
-            // 二级页退场期间直接用「展开态」高度：一级页提前落在最终布局，退场结束顶栏一次出现时
-            // 内容不再位移（折叠态返回时内边距会从折叠高度切到展开高度，不能等顶栏出现后才切）。
-            val layoutTopInset = if (secondaryExitingOverTab && expandedTopInset > 0.dp) {
-                expandedTopInset
-            } else {
-                topInset
-            }
             val tabInsets = PaddingValues(
-                top = if (layoutTopInset > 0.dp) layoutTopInset else innerPadding.calculateTopPadding(),
+                top = if (topInset > 0.dp) topInset else innerPadding.calculateTopPadding(),
                 bottom = if (isWide || bottomInset <= 0.dp) {
                     innerPadding.calculateBottomPadding()
                 } else {
@@ -380,7 +333,6 @@ fun MainScaffold(
                         LocalTabViewModelStoreOwner provides tabViewModelOwner,
                         LocalTabCurrentRoute provides currentRoute,
                         LocalShellTabInsets provides tabInsets,
-                        LocalShellBarPlaceholdersVisible provides !secondaryExitingOverTab,
                     ) {
                         navHostContent(navController)
                     }

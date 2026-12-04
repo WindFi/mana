@@ -51,9 +51,6 @@ internal fun TabPage(
     val tabInsets = LocalShellTabInsets.current
     val topInset = tabInsets.calculateTopPadding()
     val bottomInset = tabInsets.calculateBottomPadding()
-    // 二级页退场回到一级页期间不画栏替身：主壳顶栏 / 底栏要等退场结束才整页出现，提前画一条
-    // 品牌色 / 栏底色会被详情淡出透出来，形成「空品牌条先出、标题与底栏后出」（真机逐帧实测）。
-    val showBarPlaceholders = LocalShellBarPlaceholdersVisible.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -87,7 +84,7 @@ internal fun TabPage(
         // （共享元素起点需要它不重排）。若这两条边距只剩主题底色，浅色模式下就是
         // 「状态栏 + banner 区一条浅色空带」（真机实测 7–14 帧）；这里用与栏相同的颜色补上，
         // 隐藏前后的观感一致。详情 / 搜索等整屏不透明页会把整页盖住，不会露出这条带。
-        if (showBarPlaceholders && topInset > 0.dp) {
+        if (topInset > 0.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -96,7 +93,7 @@ internal fun TabPage(
                     .background(LocalManaBrandContainerColor.current),
             )
         }
-        if (showBarPlaceholders && bottomInset > 0.dp) {
+        if (bottomInset > 0.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
