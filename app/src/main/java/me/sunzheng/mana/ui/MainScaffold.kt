@@ -140,6 +140,25 @@ internal fun shouldComposeShellChrome(
 }
 
 /**
+ * 转场期间壳层栏**内容**应显示的一级页路由（标题 / 搜索 / 底栏选中态都据此派生）。
+ *
+ * 进入二级页的 300ms 淡入期间 `currentRoute` 已经是二级页，但壳层栏仍留在组合里、由二级页的 alpha
+ * 慢慢盖住 —— 此时栏内容必须继续显示**来源一级页**，否则标题会回落成 app 名（"Mana"）、搜索图标消失、
+ * 底栏三项全部未选中，进入方向肉眼可见。返回方向 `currentRoute` 已是一级页，两者等价。
+ *
+ * 取值顺序与 [shouldComposeShellChrome] 同源：当前路由是一级页就用它，否则取可见返回栈里仍在场的
+ * 一级页（进入转场中即来源页）。
+ */
+internal fun shellChromeTabRoute(
+    currentRoute: String?,
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): String? {
+    if (currentRoute != null && tabRoutes.contains(currentRoute)) return currentRoute
+    return visibleRoutes.firstOrNull { route -> route != null && tabRoutes.contains(route) }
+}
+
+/**
  * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
  *
  * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
@@ -174,6 +193,10 @@ fun MainScaffold(
     val tabRoutes = remember { ShellTab.entries.map { it.route } }
     val visibleRoutes = remember(visibleEntries) { visibleEntries.map { it.destination.route } }
     val composeChrome = shouldComposeShellChrome(currentRoute, visibleRoutes, tabRoutes)
+    // 栏内容按「可见的一级页」派生：进入二级页的 300ms 淡入期间 currentRoute 已是详情，但栏还画在
+    // 页面栈之下被逐渐盖住，标题 / 搜索 / 底栏选中态必须继续显示来源栏（见 [shellChromeTabRoute]）。
+    val chromeTab = shellChromeTabRoute(currentRoute, visibleRoutes, tabRoutes)
+        ?.let { route -> ShellTab.entries.firstOrNull { it.route == route } }
     // 壳层栏在二级页转场期间仍画在页面栈之下（可见但正被页面盖住）：此时它的可点区域若保持可交互，
     // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
     // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
@@ -272,9 +295,9 @@ fun MainScaffold(
             topBar = {
                 if (shellChrome) {
                     ManaBrandTopAppBar(
-                        title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
+                        title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
                         modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                        primaryAction = if (currentRoute == ManaRoutes.HOME) {
+                        primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
                             {
                                 IconButton(
                                     onClick = {
@@ -308,7 +331,7 @@ fun MainScaffold(
                             .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
                     ) {
                         ShellTab.entries.forEach { tab ->
-                            val selected = tab.route == currentRoute
+                            val selected = tab.route == chromeTab?.route
                             NavigationBarItem(
                                 modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                                 selected = selected,
@@ -346,7 +369,7 @@ fun MainScaffold(
                         .testTag(ShellTestTags.NAV_RAIL),
                 ) {
                     ShellTab.entries.forEach { tab ->
-                        val selected = tab.route == currentRoute
+                        val selected = tab.route == chromeTab?.route
                         NavigationRailItem(
                             modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                             selected = selected,

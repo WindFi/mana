@@ -1,17 +1,22 @@
 package me.sunzheng.mana.ui
 
 import me.sunzheng.mana.ui.navigation.ManaRoutes
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 壳层 chrome 组合条件（[shouldComposeShellChrome]）的纯 JVM 单测。
+ * 壳层 chrome 的纯 JVM 单测（MANA-41）。
  *
- * 只验证「一级页可见期间 chrome 留在页面栈之下」这一条不变量（MANA-41）：
+ * [shouldComposeShellChrome] 验证「一级页可见期间 chrome 留在页面栈之下」：
  * - 当前是一级页 → 组合（回退首帧就靠这条把 chrome 铺在详情之下）；
  * - 二级页仍在转场、一级页还在 `visibleEntries` → 组合（来源页淡出期间顶部不能出空带）；
  * - 二级页成为唯一可见条目 / 门控页 / 空路由 → 不组合。
+ *
+ * [shellChromeTabRoute] 验证「栏内容按可见的一级页派生」：进入二级页的淡入期间 currentRoute 已是
+ * 详情，标题 / 搜索 / 底栏选中态仍须显示来源一级页（CR-01）。
  */
 class ShellChromeCompositionTest {
 
@@ -80,6 +85,71 @@ class ShellChromeCompositionTest {
                 shouldComposeShellChrome(current, visible, tabRoutes),
             )
         }
+    }
+
+    @Test
+    fun chromeContentFollowsCurrentTabWhenAlreadyPrimary() {
+        assertEquals(
+            ManaRoutes.HOME,
+            shellChromeTabRoute(ManaRoutes.HOME, listOf(ManaRoutes.HOME), tabRoutes),
+        )
+        assertEquals(
+            ManaRoutes.PROFILE,
+            shellChromeTabRoute(ManaRoutes.PROFILE, emptyList(), tabRoutes),
+        )
+    }
+
+    @Test
+    fun enteringDetailKeepsSourceTabForChromeContent() {
+        // 进入详情 300ms 淡入期间：currentRoute 已是详情，但栏仍被逐渐盖住，
+        // 标题 / 搜索 / 底栏选中态必须继续显示来源一级页（否则会看到 "Mana"、搜索消失、三项全未选中）。
+        assertEquals(
+            ManaRoutes.HOME,
+            shellChromeTabRoute(
+                currentRoute = ManaRoutes.detailRoute("1"),
+                visibleRoutes = listOf(ManaRoutes.detailRoute("1"), ManaRoutes.HOME),
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertEquals(
+            ManaRoutes.FAVORITES,
+            shellChromeTabRoute(
+                currentRoute = ManaRoutes.SEARCH,
+                visibleRoutes = listOf(ManaRoutes.SEARCH, ManaRoutes.FAVORITES),
+                tabRoutes = tabRoutes,
+            ),
+        )
+    }
+
+    @Test
+    fun secondaryPageAloneHasNoChromeContent() {
+        // 二级页完全覆盖后 chrome 通常已退出组合；此时没有可显示的一级页内容。
+        assertNull(
+            shellChromeTabRoute(
+                currentRoute = ManaRoutes.detailRoute("1"),
+                visibleRoutes = listOf(ManaRoutes.detailRoute("1")),
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertNull(
+            shellChromeTabRoute(
+                currentRoute = ManaRoutes.LOGIN,
+                visibleRoutes = listOf(null, ManaRoutes.LOGIN),
+                tabRoutes = tabRoutes,
+            ),
+        )
+    }
+
+    @Test
+    fun chromeContentSkipsNullRoutes() {
+        assertEquals(
+            ManaRoutes.HOME,
+            shellChromeTabRoute(
+                currentRoute = null,
+                visibleRoutes = listOf(null, ManaRoutes.HOME),
+                tabRoutes = tabRoutes,
+            ),
+        )
     }
 
     @Test
