@@ -72,10 +72,11 @@ class MediaSessionManager(private val context: Context) {
                     mediaController = null
                 }
                 controllerFuture = null
-                runCatching { controller.release() }
+                // 先让宿主在 controller 仍可读取缓存状态时保存进度 / 记录断点，再释放 controller。
                 if (!released) {
                     onDisconnected()
                 }
+                runCatching { controller.release() }
             }
 
             override fun onError(controller: MediaController, error: androidx.media3.session.SessionError) {
