@@ -1,7 +1,6 @@
 package me.sunzheng.mana.ui
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -41,6 +39,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
@@ -102,6 +102,31 @@ internal enum class ShellTab(
 }
 
 /**
+ * 壳层 chrome（三栏顶栏 / 底栏）是否参与组合 —— **不是**「是否显示」。
+ *
+ * 壳层栏画在 `NavHost` 页面栈**之下**（见 [MainScaffold]），本身始终不透明、没有自己的显隐动画：
+ * 二级页（详情 / 搜索）是全屏不透明页，它的进入 / 退场 300ms `fadeOut` 带着整页 alpha 盖住 / 揭开
+ * 下面的「一级页 chrome + 内容」，两者同乘一条曲线。因此这里只需要回答一个组合问题：**一级页可见期间
+ * chrome 必须留在组合里**。
+ *
+ * - [currentRoute] 已是一级页：回退首帧就成立（`currentBackStackEntry` 在 pop 一开始就切回一级页）；
+ * - 一级页仍留在 [visibleRoutes]（`NavController.visibleEntries`）：进入二级页的 300ms 淡入期间来源
+ *   一级页还在里面，chrome 不能提前拆掉，否则来源页顶部会露出没有品牌色的空带；
+ * - 二级页成为唯一可见条目后 chrome 退出组合：此时它已被不透明页面完全盖住、肉眼不可见，
+ *   退出组合同时避免留下「看不见却能点到」的栏。
+ *
+ * [tabRoutes] 显式传入只为让纯 JVM 单测不触碰 [ShellTab]（它持有 `ImageVector`）。
+ */
+internal fun shouldComposeShellChrome(
+    currentRoute: String?,
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): Boolean {
+    if (currentRoute != null && tabRoutes.contains(currentRoute)) return true
+    return visibleRoutes.any { route -> route != null && tabRoutes.contains(route) }
+}
+
+/**
  * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
  *
  * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
@@ -109,7 +134,10 @@ internal enum class ShellTab(
  * - 切栏用 `popUpTo(当前栏){inclusive, saveState}` + `restoreState` + `launchSingleTop`：把当前栏
  *   自己也弹掉，任一时刻可见返回栈只剩一条一级页条目，返回不跨栏、直接交系统退出（TC-024 / TC-125）；
  *   各栏滚动位置与筛选 / 分页状态按自身路由保存 / 恢复（架构 7.2 / TC-021 / TC-034）。
- * - 门控路由（`login` / `host`）与二级页不显示三栏与一级顶栏。
+ * - **层级**：壳层顶栏 / 底栏画在 `NavHost` 页面栈**之下**（`NavHost` 整层 `zIndex(1f)`）。二级页是
+ *   全屏不透明页，进入 / 退场时会盖住 / 揭开壳层栏；回退时首页「顶栏 + 内容 + 底栏」作为一层，被详情
+ *   自己的 300ms `fadeOut` 同比例揭示，不会出现「栏先出来盖在详情上」的混合帧。
+ * - 门控路由（`login` / `host`）没有一级页在返回栈里，壳层栏不参与组合。
  *
  * [navHostContent] 默认就是 [ManaNavHost]；仪器测试注入一个只注册三条路由的假 NavHost，
  * 从而只验证壳本身的行为（三栏切换、回退栈保存恢复、顶栏不变）。
@@ -126,6 +154,16 @@ fun MainScaffold(
     val currentRoute = backStackEntry?.destination?.route ?: startRoute
     val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
     val showChrome = selectedTab != null
+    // 壳层栏在页面栈之下的**组合**条件（与「何时显示」无关）：只要还有一级页可见就留在组合里，
+    // 二级页完全覆盖后才拆掉。竖屏靠它在回退首帧就把 chrome 铺在详情之下。
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
+    val tabRoutes = remember { ShellTab.entries.map { it.route } }
+    val visibleRoutes = remember(visibleEntries) { visibleEntries.map { it.destination.route } }
+    val composeChrome = shouldComposeShellChrome(currentRoute, visibleRoutes, tabRoutes)
+    // 壳层栏在二级页转场期间仍画在页面栈之下（可见但正被页面盖住）：此时它的可点区域若保持可交互，
+    // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
+    // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
+    val chromeInteractive = visibleRoutes.none { route -> route != null && route !in tabRoutes }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
     // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
@@ -143,8 +181,8 @@ fun MainScaffold(
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
     val density = LocalDensity.current
-    // 顶栏 / 底栏的**实测**高度：它们只在一级页存在，进入二级页后不再上报，
-    // 记录值就保持为「离开前」的尺寸，一级页（含正在退出的来源页）据此避让，
+    // 顶栏 / 底栏的**实测**高度：栏参与组合时逐帧上报；二级页完全覆盖、栏退出组合后不再上报，
+    // 记录值保持为最后一次的尺寸，一级页（含正在退出的来源页）据此避让，
     // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
     // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
     // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
@@ -172,14 +210,26 @@ fun MainScaffold(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
+        // 竖屏：壳层栏按「是否还须留在页面栈之下」组合（回退 / 进入二级页的整段转场都在，由二级页的
+        // 300ms alpha 一起揭示、一起盖住）。宽屏：Rail 会在二级页出现时改变内容区宽度，二级页全屏覆盖
+        // 的层级前提不成立，保持原口径（随当前路由瞬时显隐），不影响手机竖屏路径。
+        val shellChrome = if (isWide) showChrome else composeChrome
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
+                .then(
+                    // 只有当前是一级页时才把滚动交给顶栏收起：二级页（详情 / 搜索）的滚动不应折叠
+                    // 被它盖住的一级页顶栏，否则返回时顶栏会停在折叠高度、标题 / 搜索不恢复。
+                    if (showChrome) {
+                        Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                    } else {
+                        Modifier
+                    },
+                ),
             // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                if (showChrome) {
+                if (shellChrome) {
                     ManaBrandTopAppBar(
                         title = stringResource(selectedTab?.labelRes ?: R.string.app_name),
                         modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
@@ -187,7 +237,9 @@ fun MainScaffold(
                             {
                                 IconButton(
                                     onClick = {
-                                        navController.navigate(ManaRoutes.searchRoute())
+                                        if (chromeInteractive) {
+                                            navController.navigate(ManaRoutes.searchRoute())
+                                        }
                                     },
                                 ) {
                                     Icon(
@@ -208,7 +260,7 @@ fun MainScaffold(
                 }
             },
             bottomBar = {
-                if (showChrome && !isWide) {
+                if (shellChrome && !isWide) {
                     NavigationBar(
                         modifier = Modifier
                             .testTag(ShellTestTags.NAV_BAR)
@@ -219,7 +271,9 @@ fun MainScaffold(
                             NavigationBarItem(
                                 modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                                 selected = selected,
-                                onClick = { if (!selected) navigateToTab(tab.route) },
+                                // 二级页转场期间栏仍画在页面栈之下（可见但正被页面盖住），
+                                // 此时点它不应切栏（见 chromeInteractive）。
+                                onClick = { if (chromeInteractive && !selected) navigateToTab(tab.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) {
@@ -250,7 +304,12 @@ fun MainScaffold(
                 },
             )
             Row(
-                modifier = Modifier.fillMaxSize(),
+                // 页面栈整层画在壳层顶栏 / 底栏**之上**：二级页（详情 / 搜索）是全屏不透明页，
+                // 它自己的 300ms 淡入 / 淡出必须能盖住 / 揭开壳层栏，回退时「栏 + 内容」才会被
+                // 同一条 alpha 曲线一起揭示，而不是栏先画上来盖住仍在退场的详情。
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f),
             ) {
                 if (showChrome && isWide) {
                     NavigationRail(
@@ -263,7 +322,9 @@ fun MainScaffold(
                             NavigationRailItem(
                                 modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
                                 selected = selected,
-                                onClick = { if (!selected) navigateToTab(tab.route) },
+                                onClick = {
+                                    if (chromeInteractive && !selected) navigateToTab(tab.route)
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) {
@@ -280,11 +341,12 @@ fun MainScaffold(
                     }
                 }
                 Box(
+                    // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+                    // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+                    // 两条「有栏时」的内边距留给下层真实的顶栏 / 底栏。
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        // 快速切栏时先铺底，避免 NavHost 内容交接瞬间透出白/黑帧。
-                        .background(MaterialTheme.colorScheme.background)
                         .testTag(ShellTestTags.CONTENT),
                 ) {
                     CompositionLocalProvider(
