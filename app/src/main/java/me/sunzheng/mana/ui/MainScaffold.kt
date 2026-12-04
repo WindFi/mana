@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -39,7 +41,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -71,6 +72,18 @@ object ShellTestTags {
  * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
  */
 internal val LocalShellTabInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
+
+/**
+ * M3 `TopAppBar` 展开态容器高度（壳层统一顶栏的内容高度；状态栏 inset 另加）。
+ *
+ * 页面栈已经移出 `Scaffold` 的 content 槽、叠在它之上，拿不到 Scaffold 当帧算出的 `innerPadding`，
+ * 所以首帧（实测高度还没上报）用「状态栏 + 本高度」兜底；首帧布局后 `onSizeChanged` 的实测值
+ * （含折叠态）立即接管，这里不再参与。
+ */
+private val ShellTopBarHeight = 64.dp
+
+/** M3 `NavigationBar` 容器高度（壳层底栏；导航栏 inset 另加）。同样只用作首帧兜底。 */
+private val ShellBottomBarHeight = 80.dp
 
 /**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
@@ -134,9 +147,10 @@ internal fun shouldComposeShellChrome(
  * - 切栏用 `popUpTo(当前栏){inclusive, saveState}` + `restoreState` + `launchSingleTop`：把当前栏
  *   自己也弹掉，任一时刻可见返回栈只剩一条一级页条目，返回不跨栏、直接交系统退出（TC-024 / TC-125）；
  *   各栏滚动位置与筛选 / 分页状态按自身路由保存 / 恢复（架构 7.2 / TC-021 / TC-034）。
- * - **层级**：壳层顶栏 / 底栏画在 `NavHost` 页面栈**之下**（`NavHost` 整层 `zIndex(1f)`）。二级页是
- *   全屏不透明页，进入 / 退场时会盖住 / 揭开壳层栏；回退时首页「顶栏 + 内容 + 底栏」作为一层，被详情
- *   自己的 300ms `fadeOut` 同比例揭示，不会出现「栏先出来盖在详情上」的混合帧。
+ * - **层级**：壳层顶栏 / 底栏在 `Scaffold` 里，页面栈是它在根 `Box` 里的**兄弟节点**、声明在它之后，
+ *   因此整层永远画在壳层栏之上（不依赖 Scaffold 槽位的绘制顺序）。二级页是全屏不透明页，进入 / 退场时
+ *   会盖住 / 揭开壳层栏；回退时首页「顶栏 + 内容 + 底栏」作为一层，被详情自己的 300ms `fadeOut`
+ *   同比例揭示，不会出现「栏先出来盖在详情上」的混合帧。
  * - 门控路由（`login` / `host`）没有一级页在返回栈里，壳层栏不参与组合。
  *
  * [navHostContent] 默认就是 [ManaNavHost]；仪器测试注入一个只注册三条路由的假 NavHost，
@@ -207,25 +221,52 @@ fun MainScaffold(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    // 页面栈放在 Scaffold 之外的独立图层，拿不到 Scaffold 当帧的 innerPadding：首帧用 M3 组件
+    // 展开高度 + 系统栏 inset 兜底，首帧布局后 onSizeChanged 的实测值（含折叠态）立即接管。
+    val statusBarInsets = WindowInsets.statusBars
+    val navBarInsets = WindowInsets.navigationBars
+    val expandedTopInset = with(density) { statusBarInsets.getTop(this).toDp() } + ShellTopBarHeight
+    val expandedBottomInset =
+        with(density) { navBarInsets.getBottom(this).toDp() } + ShellBottomBarHeight
+
+    // 根 Box 让壳层（Scaffold）与页面栈成为**并列的两个子节点**：页面栈在 Scaffold 之后声明，
+    // 永远绘制 / 命中在 Scaffold 之上 —— 不依赖 Scaffold 槽位的绘制顺序（`zIndex` 放在槽里实测不生效）。
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                // 只有当前是一级页时才把滚动交给顶栏收起：二级页（详情 / 搜索）的滚动不应折叠
+                // 被它盖住的一级页顶栏，否则返回时顶栏会停在折叠高度、标题 / 搜索不恢复。
+                if (showChrome) {
+                    Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
         // 竖屏：壳层栏按「是否还须留在页面栈之下」组合（回退 / 进入二级页的整段转场都在，由二级页的
         // 300ms alpha 一起揭示、一起盖住）。宽屏：Rail 会在二级页出现时改变内容区宽度，二级页全屏覆盖
         // 的层级前提不成立，保持原口径（随当前路由瞬时显隐），不影响手机竖屏路径。
         val shellChrome = if (isWide) showChrome else composeChrome
+        // 一级页自己避让「有栏时」的内边距：取栏的实测值（折叠态逐帧更新），实测值尚未产生时用
+        // 展开高度兜底。内容区始终整屏，共享元素起点 / 返回落点不受栏显隐影响（见 TabPage）。
+        val tabInsets = PaddingValues(
+            top = if (topInset > 0.dp) topInset else expandedTopInset,
+            bottom = when {
+                isWide -> 0.dp
+                bottomInset > 0.dp -> bottomInset
+                else -> expandedBottomInset
+            },
+        )
+
+        // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
+        // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不承载页面、也就不消费 contentPadding ——
+        // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
+        @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    // 只有当前是一级页时才把滚动交给顶栏收起：二级页（详情 / 搜索）的滚动不应折叠
-                    // 被它盖住的一级页顶栏，否则返回时顶栏会停在折叠高度、标题 / 搜索不恢复。
-                    if (showChrome) {
-                        Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                    } else {
-                        Modifier
-                    },
-                ),
+            modifier = Modifier.fillMaxSize(),
             // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
@@ -290,72 +331,58 @@ fun MainScaffold(
                     }
                 }
             },
-        ) { innerPadding ->
-            // 内容区不消费 Scaffold 的内边距（始终整屏），把「有栏时」的内边距留给一级页自己用：
-            // 这样进入二级页、顶栏 / 底栏消失时，来源页的布局与共享元素坐标都不会跳变。
-            // 内边距取顶栏 / 底栏的实测记录值（离开一级页后冻结）；记录值尚未产生时用当帧的
-            // Scaffold 内边距兜底，避免一级页首帧少一次避让。
-            val tabInsets = PaddingValues(
-                top = if (topInset > 0.dp) topInset else innerPadding.calculateTopPadding(),
-                bottom = if (isWide || bottomInset <= 0.dp) {
-                    innerPadding.calculateBottomPadding()
-                } else {
-                    bottomInset
-                },
-            )
-            Row(
-                // 页面栈整层画在壳层顶栏 / 底栏**之上**：二级页（详情 / 搜索）是全屏不透明页，
-                // 它自己的 300ms 淡入 / 淡出必须能盖住 / 揭开壳层栏，回退时「栏 + 内容」才会被
-                // 同一条 alpha 曲线一起揭示，而不是栏先画上来盖住仍在退场的详情。
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(1f),
-            ) {
-                if (showChrome && isWide) {
-                    NavigationRail(
-                        modifier = Modifier
-                            .padding(top = tabInsets.calculateTopPadding())
-                            .testTag(ShellTestTags.NAV_RAIL),
-                    ) {
-                        ShellTab.entries.forEach { tab ->
-                            val selected = tab.route == currentRoute
-                            NavigationRailItem(
-                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                                selected = selected,
-                                onClick = {
-                                    if (chromeInteractive && !selected) navigateToTab(tab.route)
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) {
-                                            tab.selectedIcon
-                                        } else {
-                                            tab.unselectedIcon
-                                        },
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = { Text(text = stringResource(tab.labelRes)) },
-                            )
-                        }
+        ) {
+            // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不再承载任何页面。
+        }
+
+        // (2) 页面栈：显式叠在 Scaffold 之上。Box 子节点按声明顺序绘制，Row 在 Scaffold 之后声明，
+        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
+        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (showChrome && isWide) {
+                NavigationRail(
+                    modifier = Modifier
+                        .padding(top = tabInsets.calculateTopPadding())
+                        .testTag(ShellTestTags.NAV_RAIL),
+                ) {
+                    ShellTab.entries.forEach { tab ->
+                        val selected = tab.route == currentRoute
+                        NavigationRailItem(
+                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                            selected = selected,
+                            onClick = {
+                                if (chromeInteractive && !selected) navigateToTab(tab.route)
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) {
+                                        tab.selectedIcon
+                                    } else {
+                                        tab.unselectedIcon
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(text = stringResource(tab.labelRes)) },
+                        )
                     }
                 }
-                Box(
-                    // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
-                    // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
-                    // 两条「有栏时」的内边距留给下层真实的顶栏 / 底栏。
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .testTag(ShellTestTags.CONTENT),
+            }
+            Box(
+                // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+                // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+                // 两条「有栏时」的内边距留给下层真实的顶栏 / 底栏。
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag(ShellTestTags.CONTENT),
+            ) {
+                CompositionLocalProvider(
+                    LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                    LocalTabCurrentRoute provides currentRoute,
+                    LocalShellTabInsets provides tabInsets,
                 ) {
-                    CompositionLocalProvider(
-                        LocalTabViewModelStoreOwner provides tabViewModelOwner,
-                        LocalTabCurrentRoute provides currentRoute,
-                        LocalShellTabInsets provides tabInsets,
-                    ) {
-                        navHostContent(navController)
-                    }
+                    navHostContent(navController)
                 }
             }
         }
