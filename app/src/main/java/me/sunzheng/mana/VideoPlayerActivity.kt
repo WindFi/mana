@@ -1039,10 +1039,18 @@ class VideoPlayerActivity @Inject constructor() :
 
     private fun playState() {
         val controller = mediaController
-        Log.d(TAG, "playState controller=${controller != null} connected=${controller?.isConnected ?: false}")
         if (controller == null) {
+            Log.d(TAG, "playState controller=null")
             val playing = playerViewModel.uiState.value.isPlaying
             playerViewModel.onPlaybackState(isPlaying = !playing, isBuffering = false)
+            return
+        }
+        // 入口先判连接：controller 已断链（服务被真正 kill）时不能对死 controller
+        // 做 playbackState / setMediaItem / prepare / seek（CR-01）。
+        val connected = runCatching { controller.isConnected }.getOrDefault(false)
+        Log.d(TAG, "playState controller=true connected=$connected")
+        if (!connected) {
+            Log.w(TAG, "playState skipped: no available playback session")
             return
         }
         val playbackState = runCatching { controller.playbackState }.getOrDefault(Player.STATE_IDLE)
@@ -1052,7 +1060,7 @@ class VideoPlayerActivity @Inject constructor() :
         Log.d(
             TAG,
             "playState state=$playbackState items=$itemCount playWhenReady=$playWhenReady " +
-                "error=$hasError connected=${runCatching { controller.isConnected }.getOrDefault(false)}"
+                "error=$hasError connected=$connected"
         )
         // connected 不代表 player 可用：系统把服务 started 状态停掉后，controller 仍 connected，
         // 但 ExoPlayer 会进入 STATE_IDLE；只调 play() 是空操作，必须先 prepare / 恢复媒体项。
@@ -1087,6 +1095,10 @@ class VideoPlayerActivity @Inject constructor() :
         playbackState: Int,
         itemCount: Int
     ) {
+        if (!runCatching { controller.isConnected }.getOrDefault(false)) {
+            Log.w(TAG, "recover playback skipped: controller disconnected")
+            return
+        }
         val positionMs = runCatching { controller.currentPosition }
             .getOrDefault(lastKnownPositionMs)
             .coerceAtLeast(0L)
@@ -1970,6 +1982,20 @@ class VideoPlayerActivity @Inject constructor() :
         mediaDesc: MediaDescriptionCompat?
     ) {
         val p = mediaController ?: return
+        if (!runCatching { p.isConnected }.getOrDefault(false)) {
+            Log.w(TAG, "applyPlaybackUri skipped: controller disconnected")
+            return
+        }
+        runCatching { applyPlaybackUriInternal(p, uri, switch, mediaDesc) }
+            .onFailure { error -> Log.e(TAG, "applyPlaybackUri failed", error) }
+    }
+
+    private fun applyPlaybackUriInternal(
+        p: MediaController,
+        uri: android.net.Uri,
+        switch: SwitchState?,
+        mediaDesc: MediaDescriptionCompat?
+    ) {
         lastPlaybackUri = uri
         val currentUri = p.currentMediaItem?.localConfiguration?.uri
         if (switch != null) {
