@@ -1109,6 +1109,9 @@ class VideoPlayerActivity @Inject constructor() :
             return
         }
         Log.d(TAG, "reconnecting playback service")
+        // onPlaybackServiceLost 会停掉进度轮询；重连期间没有新的 onStart 时，
+        // 这里必须重新启动，否则恢复播放后进度 / 缓冲态 UI 不再刷新。
+        startProgressTicker()
         playerViewModel.onPlaybackState(isPlaying = false, isBuffering = true)
         connectToService()
     }
