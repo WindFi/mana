@@ -40,6 +40,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -148,6 +149,9 @@ class VideoPlayerActivity @Inject constructor() :
         /** 进度轮询间隔：与 UiState 的 200ms 节流同一口径，最多每 200ms 进一次 Composition。 */
         private const val PROGRESS_TICK_MS = 200L
 
+        /** 连接 / 断链 / 恢复播放日志（MANA-38）。 */
+        private const val TAG = "VideoPlayerActivity"
+
         /** FR-6 故障转移触发类型。 */
         const val KIND_STALL = "stall"
         const val KIND_ERROR = "error"
@@ -227,7 +231,20 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     /** MediaController from service. This is the only way to access the player. */
-    private var mediaController: Player? = null
+    private var mediaController: MediaController? = null
+
+    /** 当前播放地址；服务被 kill 后用它在新会话里恢复同一条媒体项（MANA-38）。 */
+    private var lastPlaybackUri: Uri? = null
+
+    /** 断链前最后一次播放位置；用于重连后恢复，进度轮询会持续刷新。 */
+    private var lastKnownPositionMs: Long = 0L
+
+    /** 播放服务连接态：建链中 / 已断链（服务被系统回收）；断链后点播放需要重连并恢复。 */
+    private var isServiceConnecting: Boolean = false
+    private var isPlaybackServiceLost: Boolean = false
+
+    /** 建链完成时是否立刻起播（断链后用户点播放 / 回到前台时沿用原来的播放态）。 */
+    private var pendingPlayAfterReconnect: Boolean = false
 
     /** 播放节点路由编排（FR-1/3/4/5/6）。会话级状态（排除集、故障转移预算）都在它内部。 */
     private val routingManager: PlaybackRoutingManager by lazy {
@@ -433,6 +450,10 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun onStart() {
         super.onStart()
+        // 服务被系统 kill 后 MediaController 会断开；回到前台时自动重连并按上次状态恢复（MANA-38）。
+        if (!isFinishing && !isChangingConfigurations) {
+            ensurePlaybackServiceConnected()
+        }
         // 与迁移前一致：回到前台时若 surface 没有挂 controller 则重挂（小窗回正的关键点）。
         mediaController?.let { controller ->
             playerView?.let { view ->
@@ -445,6 +466,7 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     override fun onStop() {
+        captureLastKnownPlaybackState()
         // 顺序与迁移前 Activity.onStop → Fragment.onHostPreStop 完全一致：先释放 surface，再落进度 / 暂停。
         onHostPreStop(
             hostFinishing = isFinishing,
@@ -622,6 +644,8 @@ class VideoPlayerActivity @Inject constructor() :
                     val position = controller.currentPosition.coerceAtLeast(0L)
                     val isPlaying = controller.isPlaying
                     val isBuffering = controller.playbackState == Player.STATE_BUFFERING
+                    // 服务被 kill 时 controller 会立即失联，用轮询缓存最后位置供重连恢复（MANA-38）。
+                    lastKnownPositionMs = position
                     // 数据层先按 ≥200ms 节流（VideoPlayerVideoModel.progressThrottle），
                     // 只有真正需要刷新时才写表现层 UiState，避免无效重组。
                     if (viewModel.publishProgress(
@@ -1007,9 +1031,10 @@ class VideoPlayerActivity @Inject constructor() :
 
     private fun playState() {
         val controller = mediaController
-        if (controller == null) {
-            val playing = playerViewModel.uiState.value.isPlaying
-            playerViewModel.onPlaybackState(isPlaying = !playing, isBuffering = false)
+        if (controller == null || !controller.isConnected) {
+            // 服务被 kill 后点击播放：不再只翻转 UI，而是重连服务并恢复断链前的媒体项（MANA-38）。
+            Log.d(TAG, "play requested while playback service is disconnected; reconnect and resume")
+            requestPlayAfterReconnect()
             return
         }
         if (controller.isPlaying || controller.playWhenReady) {
@@ -1020,6 +1045,116 @@ class VideoPlayerActivity @Inject constructor() :
             controller.seekTo(0L)
         }
         viewModel.isPlaying.postValue(true)
+    }
+
+    // =====================================================================================
+    // 播放服务断链 / 恢复（MANA-38）
+    // =====================================================================================
+
+    /** 回到前台 / 点播放时检查连接：已断链则重连；服务仍空则恢复上次媒体项与位置。 */
+    private fun ensurePlaybackServiceConnected() {
+        val controller = mediaController
+        if (controller != null && !controller.isConnected) {
+            onPlaybackServiceLost()
+        }
+        if (mediaController == null && isPlaybackServiceLost && !isServiceConnecting) {
+            // 回到前台只恢复媒体项与位置，不自动起播；用户在断链后点播放才继续播放。
+            pendingPlayAfterReconnect = false
+            reconnectPlaybackService()
+        }
+    }
+
+    /** 用户在断链状态点播放：先重建连接，连接完成后按断链前位置恢复并起播。 */
+    private fun requestPlayAfterReconnect() {
+        val controller = mediaController
+        if (controller != null && !controller.isConnected) {
+            onPlaybackServiceLost()
+        } else if (controller == null && !isServiceConnecting) {
+            onPlaybackServiceLost()
+        }
+        pendingPlayAfterReconnect = true
+        if (isServiceConnecting) {
+            Log.d(TAG, "play requested during connection; will start once ready")
+            return
+        }
+        reconnectPlaybackService()
+    }
+
+    private fun reconnectPlaybackService() {
+        if (isFinishing || isDestroyed || isServiceConnecting) {
+            return
+        }
+        Log.d(TAG, "reconnecting playback service")
+        playerViewModel.onPlaybackState(isPlaying = false, isBuffering = true)
+        connectToService()
+    }
+
+    /**
+     * [MediaSessionManager] 回传的断链事件：清掉已死的 controller / 监听器，保留最后位置，
+     * 等用户点播放或回到前台时由 [ensurePlaybackServiceConnected] / [requestPlayAfterReconnect] 重建。
+     */
+    private fun onPlaybackServiceLost() {
+        if (isFinishing || isDestroyed) {
+            Log.d(TAG, "playback service lost while host is finishing; skip recovery")
+            return
+        }
+        Log.w(TAG, "playback service lost; dropping dead MediaController")
+        captureLastKnownPlaybackState()
+        isPlaybackServiceLost = true
+        playerListener?.let { listener ->
+            mediaController?.let { runCatching { it.removeListener(listener) } }
+        }
+        playerListener = null
+        stallDetector?.cancel()
+        stallDetector = null
+        runCatching { playbackStateManager?.release() }
+        playbackStateManager = null
+        mediaSessionManager.disconnect()
+        isServiceConnecting = false
+        mediaController = null
+        playerView?.player = null
+        playerViewModel.onPlaybackState(isPlaying = false, isBuffering = false)
+    }
+
+    private fun captureLastKnownPlaybackState() {
+        val controller = mediaController ?: return
+        runCatching {
+            lastKnownPositionMs = controller.currentPosition.coerceAtLeast(0L)
+        }
+    }
+
+    /**
+     * 服务重启后 player 为空：用断链前记录的媒体项与位置重新 [applyPlaybackUri]，
+     * 在线播放优先走既有路由链路（[startOnlinePlayback]），本地播放沿用原 URI。
+     */
+    private fun restorePlaybackAfterReconnect(controller: Player, playWhenReady: Boolean) {
+        val positionMs = lastKnownPositionMs.coerceAtLeast(0L)
+        // 恢复时关闭「首次 READY 自动播放」，避免把用户原本的暂停态强行拉起。
+        hasAutoPlayed = true
+        val switch = SwitchState(positionMs, playWhenReady)
+        val uri = lastPlaybackUri
+        Log.d(
+            TAG,
+            "restore playback positionMs=$positionMs playWhenReady=$playWhenReady " +
+                "hasUri=${uri != null} local=${localPlaybackEpisodeId != null}"
+        )
+        if (localPlaybackEpisodeId != null && uri != null) {
+            applyPlaybackUri(uri, switch, currentMediaDescription)
+            return
+        }
+        val videoFile = lastVideoFile
+        if (videoFile != null) {
+            if (!startOnlinePlayback(videoFile, switch) && uri != null) {
+                applyPlaybackUri(uri, switch, currentMediaDescription)
+            }
+            return
+        }
+        if (uri != null) {
+            applyPlaybackUri(uri, switch, currentMediaDescription)
+        } else {
+            // 没有可恢复的媒体项（例如首帧前就被 kill）：交给 controller 的播放态，等用户重新选集。
+            controller.playWhenReady = playWhenReady
+        }
     }
 
     /** 兼容旧手势回调命名（`GestureHandler` 仍然只回传格数）。 */
@@ -1225,6 +1360,9 @@ class VideoPlayerActivity @Inject constructor() :
         playerListener = null
         mediaSessionManager.disconnect()
         mediaController = null
+        isServiceConnecting = false
+        isPlaybackServiceLost = false
+        pendingPlayAfterReconnect = false
 
         // Release tempCache to avoid SimpleCache conflicts when the host is recreated
         tempCache?.let { cache ->
@@ -1277,12 +1415,26 @@ class VideoPlayerActivity @Inject constructor() :
      */
 
     private fun connectToService() {
+        if (isServiceConnecting) {
+            Log.d(TAG, "connectToService ignored: connection already in progress")
+            return
+        }
+        isServiceConnecting = true
+        val recovering = isPlaybackServiceLost
+        Log.d(TAG, "connectToService: request connection recovering=$recovering")
         mediaSessionManager.connect(
             onConnected = { controller ->
+                isServiceConnecting = false
                 mediaController = controller
                 playerView?.player = controller
+                Log.d(
+                    TAG,
+                    "playback service connected service=${controller.connectedToken?.serviceName} " +
+                        "recovering=$recovering"
+                )
 
                 // Initialize components that depend on player
+                runCatching { playbackStateManager?.release() }
                 playbackStateManager =
                     PlaybackStateManager(controller, viewModel, this@VideoPlayerActivity)
                 gestureHandler = GestureHandler(this@VideoPlayerActivity, object : GestureActionListener {
@@ -1315,19 +1467,27 @@ class VideoPlayerActivity @Inject constructor() :
                 // Set up player listeners
                 setupPlayerListeners()
 
-                // T7: 本地探测早于 controller 连接完成时, 在这里补上 file:// 起播
-                pendingLocalPlayback?.let { uri ->
-                    val switchState = pendingLocalSwitchState
-                    pendingLocalPlayback = null
-                    pendingLocalSwitchState = null
-                    if (localPlaybackEpisodeId != null) {
-                        applyPlaybackUri(uri, switchState, currentMediaDescription)
+                if (recovering) {
+                    // 服务被 kill 后重新拉起：新会话的 player 为空，恢复断链前的媒体项与位置。
+                    isPlaybackServiceLost = false
+                    restorePlaybackAfterReconnect(controller, pendingPlayAfterReconnect)
+                    pendingPlayAfterReconnect = false
+                } else {
+                    pendingPlayAfterReconnect = false
+                    // T7: 本地探测早于 controller 连接完成时, 在这里补上 file:// 起播
+                    pendingLocalPlayback?.let { uri ->
+                        val switchState = pendingLocalSwitchState
+                        pendingLocalPlayback = null
+                        pendingLocalSwitchState = null
+                        if (localPlaybackEpisodeId != null) {
+                            applyPlaybackUri(uri, switchState, currentMediaDescription)
+                        }
                     }
-                }
-                if (localPlaybackEpisodeId == null) {
-                    deferredOnlineStart?.let { deferred ->
-                        deferredOnlineStart = null
-                        deferred.invoke()
+                    if (localPlaybackEpisodeId == null) {
+                        deferredOnlineStart?.let { deferred ->
+                            deferredOnlineStart = null
+                            deferred.invoke()
+                        }
                     }
                 }
                 // T7: controller 就绪后补齐进度追踪(覆盖离线本地播放与快速起播场景)
@@ -1337,12 +1497,18 @@ class VideoPlayerActivity @Inject constructor() :
                     ?.takeIf { activeEpisodeId != null && it.episodeId == activeEpisodeId }
                 ensureWatchProgressTracking(activeDesc, activeProgress)
             },
+            onDisconnected = {
+                Log.d(TAG, "MediaController disconnected from playback service")
+                onPlaybackServiceLost()
+            },
             onError = { error ->
+                isServiceConnecting = false
                 Log.e(
-                    "VideoPlayerFragment",
+                    TAG,
                     "Failed to connect to playback service: ${error.message}",
                     error
                 )
+                playerViewModel.onPlaybackState(isPlaying = false, isBuffering = false)
                 // Service connection is required - show error to user
                 // Player is managed entirely by VideoPlaybackService
             }
@@ -1853,6 +2019,11 @@ class VideoPlayerActivity @Inject constructor() :
         mediaDesc: MediaDescriptionCompat?
     ) {
         val p = mediaController ?: return
+        // 记录最后一次真正生效的播放地址；服务被 kill 后在新会话里按它恢复（MANA-38）。
+        lastPlaybackUri = uri
+        if (switch != null) {
+            lastKnownPositionMs = switch.positionMs.coerceAtLeast(0L)
+        }
         val currentUri = p.currentMediaItem?.localConfiguration?.uri
         if (currentUri?.toString() == uri.toString()) {
             if (switch != null) {
@@ -1888,8 +2059,10 @@ class VideoPlayerActivity @Inject constructor() :
         }
         if (switch != null) {
             p.setMediaItem(initialItem, switch.positionMs)
+            lastKnownPositionMs = switch.positionMs.coerceAtLeast(0L)
         } else {
             p.setMediaItem(initialItem)
+            lastKnownPositionMs = 0L
         }
         hasRenderedFrame = false
         // 不打印签名播放地址（FR-11）：只打剔除 __mira_route 后的归一化地址

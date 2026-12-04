@@ -14,6 +14,7 @@ import android.media.AudioManager.STREAM_MUSIC
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Process
 import android.os.ResultReceiver
 import android.util.Log
 import androidx.annotation.OptIn
@@ -50,6 +51,9 @@ import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
 class VideoPlaybackService : MediaSessionService() {
 
     companion object {
+        /** 服务生命周期 / 连接日志 TAG（MANA-38：服务被 kill 的现场证据）。 */
+        private const val TAG = "VideoPlaybackService"
+
         /**
          * Action to start the service.
          */
@@ -152,6 +156,7 @@ class VideoPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        Log.d(TAG, "onCreate pid=${Process.myPid()} (service instance built)")
         isResourcesReleased = false
 
         // Initialize player controller
@@ -254,6 +259,11 @@ class VideoPlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession {
+        Log.d(
+            TAG,
+            "onGetSession controller=${controllerInfo.packageName} " +
+                "trusted=${controllerInfo.isTrusted} sessionId=${mediaSession?.id ?: "-"}"
+        )
         return mediaSession ?: throw IllegalStateException("MediaSession not initialized")
     }
 
@@ -271,12 +281,18 @@ class VideoPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        Log.d(
+            TAG,
+            "onDestroy pid=${Process.myPid()} sessionId=${mediaSession?.id ?: "-"} " +
+                "(playback service is being killed/destroyed)"
+        )
         releasePlaybackResources()
         super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        Log.d(TAG, "onStartCommand action=${intent?.action ?: "-"} startId=$startId")
         when (intent?.action) {
             ACTION_STOP -> {
                 stopSelf()
@@ -345,9 +361,11 @@ class VideoPlaybackService : MediaSessionService() {
 
     private fun releasePlaybackResources() {
         if (isResourcesReleased) {
+            Log.d(TAG, "releasePlaybackResources skipped: already released")
             return
         }
         isResourcesReleased = true
+        Log.d(TAG, "releasePlaybackResources: start")
 
         appVisibilityListener?.let { AppBackgroundTracker.unregisterVisibilityListener(it) }
         appVisibilityListener = null
@@ -379,9 +397,11 @@ class VideoPlaybackService : MediaSessionService() {
         // Release PlayerController
         playerController?.release()
         playerController = null
+        Log.d(TAG, "releasePlaybackResources: done")
     }
 
     override fun onBind(intent: Intent?): IBinder? {
+        Log.d(TAG, "onBind action=${intent?.action ?: "-"}")
         return super.onBind(intent)
     }
 
@@ -437,6 +457,11 @@ class VideoPlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
+            Log.d(
+                TAG,
+                "onConnect controller=${controller.packageName} trusted=${controller.isTrusted} " +
+                    "sessionId=${session.id}"
+            )
             // Configure commands for media notification controller (system UI)
             if (session.isMediaNotificationController(controller)) {
                 // Use default commands for media notification
