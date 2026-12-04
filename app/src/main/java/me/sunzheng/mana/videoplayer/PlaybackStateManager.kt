@@ -154,7 +154,8 @@ class PlaybackStateManager(
      * Should be called when the manager is no longer needed (e.g., in onDestroy).
      */
     fun release() {
-        stopTracking()
+        // 服务断链后 player 可能已释放，保存进度失败也必须清掉自动保存任务，避免 Handler 持有宿主。
+        runCatching { stopTracking() }
         handler.removeCallbacksAndMessages(null)
     }
 }
