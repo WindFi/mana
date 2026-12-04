@@ -23,7 +23,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +42,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import me.sunzheng.mana.R
@@ -148,26 +147,17 @@ fun MainScaffold(
         ManaNavHost(navController = controller, startRoute = startRoute)
     },
 ) {
-    // `backStackEntry` 保留为 State：下面 `derivedStateOf` 内要读它的 `.value`，路由变化时结论
-    // 才能跟着更新（若在这里解包成普通 val，会被 remember 生命周期捕获成旧值）。
-    val backStackEntry = navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry.value?.destination?.route ?: startRoute
-    val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
+    val backStackEntry by navController.currentBackStackEntryAsState()
     // 顶栏 / 底栏显隐必须与退出转场结束同步（见 [shouldShowShellChrome]）：
     // `visibleEntries` 在详情 popExitTransition 跑完前仍包含详情条目，因此顶栏 / 底栏会一直隐藏到
     // 详情淡出结束，不会出现「首页 Toolbar 已显示 + 详情内容残留」的混合帧。
-    val visibleEntries = navController.visibleEntries.collectAsStateWithLifecycle()
-    // 只把「是否显示」这个结论暴露给读取方：`visibleEntries` 在二级页进入 / 退场途中会多次发射，
-    // 但多数发射不改变结论。`derivedStateOf` 直接读 State（不捕获当帧的普通 val），结论不变时
-    // 不会触发重组；路由列表也只在可见条目变化时才重新映射，避免每次重组都新建临时 list。
-    val showChrome by remember(startRoute) {
-        derivedStateOf {
-            shouldShowShellChrome(
-                currentRoute = backStackEntry.value?.destination?.route ?: startRoute,
-                visibleRoutes = visibleEntries.value.map { it.destination.route },
-            )
-        }
-    }
+    val visibleEntries by navController.visibleEntries.collectAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: startRoute
+    val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
+    val showChrome = shouldShowShellChrome(
+        currentRoute = currentRoute,
+        visibleRoutes = visibleEntries.map { it.destination.route },
+    )
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
     // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
