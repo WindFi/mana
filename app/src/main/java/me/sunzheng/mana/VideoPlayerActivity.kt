@@ -1473,7 +1473,6 @@ class VideoPlayerActivity @Inject constructor() :
                     restorePlaybackAfterReconnect(controller, pendingPlayAfterReconnect)
                     pendingPlayAfterReconnect = false
                 } else {
-                    pendingPlayAfterReconnect = false
                     // T7: 本地探测早于 controller 连接完成时, 在这里补上 file:// 起播
                     pendingLocalPlayback?.let { uri ->
                         val switchState = pendingLocalSwitchState
@@ -1489,6 +1488,12 @@ class VideoPlayerActivity @Inject constructor() :
                             deferred.invoke()
                         }
                     }
+                }
+                // 用户在建链期间点了播放：连接完成后补上起播（原先会丢掉这次点击）。
+                if (pendingPlayAfterReconnect) {
+                    Log.d(TAG, "start playback requested while connecting")
+                    controller.play()
+                    pendingPlayAfterReconnect = false
                 }
                 // T7: controller 就绪后补齐进度追踪(覆盖离线本地播放与快速起播场景)
                 val activeDesc = currentMediaDescription ?: viewModel.mediaDescritionLiveData.value
