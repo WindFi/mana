@@ -332,6 +332,12 @@ class VideoPlayerActivity @Inject constructor() :
     /** 最近一次拿到的在线视频源, 供本地播放失败时回退使用. */
     private var lastVideoFile: VideoFileEntity? = null
 
+    /** 最近一次真正生效的播放地址；player 被置 IDLE 且媒体项丢失时用于恢复。 */
+    private var lastPlaybackUri: Uri? = null
+
+    /** 最近一次播放进度；IDLE 恢复时作为 prepare 的起点。 */
+    private var lastKnownPositionMs: Long = 0L
+
     /** 用户是否从片源列表主动切源(主动切源才允许放弃本地播放或切回本地). */
     private var manualSourceSwitchRequested = false
 
@@ -452,6 +458,7 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     override fun onStop() {
+        captureLastKnownPlaybackState()
         // 顺序与迁移前 Activity.onStop → Fragment.onHostPreStop 完全一致：先释放 surface，再落进度 / 暂停。
         onHostPreStop(
             hostFinishing = isFinishing,
@@ -634,6 +641,7 @@ class VideoPlayerActivity @Inject constructor() :
                         val rawDuration = controller.duration
                         val duration = if (rawDuration == C.TIME_UNSET) 0L else rawDuration
                         val position = controller.currentPosition.coerceAtLeast(0L)
+                        lastKnownPositionMs = position
                         val isPlaying = controller.isPlaying
                         val isBuffering = controller.playbackState == Player.STATE_BUFFERING
                         // 数据层先按 ≥200ms 节流（VideoPlayerVideoModel.progressThrottle），
@@ -1031,22 +1039,97 @@ class VideoPlayerActivity @Inject constructor() :
 
     private fun playState() {
         val controller = mediaController
-        // MANA-38 回退版现场诊断：记录点播放时 controller 是否存在 / 仍连接；不改变原有行为。
         Log.d(TAG, "playState controller=${controller != null} connected=${controller?.isConnected ?: false}")
         if (controller == null) {
             val playing = playerViewModel.uiState.value.isPlaying
             playerViewModel.onPlaybackState(isPlaying = !playing, isBuffering = false)
             return
         }
-        // 死 controller 上读 isPlaying / playbackState 也可能抛异常；这里只兜底，不改变原语义（CR-02 同类）。
-        if (runCatching { controller.isPlaying || controller.playWhenReady }.getOrDefault(false)) {
+        val playbackState = runCatching { controller.playbackState }.getOrDefault(Player.STATE_IDLE)
+        val itemCount = runCatching { controller.mediaItemCount }.getOrDefault(0)
+        val playWhenReady = runCatching { controller.playWhenReady }.getOrDefault(false)
+        val hasError = runCatching { controller.playerError != null }.getOrDefault(false)
+        Log.d(
+            TAG,
+            "playState state=$playbackState items=$itemCount playWhenReady=$playWhenReady " +
+                "error=$hasError connected=${runCatching { controller.isConnected }.getOrDefault(false)}"
+        )
+        // connected 不代表 player 可用：系统把服务 started 状态停掉后，controller 仍 connected，
+        // 但 ExoPlayer 会进入 STATE_IDLE；只调 play() 是空操作，必须先 prepare / 恢复媒体项。
+        if (playbackState == Player.STATE_IDLE || itemCount == 0 || hasError) {
+            recoverPlaybackFromIdle(controller, playbackState, itemCount)
+            return
+        }
+        if (playbackState == Player.STATE_ENDED) {
+            // 已播完时点播放等于重播；不能因为 playWhenReady 仍为 true 走 pause。
+            runCatching {
+                controller.seekTo(0L)
+                controller.prepare()
+                controller.play()
+            }
+            return
+        }
+        if (playWhenReady || runCatching { controller.isPlaying }.getOrDefault(false)) {
             viewModel.isPlaying.postValue(false)
             return
         }
-        if (runCatching { controller.playbackState == Player.STATE_ENDED }.getOrDefault(false)) {
-            runCatching { controller.seekTo(0L) }
-        }
         viewModel.isPlaying.postValue(true)
+    }
+
+    /**
+     * connected-but-IDLE / error / 空媒体项时恢复播放（MANA-38 真机证据）。
+     *
+     * 有媒体项：IDLE 下 `play()` 不生效，先 seek 回断点并 `prepare()`，再 `play()`。
+     * 无媒体项：在线走既有 `startOnlinePlayback` 路由链路，本地沿用原 URI；都失败时保留日志。
+     */
+    private fun recoverPlaybackFromIdle(
+        controller: MediaController,
+        playbackState: Int,
+        itemCount: Int
+    ) {
+        val positionMs = runCatching { controller.currentPosition }
+            .getOrDefault(lastKnownPositionMs)
+            .coerceAtLeast(0L)
+        lastKnownPositionMs = positionMs
+        Log.d(
+            TAG,
+            "recover playback state=$playbackState items=$itemCount positionMs=$positionMs " +
+                "hasUri=${lastPlaybackUri != null} local=${localPlaybackEpisodeId != null}"
+        )
+        if (itemCount > 0) {
+            val duration = runCatching { controller.duration }.getOrDefault(C.TIME_UNSET)
+            val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs
+            runCatching {
+                controller.seekTo(target)
+                controller.prepare()
+                controller.play()
+            }.onFailure { error ->
+                Log.e(TAG, "recover playback prepare/play failed", error)
+            }
+            return
+        }
+        val switch = SwitchState(positionMs, true)
+        val uri = lastPlaybackUri
+        val videoFile = lastVideoFile
+        when {
+            localPlaybackEpisodeId != null && uri != null -> {
+                applyPlaybackUri(uri, switch, currentMediaDescription)
+            }
+            videoFile != null -> {
+                if (!startOnlinePlayback(videoFile, switch)) {
+                    uri?.let { applyPlaybackUri(it, switch, currentMediaDescription) }
+                }
+            }
+            uri != null -> applyPlaybackUri(uri, switch, currentMediaDescription)
+            else -> Log.w(TAG, "recover playback skipped: no media item and no last source")
+        }
+    }
+
+    private fun captureLastKnownPlaybackState() {
+        val controller = mediaController ?: return
+        runCatching {
+            lastKnownPositionMs = controller.currentPosition.coerceAtLeast(0L)
+        }
     }
 
     /** 兼容旧手势回调命名（`GestureHandler` 仍然只回传格数）。 */
@@ -1065,6 +1148,11 @@ class VideoPlayerActivity @Inject constructor() :
     private fun startPlay() {
         runCatching {
             mediaController?.let { p ->
+                // 其他路径（LiveData 观察者）起播时也兜底 IDLE；有媒体项时先 prepare。
+                if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) {
+                    Log.d(TAG, "startPlay: prepare IDLE player")
+                    p.prepare()
+                }
                 p.playWhenReady = true
                 p.play()
             }
@@ -1882,7 +1970,13 @@ class VideoPlayerActivity @Inject constructor() :
         mediaDesc: MediaDescriptionCompat?
     ) {
         val p = mediaController ?: return
+        lastPlaybackUri = uri
         val currentUri = p.currentMediaItem?.localConfiguration?.uri
+        if (switch != null) {
+            lastKnownPositionMs = switch.positionMs.coerceAtLeast(0L)
+        } else if (currentUri?.toString() != uri.toString()) {
+            lastKnownPositionMs = 0L
+        }
         if (currentUri?.toString() == uri.toString()) {
             if (switch != null) {
                 Log.d(
