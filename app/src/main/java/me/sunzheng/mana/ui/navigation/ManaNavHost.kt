@@ -222,6 +222,11 @@ fun ManaNavHost(
                     ),
                     // 其余去向沿用 NavHost 默认的 700ms 淡出；只有去详情时保留来源页到转场结束。
                     exitTransition = { listExitTransition(fadeOut(animationSpec = tween(700))) },
+                    // 从详情返回本页：与首页 / 收藏一致，本页第一帧就完整落在详情下面，整页过渡只由
+                    // 详情的 300ms `popExitTransition` 完成。不写这一行会落到 NavHost 默认的 700ms
+                    // `fadeIn`：详情 300ms 已淡完，搜索页还要再淡 400ms，观感是「已经回到搜索页又慢慢
+                    // 亮起来」的第二段顿挫，也与进入方向（来源页不参与动画）不对称。
+                    popEnterTransition = { EnterTransition.None },
                 ) { entry ->
                     val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
                     Box(

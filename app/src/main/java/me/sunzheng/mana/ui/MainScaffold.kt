@@ -23,6 +23,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +103,29 @@ internal enum class ShellTab(
 }
 
 /**
+ * 主壳顶栏 / 底栏是否显示（[MainScaffold] 的唯一判定口径）。
+ *
+ * 两个条件同时成立才显示：当前停留在一级页，且**没有任何二级页留在可见条目里**。
+ *
+ * 后半条是回退动效的关键：`NavController.visibleEntries` 会把「已出栈、但仍在跑
+ * `popExitTransition`」的二级页条目以 `CREATED` 状态继续列在最前，转场结束才移除
+ * （与 `NavHost` 组合目的地用的是同一个信号）。顶栏 / 底栏画在 `NavHost` 之上
+ * （Material3 `Scaffold` 先摆放正文、再摆放 topBar / bottomBar），若按
+ * `currentBackStackEntry` 在 pop 首帧就显示，就会盖在仍在淡出的详情内容上，形成
+ * 「首页 Toolbar + 详情内容残留」的混合帧。用可见条目判断可让顶栏 / 底栏一直隐藏到退出
+ * 转场结束，与进入方向（详情出现时才隐藏）对称。
+ *
+ * 抽成纯函数便于单元测试（`ShellChromeVisibilityTest`）。
+ */
+internal fun shouldShowShellChrome(
+    currentRoute: String?,
+    visibleRoutes: Collection<String?>,
+): Boolean {
+    if (ShellTab.entries.none { it.route == currentRoute }) return false
+    return visibleRoutes.none { route -> ShellTab.entries.none { it.route == route } }
+}
+
+/**
  * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
  *
  * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
@@ -109,7 +133,8 @@ internal enum class ShellTab(
  * - 切栏用 `popUpTo(当前栏){inclusive, saveState}` + `restoreState` + `launchSingleTop`：把当前栏
  *   自己也弹掉，任一时刻可见返回栈只剩一条一级页条目，返回不跨栏、直接交系统退出（TC-024 / TC-125）；
  *   各栏滚动位置与筛选 / 分页状态按自身路由保存 / 恢复（架构 7.2 / TC-021 / TC-034）。
- * - 门控路由（`login` / `host`）与二级页不显示三栏与一级顶栏。
+ * - 门控路由（`login` / `host`）与二级页不显示三栏与一级顶栏；二级页**退出转场期间**也继续隐藏，
+ *   直到它离开 `NavController.visibleEntries`（见 [shouldShowShellChrome]），避免 pop 混合帧。
  *
  * [navHostContent] 默认就是 [ManaNavHost]；仪器测试注入一个只注册三条路由的假 NavHost，
  * 从而只验证壳本身的行为（三栏切换、回退栈保存恢复、顶栏不变）。
@@ -123,9 +148,16 @@ fun MainScaffold(
     },
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
+    // 顶栏 / 底栏显隐必须与退出转场结束同步（见 [shouldShowShellChrome]）：
+    // `visibleEntries` 在详情 popExitTransition 跑完前仍包含详情条目，因此顶栏 / 底栏会一直隐藏到
+    // 详情淡出结束，不会出现「首页 Toolbar 已显示 + 详情内容残留」的混合帧。
+    val visibleEntries by navController.visibleEntries.collectAsState()
     val currentRoute = backStackEntry?.destination?.route ?: startRoute
     val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
-    val showChrome = selectedTab != null
+    val showChrome = shouldShowShellChrome(
+        currentRoute = currentRoute,
+        visibleRoutes = visibleEntries.map { it.destination.route },
+    )
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
     // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
