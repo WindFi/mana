@@ -2,7 +2,13 @@ package me.sunzheng.mana.ui.player
 
 import kotlinx.coroutines.Dispatchers
 import me.sunzheng.mana.EpisodeClickAutoPlayTracker
-import me.sunzheng.mana.resolveApplyPlaybackPlayWhenReady
+import me.sunzheng.mana.OnlineVideoFileAction
+import me.sunzheng.mana.SwitchState
+import me.sunzheng.mana.consumeEpisodeClickSwitchState
+import me.sunzheng.mana.onLocalProbeMissedWithoutDeferred
+import me.sunzheng.mana.onVideoFilesFetchTerminated
+import me.sunzheng.mana.resolveOnlineVideoFileAction
+import me.sunzheng.mana.resolvePlaybackUriApplyAction
 import me.sunzheng.mana.videoplayer.VideoRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,39 +260,191 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `source refresh while paused does not auto resume unlike user episode click`() {
+    fun `unclicked source refresh leaves playWhenReady unchanged in apply action`() {
+        val tracker = EpisodeClickAutoPlayTracker()
+        val ep1 = UUID.randomUUID()
+
+        val onlineAction = resolveOnlineVideoFileAction(
+            tracker = tracker,
+            episodeId = ep1,
+            localProbePending = false,
+        )
+        assertEquals(OnlineVideoFileAction.StartNow(null), onlineAction)
+        assertNull(consumeEpisodeClickSwitchState(tracker, ep1))
+
+        val sameUriNoSwitch = resolvePlaybackUriApplyAction(
+            sameUri = true,
+            isIdle = false,
+            switchPositionMs = null,
+            switchPlayWhenReady = null,
+        )
+        assertFalse(sameUriNoSwitch.shouldPrepare)
+        assertNull(sameUriNoSwitch.seekPositionMs)
+        assertNull(sameUriNoSwitch.targetPlayWhenReady)
+
+        val newUriNoSwitch = resolvePlaybackUriApplyAction(
+            sameUri = false,
+            isIdle = false,
+            switchPositionMs = null,
+            switchPlayWhenReady = null,
+        )
+        assertTrue(newUriNoSwitch.shouldPrepare)
+        assertNull(newUriNoSwitch.seekPositionMs)
+        assertNull(newUriNoSwitch.targetPlayWhenReady)
+    }
+
+    @Test
+    fun `clicked episode consumes playWhenReady once for local hit and ignores subsequent refresh`() {
+        val tracker = EpisodeClickAutoPlayTracker()
+        val ep2 = UUID.randomUUID()
+        tracker.markUserEpisodeClick(ep2)
+
+        // null episodeId 不能误消费目标集意图（CR-01-A）
+        assertNull(consumeEpisodeClickSwitchState(tracker, null))
+
+        val clickSwitch = consumeEpisodeClickSwitchState(tracker, ep2)
+        assertEquals(SwitchState(positionMs = 0L, playWhenReady = true), clickSwitch)
+
+        val applyAction = resolvePlaybackUriApplyAction(
+            sameUri = false,
+            isIdle = true,
+            switchPositionMs = clickSwitch?.positionMs,
+            switchPlayWhenReady = clickSwitch?.playWhenReady,
+        )
+        assertTrue(applyAction.shouldPrepare)
+        assertEquals(0L, applyAction.seekPositionMs)
+        assertEquals(true, applyAction.targetPlayWhenReady)
+
+        // 同一集后续刷新不再消费点击意图，也不再改写 playWhenReady
+        assertNull(consumeEpisodeClickSwitchState(tracker, ep2))
+    }
+
+    @Test
+    fun `clicked episode consumes playWhenReady once for online start and ignores refresh`() {
         val tracker = EpisodeClickAutoPlayTracker()
         val ep1 = UUID.randomUUID()
         val ep2 = UUID.randomUUID()
-
-        // 未点击时直接收到源刷新（switch == null）：保持当前暂停态
-        assertFalse(tracker.consumeForEpisode(ep1))
-        assertFalse(
-            resolveApplyPlaybackPlayWhenReady(
-                explicitPlayWhenReady = null,
-                currentPlayWhenReady = false,
-            )
-        )
-
-        // 用户点击 ep2：仅 ep2 消费一次显式 playWhenReady = true
         tracker.markUserEpisodeClick(ep2)
-        assertFalse(tracker.consumeForEpisode(ep1))
-        assertTrue(tracker.consumeForEpisode(ep2))
-        assertTrue(
-            resolveApplyPlaybackPlayWhenReady(
-                explicitPlayWhenReady = true,
-                currentPlayWhenReady = false,
-            )
+
+        // 非目标集不消费
+        assertEquals(
+            OnlineVideoFileAction.StartNow(null),
+            resolveOnlineVideoFileAction(tracker, ep1, localProbePending = false),
         )
 
-        // 用户暂停 ep2 后再次收到源刷新（switch == null）：不再消费点击意图，保持暂停
-        assertFalse(tracker.consumeForEpisode(ep2))
-        assertFalse(
-            resolveApplyPlaybackPlayWhenReady(
-                explicitPlayWhenReady = null,
-                currentPlayWhenReady = false,
-            )
+        val firstStart = resolveOnlineVideoFileAction(tracker, ep2, localProbePending = false)
+        assertEquals(
+            OnlineVideoFileAction.StartNow(SwitchState(positionMs = 0L, playWhenReady = true)),
+            firstStart,
         )
+
+        // 暂停后同集源刷新：switchState 为 null，apply 不写入 playWhenReady
+        val refreshAction = resolveOnlineVideoFileAction(tracker, ep2, localProbePending = false)
+        assertEquals(OnlineVideoFileAction.StartNow(null), refreshAction)
+        val switchState = (refreshAction as OnlineVideoFileAction.StartNow).switchState
+        val applyAfterRefresh = resolvePlaybackUriApplyAction(
+            sameUri = true,
+            isIdle = false,
+            switchPositionMs = switchState?.positionMs,
+            switchPlayWhenReady = switchState?.playWhenReady,
+        )
+        assertNull(applyAfterRefresh.targetPlayWhenReady)
+    }
+
+    @Test
+    fun `pending local probe defers click consumption until local hit or deferred online start`() {
+        // 分支 1：本地探测挂起期间 fetchVideoFiles 先返回，之后本地探测命中已下载文件（CR-01-A）
+        val localHitTracker = EpisodeClickAutoPlayTracker()
+        val epDownloaded = UUID.randomUUID()
+        localHitTracker.markUserEpisodeClick(epDownloaded)
+
+        val deferredAction = resolveOnlineVideoFileAction(
+            tracker = localHitTracker,
+            episodeId = epDownloaded,
+            localProbePending = true,
+        )
+        assertEquals(OnlineVideoFileAction.DeferUntilLocalProbeFinishes, deferredAction)
+
+        // 本地命中时仍能消费点击意图并以 playWhenReady = true 从 0 起播
+        assertEquals(
+            SwitchState(positionMs = 0L, playWhenReady = true),
+            consumeEpisodeClickSwitchState(localHitTracker, epDownloaded),
+        )
+
+        // 分支 2：本地探测挂起后未命中，在 deferredOnlineStart lambda 内消费
+        val localMissTracker = EpisodeClickAutoPlayTracker()
+        val epOnline = UUID.randomUUID()
+        localMissTracker.markUserEpisodeClick(epOnline)
+        assertEquals(
+            OnlineVideoFileAction.DeferUntilLocalProbeFinishes,
+            resolveOnlineVideoFileAction(localMissTracker, epOnline, localProbePending = true),
+        )
+        assertEquals(
+            SwitchState(positionMs = 0L, playWhenReady = true),
+            consumeEpisodeClickSwitchState(localMissTracker, epOnline),
+        )
+        assertNull(consumeEpisodeClickSwitchState(localMissTracker, epOnline))
+    }
+
+    @Test
+    fun `terminal source fetch failure clears click intent so retry does not auto resume`() {
+        // 场景 1：非挂起态下取源失败 / 空列表，立即清掉点击标记（CR-01-B）
+        val tracker = EpisodeClickAutoPlayTracker()
+        val ep2 = UUID.randomUUID()
+        tracker.markUserEpisodeClick(ep2)
+
+        onVideoFilesFetchTerminated(
+            tracker = tracker,
+            episodeId = ep2,
+            localProbePending = false,
+            isLocalPlayback = false,
+        )
+        assertEquals(
+            OnlineVideoFileAction.StartNow(null),
+            resolveOnlineVideoFileAction(tracker, ep2, localProbePending = false),
+        )
+
+        // 场景 2：取源失败时本地探测仍在跑 -> 暂保留；随后本地探测未命中且无 deferred -> 清空标记
+        val pendingTracker = EpisodeClickAutoPlayTracker()
+        pendingTracker.markUserEpisodeClick(ep2)
+        onVideoFilesFetchTerminated(
+            tracker = pendingTracker,
+            episodeId = ep2,
+            localProbePending = true,
+            isLocalPlayback = false,
+        )
+        onLocalProbeMissedWithoutDeferred(
+            tracker = pendingTracker,
+            episodeId = ep2,
+            terminalFetchEpisodeId = ep2,
+        )
+        assertEquals(
+            OnlineVideoFileAction.StartNow(null),
+            resolveOnlineVideoFileAction(pendingTracker, ep2, localProbePending = false),
+        )
+    }
+
+    @Test
+    fun `apply action handles same uri idle prepare and explicit switch states`() {
+        val idleClickAction = resolvePlaybackUriApplyAction(
+            sameUri = true,
+            isIdle = true,
+            switchPositionMs = 0L,
+            switchPlayWhenReady = true,
+        )
+        assertTrue(idleClickAction.shouldPrepare)
+        assertNull(idleClickAction.seekPositionMs)
+        assertEquals(true, idleClickAction.targetPlayWhenReady)
+
+        val pausedSourceSwitchAction = resolvePlaybackUriApplyAction(
+            sameUri = true,
+            isIdle = false,
+            switchPositionMs = 5_000L,
+            switchPlayWhenReady = false,
+        )
+        assertFalse(pausedSourceSwitchAction.shouldPrepare)
+        assertEquals(5_000L, pausedSourceSwitchAction.seekPositionMs)
+        assertEquals(false, pausedSourceSwitchAction.targetPlayWhenReady)
     }
 
     // ---------------------------- 面板 / 控制条 ----------------------------

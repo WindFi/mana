@@ -367,8 +367,8 @@ class VideoPlayerActivity @Inject constructor() :
     /** 用户点选选集起播的一次性意图（CR-01），消费后即清空，避免源刷新拉起已暂停播放。 */
     private val episodeClickAutoPlayTracker = EpisodeClickAutoPlayTracker()
 
-    /** 换源时要保留的位置与播放态；位置在**真正换源的那一刻**现读。 */
-    private data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
+    /** 最近一次因空源或错误而终止的 `fetchVideoFiles` 集 ID，用于本地探测 miss 后清理点击意图。 */
+    private var videoFilesFetchTerminalEpisodeId: UUID? = null
 
     private data class PendingLocalFallback(
         val episodeId: UUID,
@@ -789,6 +789,7 @@ class VideoPlayerActivity @Inject constructor() :
         hasAutoPlayed = false
         hasSelectedInitialEpisode = false
         episodeClickAutoPlayTracker.clear()
+        videoFilesFetchTerminalEpisodeId = null
 
         val bundle = intent.extras ?: Bundle()
         val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
@@ -831,17 +832,28 @@ class VideoPlayerActivity @Inject constructor() :
                 }
                 return@observe
             }
-            val clickSwitch = if (episodeClickAutoPlayTracker.consumeForEpisode(targetEpisodeId)) {
-                SwitchState(positionMs = 0L, playWhenReady = true)
-            } else {
-                null
+            when (val action = resolveOnlineVideoFileAction(
+                tracker = episodeClickAutoPlayTracker,
+                episodeId = targetEpisodeId,
+                localProbePending = localProbePending,
+            )) {
+                OnlineVideoFileAction.DeferUntilLocalProbeFinishes -> {
+                    // 本地优先探测尚未结束: 先挂起在线起播, 等探针未命中时在 lambda 内现消费点击意图
+                    deferredOnlineStart = {
+                        val deferredEpisodeId = videoFile.episodeId ?: currentEpisodeId()
+                        val clickSwitch = consumeEpisodeClickSwitchState(
+                            tracker = episodeClickAutoPlayTracker,
+                            episodeId = deferredEpisodeId,
+                        )
+                        startOnlinePlayback(videoFile, clickSwitch)
+                    }
+                    return@observe
+                }
+
+                is OnlineVideoFileAction.StartNow -> {
+                    startOnlinePlayback(videoFile, action.switchState)
+                }
             }
-            if (localProbePending) {
-                // 本地优先探测尚未结束: 先缓存在线起播, 等探针结果再决定是否执行
-                deferredOnlineStart = { startOnlinePlayback(videoFile, clickSwitch) }
-                return@observe
-            }
-            startOnlinePlayback(videoFile, clickSwitch)
         }
 
         // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
@@ -856,6 +868,7 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.mediaDescritionLiveData.observe(this) { mediaDescriptionCompat ->
             updateSourceList(emptyList())
             val episodeId = episodeIdOf(mediaDescriptionCompat) ?: return@observe
+            videoFilesFetchTerminalEpisodeId = null
             activeVideoFilesObserver?.let { prev ->
                 activeVideoFilesLiveData?.removeObserver(prev)
             }
@@ -870,8 +883,16 @@ class VideoPlayerActivity @Inject constructor() :
                         updateSourceList(list)
                         val firstSource = list.firstOrNull()
                         if (firstSource != null) {
+                            videoFilesFetchTerminalEpisodeId = null
                             viewModel.videoFileLiveData.postValue(firstSource)
                         } else {
+                            videoFilesFetchTerminalEpisodeId = episodeId
+                            onVideoFilesFetchTerminated(
+                                tracker = episodeClickAutoPlayTracker,
+                                episodeId = episodeId,
+                                localProbePending = localProbePending,
+                                isLocalPlayback = currentPlaybackIsLocal(),
+                            )
                             consumePendingFallbackOnUnavailable(episodeId)
                         }
                         lifecycleScope.launch {
@@ -908,11 +929,27 @@ class VideoPlayerActivity @Inject constructor() :
                             }
                             if (fallback != null) {
                                 pendingLocalFallback = null
+                                episodeClickAutoPlayTracker.clearForEpisode(episodeId)
                                 if (!startOnlinePlayback(firstSource, fallback.switchState)) {
                                     navigateToFeedback(fallback.error)
                                 }
+                            } else {
+                                videoFilesFetchTerminalEpisodeId = episodeId
+                                onVideoFilesFetchTerminated(
+                                    tracker = episodeClickAutoPlayTracker,
+                                    episodeId = episodeId,
+                                    localProbePending = localProbePending,
+                                    isLocalPlayback = currentPlaybackIsLocal(),
+                                )
                             }
                         } else {
+                            videoFilesFetchTerminalEpisodeId = episodeId
+                            onVideoFilesFetchTerminated(
+                                tracker = episodeClickAutoPlayTracker,
+                                episodeId = episodeId,
+                                localProbePending = localProbePending,
+                                isLocalPlayback = currentPlaybackIsLocal(),
+                            )
                             consumePendingFallbackOnUnavailable(episodeId)
                         }
                         handleNetworkErrorToast(result.message)
@@ -931,6 +968,7 @@ class VideoPlayerActivity @Inject constructor() :
                             }
                             if (fallback != null) {
                                 pendingLocalFallback = null
+                                episodeClickAutoPlayTracker.clearForEpisode(episodeId)
                                 if (!startOnlinePlayback(firstSource, fallback.switchState)) {
                                     navigateToFeedback(fallback.error)
                                 }
@@ -1412,6 +1450,7 @@ class VideoPlayerActivity @Inject constructor() :
         activeVideoFilesObserver = null
         activeVideoFilesLiveData = null
         episodeClickAutoPlayTracker.clear()
+        videoFilesFetchTerminalEpisodeId = null
         runCatching { unregisterReceiver(broadcastReceiver) }
         playbackStateManager?.release()
         playbackStateManager = null
@@ -1760,7 +1799,15 @@ class VideoPlayerActivity @Inject constructor() :
                 }
                 val deferred = deferredOnlineStart
                 deferredOnlineStart = null
-                deferred?.invoke()
+                if (deferred != null) {
+                    deferred.invoke()
+                } else {
+                    onLocalProbeMissedWithoutDeferred(
+                        tracker = episodeClickAutoPlayTracker,
+                        episodeId = episodeId,
+                        terminalFetchEpisodeId = videoFilesFetchTerminalEpisodeId,
+                    )
+                }
                 return@launch
             }
             val uri = resolved.uri
@@ -1790,11 +1837,10 @@ class VideoPlayerActivity @Inject constructor() :
                 playbackStateManager?.updateWatchProgressEntity(watchProgress)
             }
             ensureWatchProgressTracking(description, watchProgress)
-            val clickSwitch = if (episodeClickAutoPlayTracker.consumeForEpisode(episodeId)) {
-                SwitchState(positionMs = 0L, playWhenReady = true)
-            } else {
-                null
-            }
+            val clickSwitch = consumeEpisodeClickSwitchState(
+                tracker = episodeClickAutoPlayTracker,
+                episodeId = episodeId,
+            )
             if (mediaController != null) {
                 deferredOnlineStart = null
                 pendingLocalPlayback = null
@@ -2083,20 +2129,23 @@ class VideoPlayerActivity @Inject constructor() :
             lastKnownPositionMs = 0L
         }
         if (currentUri?.toString() == uri.toString()) {
+            val action = resolvePlaybackUriApplyAction(
+                sameUri = true,
+                isIdle = p.playbackState == Player.STATE_IDLE,
+                switchPositionMs = switch?.positionMs,
+                switchPlayWhenReady = switch?.playWhenReady,
+            )
             if (switch != null) {
                 Log.d(
                     ROUTING_LOG_TAG,
                     "switch start positionMs=${switch.positionMs} playWhenReady=${switch.playWhenReady}"
                 ) // L14
-                if (p.playbackState == Player.STATE_IDLE) {
-                    p.prepare()
-                }
-                if (switch.positionMs > 0) p.seekTo(switch.positionMs)
-                p.playWhenReady = resolveApplyPlaybackPlayWhenReady(
-                    explicitPlayWhenReady = switch.playWhenReady,
-                    currentPlayWhenReady = p.playWhenReady,
-                )
             }
+            if (action.shouldPrepare) {
+                p.prepare()
+            }
+            action.seekPositionMs?.let { p.seekTo(it) }
+            action.targetPlayWhenReady?.let { p.playWhenReady = it }
             Log.d(
                 "VideoPlayer",
                 "MediaItem URI unchanged, skipping setMediaItem to avoid re-buffering. Current URI: " +
@@ -2114,14 +2163,20 @@ class VideoPlayerActivity @Inject constructor() :
         } else {
             uri.parseMediaItem()
         }
+        val action = resolvePlaybackUriApplyAction(
+            sameUri = false,
+            isIdle = p.playbackState == Player.STATE_IDLE,
+            switchPositionMs = switch?.positionMs,
+            switchPlayWhenReady = switch?.playWhenReady,
+        )
         if (switch != null) {
             Log.d(
                 ROUTING_LOG_TAG,
                 "switch start positionMs=${switch.positionMs} playWhenReady=${switch.playWhenReady}"
             ) // L14
         }
-        if (switch != null) {
-            p.setMediaItem(initialItem, switch.positionMs)
+        if (action.seekPositionMs != null) {
+            p.setMediaItem(initialItem, action.seekPositionMs)
         } else {
             p.setMediaItem(initialItem)
         }
@@ -2132,13 +2187,10 @@ class VideoPlayerActivity @Inject constructor() :
             "Set MediaItem (URI changed), title: ${mediaDesc?.title}, artist: ${mediaDesc?.subtitle}, " +
                 "URI: ${RoutingResolver.normalizedCacheKey(uri.toString())}"
         )
-        p.prepare()
-        if (switch != null) {
-            p.playWhenReady = resolveApplyPlaybackPlayWhenReady(
-                explicitPlayWhenReady = switch.playWhenReady,
-                currentPlayWhenReady = p.playWhenReady,
-            )
+        if (action.shouldPrepare) {
+            p.prepare()
         }
+        action.targetPlayWhenReady?.let { p.playWhenReady = it }
         Log.d("VideoPlayer", "Player prepare() called, will trigger auto-play when ready")
         loadArtworkIfNeeded(uri, mediaDesc, p)
     }
@@ -2410,10 +2462,15 @@ class VideoPlayerActivity @Inject constructor() :
 
 }
 
+/** 换源 / 点集起播时保留或指定的位置与播放态；位置在真正换源那一刻现读。 */
+internal data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
+
 /**
- * 追踪用户显式点击选集的一次性起播意图（CR-01）。
+ * 追踪用户显式点击选集的一次性起播意图（CR-01 / CR-01-A / CR-01-B）。
  *
- * 仅点击目标集本身消费一次 `playWhenReady = true`；后续源刷新或同 URI 再次 apply 不再自动起播。
+ * - `episodeId == null` 一律不消费（CR-01-A），避免无 ID 源刷新误消费目标集意图；
+ * - 仅在真正进入起播路径（直接在线、`deferredOnlineStart` lambda、或本地命中 apply 前）消费一次；
+ * - 取源失败 / 空列表终止时清理，避免后续刷新误起播（CR-01-B）。
  */
 internal class EpisodeClickAutoPlayTracker {
     private var pendingEpisodeId: UUID? = null
@@ -2424,9 +2481,15 @@ internal class EpisodeClickAutoPlayTracker {
 
     fun consumeForEpisode(episodeId: UUID?): Boolean {
         val pending = pendingEpisodeId ?: return false
-        if (episodeId != null && pending != episodeId) return false
+        if (episodeId == null || pending != episodeId) return false
         pendingEpisodeId = null
         return true
+    }
+
+    fun clearForEpisode(episodeId: UUID?) {
+        if (episodeId != null && pendingEpisodeId == episodeId) {
+            pendingEpisodeId = null
+        }
     }
 
     fun clear() {
@@ -2434,8 +2497,102 @@ internal class EpisodeClickAutoPlayTracker {
     }
 }
 
-/** CR-01：`switch == null` 的非点击路径保持当前 `playWhenReady`，不恢复已暂停状态。 */
-internal fun resolveApplyPlaybackPlayWhenReady(
-    explicitPlayWhenReady: Boolean?,
-    currentPlayWhenReady: Boolean,
-): Boolean = explicitPlayWhenReady ?: currentPlayWhenReady
+internal sealed interface OnlineVideoFileAction {
+    data object DeferUntilLocalProbeFinishes : OnlineVideoFileAction
+    data class StartNow(val switchState: SwitchState?) : OnlineVideoFileAction
+}
+
+/**
+ * `videoFileLiveData` 到达时的纯决策：
+ * 当 `localProbePending == true` 时绝不提前消费点击意图，留给 `deferredOnlineStart` 或 `tryPlayLocal`
+ * 实际生效的那一条链路消费（CR-01-A）。
+ */
+internal fun resolveOnlineVideoFileAction(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    localProbePending: Boolean,
+): OnlineVideoFileAction {
+    if (localProbePending) {
+        return OnlineVideoFileAction.DeferUntilLocalProbeFinishes
+    }
+    return OnlineVideoFileAction.StartNow(
+        consumeEpisodeClickSwitchState(tracker = tracker, episodeId = episodeId)
+    )
+}
+
+/**
+ * 真正进入起播路径（`deferredOnlineStart`、`tryPlayLocal` 命中或直接在线）时消费一次点击意图，
+ * 生成从 0 自动起播的 [SwitchState]（CR-01-A）。
+ */
+internal fun consumeEpisodeClickSwitchState(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+): SwitchState? = if (tracker.consumeForEpisode(episodeId)) {
+    SwitchState(positionMs = 0L, playWhenReady = true)
+} else {
+    null
+}
+
+/**
+ * `fetchVideoFiles` 到达空列表或错误终止分支时清理点击意图（CR-01-B）。
+ * 若本地探测仍挂起或当前已是本地播放，则保留给本地链路消费。
+ */
+internal fun onVideoFilesFetchTerminated(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    localProbePending: Boolean,
+    isLocalPlayback: Boolean,
+) {
+    if (!localProbePending && !isLocalPlayback) {
+        tracker.clearForEpisode(episodeId)
+    }
+}
+
+/** 若在线取源已提前终止（无 `deferredOnlineStart`）且本地探测也未命中，清理该集点击意图（CR-01-B）。 */
+internal fun onLocalProbeMissedWithoutDeferred(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    terminalFetchEpisodeId: UUID?,
+) {
+    if (episodeId != null && terminalFetchEpisodeId == episodeId) {
+        tracker.clearForEpisode(episodeId)
+    }
+}
+
+/**
+ * `applyPlaybackUriInternal` 的纯决策输出（CR-01 / CR-01-C）：
+ * 生产路径无论 `switch` 是否为空均通过 [resolvePlaybackUriApplyAction] 计算，
+ * 当 `switch == null` 时 `targetPlayWhenReady` 恒为 `null`（保持现有播放/暂停态）。
+ */
+internal data class PlaybackUriApplyAction(
+    val shouldPrepare: Boolean,
+    val seekPositionMs: Long?,
+    val targetPlayWhenReady: Boolean?,
+)
+
+internal fun resolvePlaybackUriApplyAction(
+    sameUri: Boolean,
+    isIdle: Boolean,
+    switchPositionMs: Long?,
+    switchPlayWhenReady: Boolean?,
+): PlaybackUriApplyAction = if (sameUri) {
+    if (switchPlayWhenReady == null) {
+        PlaybackUriApplyAction(
+            shouldPrepare = false,
+            seekPositionMs = null,
+            targetPlayWhenReady = null,
+        )
+    } else {
+        PlaybackUriApplyAction(
+            shouldPrepare = isIdle,
+            seekPositionMs = switchPositionMs?.takeIf { it > 0L },
+            targetPlayWhenReady = switchPlayWhenReady,
+        )
+    }
+} else {
+    PlaybackUriApplyAction(
+        shouldPrepare = true,
+        seekPositionMs = switchPositionMs,
+        targetPlayWhenReady = switchPlayWhenReady,
+    )
+}
