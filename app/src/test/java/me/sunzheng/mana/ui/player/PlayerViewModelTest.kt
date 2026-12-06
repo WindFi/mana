@@ -4,12 +4,18 @@ import kotlinx.coroutines.Dispatchers
 import me.sunzheng.mana.EpisodeClickAutoPlayTracker
 import me.sunzheng.mana.OnlineVideoFileAction
 import me.sunzheng.mana.SwitchState
+import me.sunzheng.mana.applyDescendingPlaylistOrder
 import me.sunzheng.mana.consumeEpisodeClickSwitchState
+import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
+import me.sunzheng.mana.createPlayerEpisode
 import me.sunzheng.mana.onLocalProbeMissedWithoutDeferred
 import me.sunzheng.mana.onVideoFilesFetchTerminated
+import me.sunzheng.mana.resolveNextAutoPlayPosition
 import me.sunzheng.mana.resolveOnlineVideoFileAction
 import me.sunzheng.mana.resolvePlaybackUriApplyAction
 import me.sunzheng.mana.videoplayer.VideoRepository
+import me.sunzheng.mana.videoplayer.compareEpisodeEntitiesAscending
+import me.sunzheng.mana.videoplayer.mergeAndSortUnique
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -598,5 +604,166 @@ class PlayerViewModelTest {
 
         assertEquals(1, actions.playPauseCount)
         assertEquals(1, actions.feedbackCount)
+    }
+
+    // ---------------------------- Option B descending playlist & displayNumber ----------------------------
+
+    private fun episodeEntity(
+        episodeNo: Int,
+        nameCn: String? = "标题$episodeNo",
+        name: String? = "JP$episodeNo",
+    ): EpisodeEntity = EpisodeEntity(
+        id = UUID.randomUUID(),
+        episodeNo = episodeNo,
+        name = name,
+        nameCn = nameCn,
+    )
+
+    private fun projectThroughProductionOrderer(
+        backingList: MutableList<EpisodeEntity?>,
+        incoming: List<EpisodeEntity?>,
+    ): List<PlayerEpisode> {
+        mergeAndSortUnique(
+            target = backingList,
+            items = incoming,
+            sameTo = { old, new -> old?.id == new?.id },
+            compareTo = { old, new -> compareEpisodeEntitiesAscending(old, new) },
+        )
+        return applyDescendingPlaylistOrder(backingList) { index, total, entity ->
+            createPlayerEpisode(
+                index = index,
+                total = total,
+                mediaId = (entity?.id ?: UUID(0L, index.toLong())).toString(),
+                title = entity?.nameCn,
+                subtitle = entity?.name,
+                thumbnailUrl = null,
+                episodeNo = entity?.episodeNo,
+            )
+        }
+    }
+
+    @Test
+    fun `descending playlist reverses ascending episodes and re-sorts idempotently on incremental loads`() {
+        val ep1 = episodeEntity(1)
+        val ep2 = episodeEntity(2)
+        val ep3 = episodeEntity(3)
+        val ep4 = episodeEntity(4)
+        val backingList = mutableListOf<EpisodeEntity?>()
+
+        // First emission (cache): unsorted subset [3, 1, 2] -> descending [3, 2, 1]
+        val firstProjected = projectThroughProductionOrderer(backingList, listOf(ep3, ep1, ep2))
+        assertEquals(listOf(3, 2, 1), backingList.map { it?.episodeNo })
+        assertEquals(listOf(3, 2, 1), firstProjected.map { it.displayNumber })
+        assertEquals(listOf(ep3.id, ep2.id, ep1.id).map { it.toString() }, firstProjected.map { it.mediaId })
+
+        // Second emission (network adds ep4 + duplicates existing): re-sorts ascending then reverses -> [4, 3, 2, 1]
+        val secondProjected = projectThroughProductionOrderer(backingList, listOf(ep2, ep4, ep1, ep3))
+        assertEquals(listOf(4, 3, 2, 1), backingList.map { it?.episodeNo })
+        assertEquals(listOf(4, 3, 2, 1), secondProjected.map { it.displayNumber })
+        assertEquals(
+            listOf(ep4.id, ep3.id, ep2.id, ep1.id).map { it.toString() },
+            secondProjected.map { it.mediaId },
+        )
+    }
+
+    @Test
+    fun `displayNumber prefers real episodeNo for gapped and 13-based seasons and falls back when raw is null`() {
+        // Gapped episodes: [1, 2, 4, 7] -> descending [7, 4, 2, 1]
+        val gappedBacking = mutableListOf<EpisodeEntity?>()
+        val gappedProjected = projectThroughProductionOrderer(
+            gappedBacking,
+            listOf(episodeEntity(2), episodeEntity(7), episodeEntity(1), episodeEntity(4)),
+        )
+        assertEquals(listOf(7, 4, 2, 1), gappedProjected.map { it.displayNumber })
+        assertEquals(listOf(7, 4, 2, 1), gappedProjected.map { it.episodeNo })
+
+        // Split-cour season starting at episode 13: [13, 14, 15, 16] -> descending [16, 15, 14, 13]
+        val splitCourBacking = mutableListOf<EpisodeEntity?>()
+        val splitCourProjected = projectThroughProductionOrderer(
+            splitCourBacking,
+            listOf(episodeEntity(14), episodeEntity(13), episodeEntity(16), episodeEntity(15)),
+        )
+        assertEquals(listOf(16, 15, 14, 13), splitCourProjected.map { it.displayNumber })
+        assertEquals(listOf(16, 15, 14, 13), splitCourProjected.map { it.episodeNo })
+
+        // Missing rawEpisode fallback: episodeNo == null uses (total - index)
+        val rawNullProjected = (0 until 4).map { idx ->
+            createPlayerEpisode(
+                index = idx,
+                total = 4,
+                mediaId = "missing-raw-$idx",
+                title = "Ep",
+                subtitle = null,
+                thumbnailUrl = null,
+                episodeNo = null,
+            )
+        }
+        assertEquals(listOf(4, 3, 2, 1), rawNullProjected.map { it.displayNumber })
+    }
+
+    @Test
+    fun `clicked row visible displayNumber matches backing episodeNo title and selected index`() {
+        val entities = listOf(
+            episodeEntity(1, nameCn = "初遇", name = "First"),
+            episodeEntity(6, nameCn = "转折", name = "Turn"),
+            episodeEntity(12, nameCn = "终章", name = "Final"),
+            episodeEntity(13, nameCn = "番外", name = "Extra"),
+        )
+        val backingList = mutableListOf<EpisodeEntity?>()
+        val projected = projectThroughProductionOrderer(backingList, entities)
+
+        // Start playback at episode 1 (bottom row index = 3, visible displayNumber = 1)
+        viewModel.onEpisodesLoaded(projected, initialIndex = 3)
+        assertEquals(3, viewModel.uiState.value.currentEpisodeIndex)
+        assertEquals(1, viewModel.uiState.value.episodes[3].displayNumber)
+        assertEquals("第1话:初遇", viewModel.uiState.value.title)
+
+        // Tap each row [top=13, mid=12, mid=6, bottom=1] and verify 5-way alignment
+        val clicks = listOf(
+            0 to (13 to "番外"),
+            1 to (12 to "终章"),
+            2 to (6 to "转折"),
+            3 to (1 to "初遇"),
+        )
+        clicks.forEach { (index, expected) ->
+            val (expectedNo, expectedName) = expected
+            viewModel.openPanel(PlayerPanel.EPISODES)
+            viewModel.selectEpisode(index)
+
+            val ui = viewModel.uiState.value
+            val backingAtIndex = backingList[index]!!
+            assertEquals(index, ui.currentEpisodeIndex)
+            assertEquals(expectedNo, ui.episodes[index].displayNumber)
+            assertEquals(expectedNo, backingAtIndex.episodeNo)
+            assertEquals(backingAtIndex.id.toString(), ui.episodes[index].mediaId)
+            assertEquals("第${expectedNo}话:$expectedName", ui.title)
+            assertEquals(index, actions.playedEpisodes.last())
+            assertEquals(PlayerPanel.NONE, ui.panel)
+        }
+
+        // Re-clicking active episode (index = 3) must remain a no-op
+        val playedCountBefore = actions.playedEpisodes.size
+        viewModel.openPanel(PlayerPanel.EPISODES)
+        viewModel.selectEpisode(3)
+        assertEquals(playedCountBefore, actions.playedEpisodes.size)
+        assertEquals(PlayerPanel.EPISODES, viewModel.uiState.value.panel)
+    }
+
+    @Test
+    fun `auto play next moves chronologically forward in descending list and stops at latest or invalid bounds`() {
+        // 4 episodes descending: [ep4(0), ep3(1), ep2(2), ep1(3)]
+        assertEquals(2, resolveNextAutoPlayPosition(currentPosition = 3, episodeCount = 4))
+        assertEquals(1, resolveNextAutoPlayPosition(currentPosition = 2, episodeCount = 4))
+        assertEquals(0, resolveNextAutoPlayPosition(currentPosition = 1, episodeCount = 4))
+        // Latest episode (index 0) finishes -> stop, never decrement to -1
+        assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 4))
+
+        // Single-episode bangumi: ep1 is also at index 0 -> stop safely
+        assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 1))
+
+        // Empty list or out-of-range indices -> null
+        assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 0))
+        assertNull(resolveNextAutoPlayPosition(currentPosition = -1, episodeCount = 4))
+        assertNull(resolveNextAutoPlayPosition(currentPosition = 4, episodeCount = 4))
     }
 }

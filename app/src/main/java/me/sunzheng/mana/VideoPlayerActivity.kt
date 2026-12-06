@@ -995,7 +995,7 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.position.observe(this) { position ->
             val adapter = episodeAdapter ?: return@observe
             val model = adapter.list.getOrNull(position) ?: return@observe
-            // 当前集高亮随实际播放位置同步（TC-117）：列表已按 episodeNo 升序，position 与之一致。
+            // Highlight follows active playback index in descending playlist (Option B / TC-117).
             playerViewModel.onEpisodeIndexChanged(position)
             playerViewModel.onTitleChanged(formatEpisodeTitleForUi(model))
             viewModel.mediaDescritionLiveData.postValue(model)
@@ -1264,23 +1264,18 @@ class VideoPlayerActivity @Inject constructor() :
         val adapter = episodeAdapter
             ?: MediaDescriptionAdapter2(this, emptyList()).also { episodeAdapter = it }
         adapter.addAll(items)
-        // TC-117：播放页选集按 episodeNo 升序（集号小的在上），不 reverse；
-        // 封面数字仍是 `${count - position}`，由 publishEpisodes 投影。
+        // Option B (TC-117): restore 18aab06 descending order (latest first, matching BangumiDetails)
+        // and project displayNumber in one step so list order and cover numbers stay in sync.
+        val episodes = applyDescendingPlaylistOrder(adapter.list) { index, total, item ->
+            item.toPlayerEpisode(index, total)
+        }
         adapter.notifyDataSetChanged()
         val syncedIndex = if (hasSelectedInitialEpisode && activeEpisodeId != null) {
             findPositionByEpisodeId(activeEpisodeId).takeIf { it >= 0 }
         } else {
             null
         }
-        publishEpisodes(syncedIndex ?: (viewModel.position.value ?: -1))
-    }
-
-    /** 把既有 `MediaDescriptionAdapter2` 的排序结果投影成 Compose 的只读列表。 */
-    private fun publishEpisodes(currentIndex: Int = viewModel.position.value ?: -1) {
-        val adapter = episodeAdapter ?: return
-        val total = adapter.list.size
-        val episodes = adapter.list.mapIndexed { index, item -> item.toPlayerEpisode(index, total) }
-        playerViewModel.onEpisodesLoaded(episodes, currentIndex)
+        playerViewModel.onEpisodesLoaded(episodes, syncedIndex ?: (viewModel.position.value ?: -1))
     }
 
     private fun MediaDescriptionCompat.rawEpisode(): EpisodeEntity? =
@@ -1306,14 +1301,13 @@ class VideoPlayerActivity @Inject constructor() :
         total: Int
     ): PlayerEpisode {
         val rawEpisode = rawEpisode()
-        return PlayerEpisode(
+        return createPlayerEpisode(
             index = index,
+            total = total,
             mediaId = mediaId.orEmpty(),
             title = rawEpisode?.nameCn ?: title?.toString(),
             subtitle = rawEpisode?.name ?: subtitle?.toString(),
             thumbnailUrl = iconUri?.toString(),
-            // 与旧 `MediaDescriptionAdapter2.getView` 的 `${count - position}` 同一口径。
-            displayNumber = total - index,
             episodeNo = rawEpisode?.episodeNo,
         )
     }
@@ -1649,9 +1643,16 @@ class VideoPlayerActivity @Inject constructor() :
                             return
                         }
                         if (autoPlayEnabled) {
-                            var currentPosition = viewModel.position.value ?: 0
-                            if (currentPosition > 0) {
-                                playItem(--currentPosition)
+                            val episodeCount = episodeAdapter?.list?.size ?: 0
+                            val currentPosition = currentEpisodeId()
+                                ?.let(::findPositionByEpisodeId)
+                                ?.takeIf { it >= 0 }
+                                ?: (viewModel.position.value ?: -1)
+                            resolveNextAutoPlayPosition(
+                                currentPosition = currentPosition,
+                                episodeCount = episodeCount,
+                            )?.let { nextPosition ->
+                                playItem(nextPosition)
                             }
                         } else {
                             finish()
@@ -2595,4 +2596,52 @@ internal fun resolvePlaybackUriApplyAction(
         seekPositionMs = switchPositionMs,
         targetPlayWhenReady = switchPlayWhenReady,
     )
+}
+
+/**
+ * Reverses an episodeNo-ascending playlist into Option B descending order (latest first)
+ * and projects each item into [PlayerEpisode] in one step.
+ */
+internal fun <T> applyDescendingPlaylistOrder(
+    sortedAscendingList: MutableList<T>,
+    project: (index: Int, total: Int, item: T) -> PlayerEpisode,
+): List<PlayerEpisode> {
+    sortedAscendingList.reverse()
+    val total = sortedAscendingList.size
+    return sortedAscendingList.mapIndexed { index, item -> project(index, total, item) }
+}
+
+/**
+ * Builds a [PlayerEpisode] under Option B (TC-117): real `episodeNo` first (supports non-1-based
+ * seasons and gaps), falling back to `total - index` only when `episodeNo` is unavailable.
+ */
+internal fun createPlayerEpisode(
+    index: Int,
+    total: Int,
+    mediaId: String,
+    title: String?,
+    subtitle: String?,
+    thumbnailUrl: String?,
+    episodeNo: Int?,
+): PlayerEpisode = PlayerEpisode(
+    index = index,
+    mediaId = mediaId,
+    title = title,
+    subtitle = subtitle,
+    thumbnailUrl = thumbnailUrl,
+    displayNumber = episodeNo ?: (total - index),
+    episodeNo = episodeNo,
+)
+
+/**
+ * Computes the next playback index on [Player.STATE_ENDED] for the Option B descending list:
+ * episode 1 is at `episodeCount - 1`, latest episode is at `0`; chronological next is `currentPosition - 1`.
+ */
+internal fun resolveNextAutoPlayPosition(
+    currentPosition: Int,
+    episodeCount: Int,
+): Int? {
+    if (episodeCount <= 1) return null
+    if (currentPosition !in 1 until episodeCount) return null
+    return currentPosition - 1
 }

@@ -13,7 +13,6 @@ import coil3.request.ImageRequest
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.ui.image.ManaImageLoader
-import java.util.Collections
 
 abstract class SortListAdapter<T>(val list: MutableList<T> = mutableListOf()) : BaseAdapter() {
     override fun getCount(): Int = list.size
@@ -22,40 +21,13 @@ abstract class SortListAdapter<T>(val list: MutableList<T> = mutableListOf()) : 
     override fun getItemId(position: Int): Long = 0
 
     fun addAll(items: Collection<T>) {
-        internalAddAll(items).run {
-            list.clear()
-            list.addAll(this)
-        }
-
-        internalSort()
-
+        mergeAndSortUnique(
+            target = list,
+            items = items,
+            sameTo = ::sameTo,
+            compareTo = ::compareTo,
+        )
         notifyDataSetChanged()
-    }
-
-    private fun internalAddAll(items: Collection<T>): List<T> {
-        val copy = MutableList(size = list.size) { list[it] }
-        Collections.copy(copy, list)
-        items.forEach { source ->
-            // 只有列表中不存在同一条目时才追加：
-            // 原条件 `list.filter { !sameTo(source, it) }.isEmpty()` 表示“列表中所有条目都与 source 相同”，
-            // 结果是重复项被反复追加（同一集显示多条），而真正的新条目永远不会被加入。
-            if (list.none { sameTo(source, it) }) {
-                copy.add(source)
-            }
-        }
-        return copy
-    }
-
-    private fun internalSort() {
-        for (i in 0 until list.size - 1) {
-            for (j in i + 1 until list.size) {
-                if (compareTo(list[i], list[j]) > 0) {
-                    val value = list[i]
-                    list[i] = list[j]
-                    list[j] = value
-                }
-            }
-        }
     }
 
     abstract fun sameTo(old: T, new: T): Boolean
@@ -72,11 +44,7 @@ class MediaDescriptionAdapter2(
     override fun compareTo(old: MediaDescriptionCompat, new: MediaDescriptionCompat): Int {
         val oldSort = old.extras?.getParcelable<EpisodeEntity>("raw")
         val newSort = new.extras?.getParcelable<EpisodeEntity>("raw")
-        if (oldSort == null)
-            return -1
-        if (newSort == null)
-            return 1
-        return oldSort.episodeNo - newSort.episodeNo
+        return compareEpisodeEntitiesAscending(oldSort, newSort)
     }
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
@@ -119,6 +87,40 @@ class MediaDescriptionAdapter2(
         private const val SOURCE_THUMBNAIL_WIDTH_PX = 96
         private const val SOURCE_THUMBNAIL_HEIGHT_PX = 54
     }
+}
+
+internal fun <T> mergeAndSortUnique(
+    target: MutableList<T>,
+    items: Collection<T>,
+    sameTo: (old: T, new: T) -> Boolean,
+    compareTo: (old: T, new: T) -> Int,
+) {
+    items.forEach { source ->
+        if (target.none { sameTo(source, it) }) {
+            target.add(source)
+        }
+    }
+    for (i in 0 until target.size - 1) {
+        for (j in i + 1 until target.size) {
+            if (compareTo(target[i], target[j]) > 0) {
+                val value = target[i]
+                target[i] = target[j]
+                target[j] = value
+            }
+        }
+    }
+}
+
+/**
+ * Shared ascending comparator by [EpisodeEntity.episodeNo] (nulls first, reversed afterwards for Option B).
+ */
+internal fun compareEpisodeEntitiesAscending(
+    oldSort: EpisodeEntity?,
+    newSort: EpisodeEntity?,
+): Int {
+    if (oldSort == null) return -1
+    if (newSort == null) return 1
+    return oldSort.episodeNo.compareTo(newSort.episodeNo)
 }
 
 internal class ViewHolder(rootView: View) {
