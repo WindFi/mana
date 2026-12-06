@@ -126,10 +126,10 @@ fun PlayerTopBar(
                 tint = OnVideoContent,
             )
         }
-        val appLanguage = LocalConfiguration.current.locales.let { locales ->
+        val localLanguage = LocalConfiguration.current.locales.let { locales ->
             if (locales.isEmpty) null else locales[0].language
         }
-        val preferJapanese = prefersJapaneseName(appLanguage, state.jaFirst)
+        val preferJapanese = prefersJapaneseName(state.appLanguage ?: localLanguage, state.jaFirst)
         val currentEpisode = state.episodes.getOrNull(state.currentEpisodeIndex)
         val displayTitle = if (currentEpisode?.episodeNo != null) {
             val episodeName = resolvePlayerEpisodeName(
@@ -359,11 +359,12 @@ fun PlayerEpisodePanel(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     jaFirst: Boolean = false,
+    appLanguage: String? = null,
 ) {
-    val appLanguage = LocalConfiguration.current.locales.let { locales ->
+    val localLanguage = LocalConfiguration.current.locales.let { locales ->
         if (locales.isEmpty) null else locales[0].language
     }
-    val preferJapanese = prefersJapaneseName(appLanguage, jaFirst)
+    val preferJapanese = prefersJapaneseName(appLanguage ?: localLanguage, jaFirst)
     val listState = rememberLazyListState()
     LaunchedEffect(currentIndex, episodes.size) {
         if (currentIndex in episodes.indices) {

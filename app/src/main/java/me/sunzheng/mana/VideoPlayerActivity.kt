@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.media.AudioManager.STREAM_MUSIC
 import android.net.Uri
@@ -363,6 +364,9 @@ class VideoPlayerActivity @Inject constructor() :
     private var activeVideoFilesLiveData: LiveData<Resource<List<VideoFileEntity>?>>? = null
     private var activeVideoFilesObserver: Observer<Resource<List<VideoFileEntity>?>>? = null
 
+    /** 用户点选选集起播的一次性意图（CR-01），消费后即清空，避免源刷新拉起已暂停播放。 */
+    private val episodeClickAutoPlayTracker = EpisodeClickAutoPlayTracker()
+
     /** 换源时要保留的位置与播放态；位置在**真正换源的那一刻**现读。 */
     private data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
 
@@ -462,6 +466,16 @@ class VideoPlayerActivity @Inject constructor() :
         loadConfig()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val locales = newConfig.locales
+        val language = if (locales.isEmpty) null else locales[0].language
+        playerViewModel.onAppLanguageChanged(language)
+        currentMediaDescription?.let { desc ->
+            playerViewModel.onTitleChanged(formatEpisodeTitleForUi(desc))
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         // 与迁移前一致：回到前台时若 surface 没有挂 controller 则重挂（小窗回正的关键点）。
@@ -552,6 +566,7 @@ class VideoPlayerActivity @Inject constructor() :
         val targetEpisodeId = episodeIdOf(adapter.list[index])
         if (targetEpisodeId != null && targetEpisodeId == currentEpisodeId()) return
         hasSelectedInitialEpisode = true
+        episodeClickAutoPlayTracker.markUserEpisodeClick(targetEpisodeId)
         viewModel.position.value = index
     }
 
@@ -754,10 +769,15 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.watchProgressLiveData?.postValue(entity)
     }
 
+    private fun currentAppLanguage(): String? {
+        val locales = resources.configuration.locales
+        return if (locales.isEmpty) null else locales[0].language
+    }
+
     private fun loadConfig() {
         val preferences = PreferenceManager.getDefaultSharedPreferences(this)
         viewModel.isJaFirst = preferences.getBoolean(getString(Global.RES_JA_FIRST_BOOL), false)
-        playerViewModel.onJaFirstChanged(viewModel.isJaFirst)
+        playerViewModel.onDisplayLanguageChanged(viewModel.isJaFirst, currentAppLanguage())
         autoPlayEnabled = preferences.getBoolean(VideoPlayerConfig.PREF_KEY_AUTOPLAY, false)
     }
 
@@ -768,6 +788,7 @@ class VideoPlayerActivity @Inject constructor() :
     private fun bindObservers() {
         hasAutoPlayed = false
         hasSelectedInitialEpisode = false
+        episodeClickAutoPlayTracker.clear()
 
         val bundle = intent.extras ?: Bundle()
         val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
@@ -804,17 +825,23 @@ class VideoPlayerActivity @Inject constructor() :
             }
             if (fallback != null) {
                 pendingLocalFallback = null
+                episodeClickAutoPlayTracker.clear()
                 if (!startOnlinePlayback(videoFile, fallback.switchState)) {
                     navigateToFeedback(fallback.error)
                 }
                 return@observe
             }
+            val clickSwitch = if (episodeClickAutoPlayTracker.consumeForEpisode(targetEpisodeId)) {
+                SwitchState(positionMs = 0L, playWhenReady = true)
+            } else {
+                null
+            }
             if (localProbePending) {
                 // 本地优先探测尚未结束: 先缓存在线起播, 等探针结果再决定是否执行
-                deferredOnlineStart = { startOnlinePlayback(videoFile) }
+                deferredOnlineStart = { startOnlinePlayback(videoFile, clickSwitch) }
                 return@observe
             }
-            startOnlinePlayback(videoFile)
+            startOnlinePlayback(videoFile, clickSwitch)
         }
 
         // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
@@ -1226,9 +1253,7 @@ class VideoPlayerActivity @Inject constructor() :
         val episodeNo = rawEpisode?.episodeNo
         val name = rawEpisode?.name ?: description.subtitle?.toString()
         val nameCn = rawEpisode?.nameCn ?: description.title?.toString()
-        val locales = resources.configuration.locales
-        val appLanguage = if (locales.isEmpty) null else locales[0].language
-        val preferJapanese = prefersJapaneseName(appLanguage, viewModel.isJaFirst)
+        val preferJapanese = prefersJapaneseName(currentAppLanguage(), viewModel.isJaFirst)
         val episodeName = resolvePlayerEpisodeName(
             name = name,
             nameCn = nameCn,
@@ -1386,6 +1411,7 @@ class VideoPlayerActivity @Inject constructor() :
         }
         activeVideoFilesObserver = null
         activeVideoFilesLiveData = null
+        episodeClickAutoPlayTracker.clear()
         runCatching { unregisterReceiver(broadcastReceiver) }
         playbackStateManager?.release()
         playbackStateManager = null
@@ -1764,14 +1790,19 @@ class VideoPlayerActivity @Inject constructor() :
                 playbackStateManager?.updateWatchProgressEntity(watchProgress)
             }
             ensureWatchProgressTracking(description, watchProgress)
+            val clickSwitch = if (episodeClickAutoPlayTracker.consumeForEpisode(episodeId)) {
+                SwitchState(positionMs = 0L, playWhenReady = true)
+            } else {
+                null
+            }
             if (mediaController != null) {
                 deferredOnlineStart = null
                 pendingLocalPlayback = null
                 pendingLocalSwitchState = null
-                applyPlaybackUri(uri, null, description)
+                applyPlaybackUri(uri, clickSwitch, description)
             } else {
                 pendingLocalPlayback = uri
-                pendingLocalSwitchState = null
+                pendingLocalSwitchState = clickSwitch
             }
         }
     }
@@ -1781,6 +1812,7 @@ class VideoPlayerActivity @Inject constructor() :
      * 命中则保位切回本地 file:// 或 content://, 未命中则切到在线播放链路.
      */
     private fun handleManualSourceSwitch(videoFile: VideoFileEntity) {
+        episodeClickAutoPlayTracker.clear()
         val episodeId = videoFile.episodeId ?: currentEpisodeId()
         val controller = mediaController
         val switchState = if (controller != null) {
@@ -2056,13 +2088,14 @@ class VideoPlayerActivity @Inject constructor() :
                     ROUTING_LOG_TAG,
                     "switch start positionMs=${switch.positionMs} playWhenReady=${switch.playWhenReady}"
                 ) // L14
-                if (switch.positionMs > 0) p.seekTo(switch.positionMs)
-                p.playWhenReady = switch.playWhenReady
-            } else {
                 if (p.playbackState == Player.STATE_IDLE) {
                     p.prepare()
                 }
-                p.playWhenReady = true
+                if (switch.positionMs > 0) p.seekTo(switch.positionMs)
+                p.playWhenReady = resolveApplyPlaybackPlayWhenReady(
+                    explicitPlayWhenReady = switch.playWhenReady,
+                    currentPlayWhenReady = p.playWhenReady,
+                )
             }
             Log.d(
                 "VideoPlayer",
@@ -2100,7 +2133,12 @@ class VideoPlayerActivity @Inject constructor() :
                 "URI: ${RoutingResolver.normalizedCacheKey(uri.toString())}"
         )
         p.prepare()
-        p.playWhenReady = switch?.playWhenReady ?: true
+        if (switch != null) {
+            p.playWhenReady = resolveApplyPlaybackPlayWhenReady(
+                explicitPlayWhenReady = switch.playWhenReady,
+                currentPlayWhenReady = p.playWhenReady,
+            )
+        }
         Log.d("VideoPlayer", "Player prepare() called, will trigger auto-play when ready")
         loadArtworkIfNeeded(uri, mediaDesc, p)
     }
@@ -2371,3 +2409,33 @@ class VideoPlayerActivity @Inject constructor() :
     private fun isIoError(errorCode: Int): Boolean = errorCode in 2000..2008
 
 }
+
+/**
+ * 追踪用户显式点击选集的一次性起播意图（CR-01）。
+ *
+ * 仅点击目标集本身消费一次 `playWhenReady = true`；后续源刷新或同 URI 再次 apply 不再自动起播。
+ */
+internal class EpisodeClickAutoPlayTracker {
+    private var pendingEpisodeId: UUID? = null
+
+    fun markUserEpisodeClick(episodeId: UUID?) {
+        pendingEpisodeId = episodeId
+    }
+
+    fun consumeForEpisode(episodeId: UUID?): Boolean {
+        val pending = pendingEpisodeId ?: return false
+        if (episodeId != null && pending != episodeId) return false
+        pendingEpisodeId = null
+        return true
+    }
+
+    fun clear() {
+        pendingEpisodeId = null
+    }
+}
+
+/** CR-01：`switch == null` 的非点击路径保持当前 `playWhenReady`，不恢复已暂停状态。 */
+internal fun resolveApplyPlaybackPlayWhenReady(
+    explicitPlayWhenReady: Boolean?,
+    currentPlayWhenReady: Boolean,
+): Boolean = explicitPlayWhenReady ?: currentPlayWhenReady

@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -60,6 +61,13 @@ fun PlayerScreen(
 ) {
     // 拖动进度条时的本地值：避免 200ms 节流把手感拉回去。
     var draggedFraction by remember { mutableStateOf<Float?>(null) }
+    val localAppLanguage = LocalConfiguration.current.locales.let { locales ->
+        if (locales.isEmpty) null else locales[0].language
+    }
+
+    LaunchedEffect(localAppLanguage) {
+        viewModel.onAppLanguageChanged(localAppLanguage)
+    }
 
     LaunchedEffect(state.controlsVisible, state.panel) {
         if (state.controlsVisible && state.panel == PlayerPanel.NONE) {
@@ -130,6 +138,7 @@ fun PlayerScreen(
                     currentIndex = state.currentEpisodeIndex,
                     onSelect = viewModel::selectEpisode,
                     jaFirst = state.jaFirst,
+                    appLanguage = state.appLanguage,
                 )
             }
         }

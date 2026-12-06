@@ -1,12 +1,15 @@
 package me.sunzheng.mana.ui.player
 
 import kotlinx.coroutines.Dispatchers
+import me.sunzheng.mana.EpisodeClickAutoPlayTracker
+import me.sunzheng.mana.resolveApplyPlaybackPlayWhenReady
 import me.sunzheng.mana.videoplayer.VideoRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 /**
  * [PlayerViewModel] 的纯 JVM 用例（T5）：播放状态流转、200ms 进度节流、选集切换、
@@ -213,6 +216,77 @@ class PlayerViewModelTest {
         viewModel.selectEpisode(2)
         assertEquals("第3话", viewModel.uiState.value.title)
         assertEquals(listOf(1, 2), actions.playedEpisodes)
+    }
+
+    @Test
+    fun `japanese app language resolves japanese title in viewmodel even when jaFirst is false`() {
+        val withNo = PlayerEpisode(
+            index = 0,
+            mediaId = "ep-1",
+            title = "中文名",
+            subtitle = "日本語名",
+            thumbnailUrl = null,
+            displayNumber = 1,
+            episodeNo = 1,
+        )
+        val withoutNo = PlayerEpisode(
+            index = 1,
+            mediaId = "ep-2",
+            title = "中文兜底",
+            subtitle = "日本語フォールバック",
+            thumbnailUrl = null,
+            displayNumber = 2,
+            episodeNo = null,
+        )
+        viewModel.onDisplayLanguageChanged(jaFirst = false, appLanguage = "zh")
+        viewModel.onEpisodesLoaded(listOf(withNo, withoutNo), initialIndex = 0)
+        assertEquals("第1话:中文名", viewModel.uiState.value.title)
+
+        viewModel.onAppLanguageChanged("ja")
+        assertEquals("ja", viewModel.uiState.value.appLanguage)
+        assertEquals("第1话:日本語名", viewModel.uiState.value.title)
+
+        viewModel.selectEpisode(1)
+        assertEquals("日本語フォールバック", viewModel.uiState.value.title)
+
+        viewModel.onAppLanguageChanged("zh")
+        assertEquals("中文兜底", viewModel.uiState.value.title)
+    }
+
+    @Test
+    fun `source refresh while paused does not auto resume unlike user episode click`() {
+        val tracker = EpisodeClickAutoPlayTracker()
+        val ep1 = UUID.randomUUID()
+        val ep2 = UUID.randomUUID()
+
+        // 未点击时直接收到源刷新（switch == null）：保持当前暂停态
+        assertFalse(tracker.consumeForEpisode(ep1))
+        assertFalse(
+            resolveApplyPlaybackPlayWhenReady(
+                explicitPlayWhenReady = null,
+                currentPlayWhenReady = false,
+            )
+        )
+
+        // 用户点击 ep2：仅 ep2 消费一次显式 playWhenReady = true
+        tracker.markUserEpisodeClick(ep2)
+        assertFalse(tracker.consumeForEpisode(ep1))
+        assertTrue(tracker.consumeForEpisode(ep2))
+        assertTrue(
+            resolveApplyPlaybackPlayWhenReady(
+                explicitPlayWhenReady = true,
+                currentPlayWhenReady = false,
+            )
+        )
+
+        // 用户暂停 ep2 后再次收到源刷新（switch == null）：不再消费点击意图，保持暂停
+        assertFalse(tracker.consumeForEpisode(ep2))
+        assertFalse(
+            resolveApplyPlaybackPlayWhenReady(
+                explicitPlayWhenReady = null,
+                currentPlayWhenReady = false,
+            )
+        )
     }
 
     // ---------------------------- 面板 / 控制条 ----------------------------

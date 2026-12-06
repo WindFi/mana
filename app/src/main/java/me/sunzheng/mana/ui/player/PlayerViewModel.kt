@@ -78,6 +78,7 @@ data class PlayerUiState(
     val episodes: List<PlayerEpisode> = emptyList(),
     val currentEpisodeIndex: Int = -1,
     val jaFirst: Boolean = false,
+    val appLanguage: String? = null,
     val sources: List<PlayerSource> = emptyList(),
     val nodes: List<PlayerNode> = emptyList(),
     val nodeLabel: String? = null,
@@ -156,13 +157,27 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
 
     /** 同步「日文优先」偏好，供播放器标题与选集面板按 MANA-36 规则解析名称。 */
     fun onJaFirstChanged(jaFirst: Boolean) {
+        onDisplayLanguageChanged(jaFirst = jaFirst, appLanguage = _uiState.value.appLanguage)
+    }
+
+    /** 同步应用 / 系统语言，保证 ViewModel 的 `state.title` 与 Compose UI 口径一致。 */
+    fun onAppLanguageChanged(appLanguage: String?) {
+        onDisplayLanguageChanged(jaFirst = _uiState.value.jaFirst, appLanguage = appLanguage)
+    }
+
+    /** 同时同步 `jaFirst` 开关与当前语言，统一刷新顶部标题状态。 */
+    fun onDisplayLanguageChanged(jaFirst: Boolean, appLanguage: String?) {
         val current = _uiState.value
-        if (current.jaFirst == jaFirst) return
+        if (current.jaFirst == jaFirst && current.appLanguage == appLanguage) return
         val episode = current.episodes.getOrNull(current.currentEpisodeIndex)
         val updatedTitle = episode?.let {
-            resolveUiTitle(it, jaFirst, current.title)
+            resolveUiTitle(it, jaFirst, appLanguage, current.title)
         } ?: current.title
-        _uiState.value = current.copy(jaFirst = jaFirst, title = updatedTitle)
+        _uiState.value = current.copy(
+            jaFirst = jaFirst,
+            appLanguage = appLanguage,
+            title = updatedTitle,
+        )
     }
 
     /** 选集列表变化（来自 `MediaDescriptionAdapter2` 的排序 / 去重结果）。 */
@@ -182,23 +197,29 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         val episode = current.episodes.getOrNull(index)
         _uiState.value = current.copy(
             currentEpisodeIndex = index,
-            title = episode?.let { resolveUiTitle(it, current.jaFirst, current.title) }
-                ?: current.title,
+            title = episode?.let {
+                resolveUiTitle(it, current.jaFirst, current.appLanguage, current.title)
+            } ?: current.title,
         )
     }
 
     private fun resolveUiTitle(
         episode: PlayerEpisode,
         jaFirst: Boolean,
+        appLanguage: String?,
         fallbackTitle: String,
     ): String {
-        val number = episode.episodeNo ?: return episode.title?.takeIf(String::isNotBlank)
-            ?: episode.subtitle
-            ?: fallbackTitle
+        val preferJapanese = prefersJapaneseName(appLanguage = appLanguage, jaFirst = jaFirst)
+        val number = episode.episodeNo ?: return resolvePlayerEpisodeName(
+            name = episode.subtitle,
+            nameCn = episode.title,
+            preferJapanese = preferJapanese,
+            episodeNo = null,
+        ).ifEmpty { fallbackTitle }
         val episodeName = resolvePlayerEpisodeName(
             name = episode.subtitle,
             nameCn = episode.title,
-            preferJapanese = prefersJapaneseName(appLanguage = null, jaFirst = jaFirst),
+            preferJapanese = preferJapanese,
             episodeNo = number,
         )
         return formatPlayerEpisodeTitle(number, episodeName)
