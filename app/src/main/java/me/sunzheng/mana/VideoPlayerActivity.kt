@@ -995,7 +995,7 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.position.observe(this) { position ->
             val adapter = episodeAdapter ?: return@observe
             val model = adapter.list.getOrNull(position) ?: return@observe
-            // Highlight follows active playback index in descending playlist (Option B / TC-117).
+            // 当前集高亮随倒序列表的实际播放位置同步（方案 B / TC-117）。
             playerViewModel.onEpisodeIndexChanged(position)
             playerViewModel.onTitleChanged(formatEpisodeTitleForUi(model))
             viewModel.mediaDescritionLiveData.postValue(model)
@@ -1264,8 +1264,8 @@ class VideoPlayerActivity @Inject constructor() :
         val adapter = episodeAdapter
             ?: MediaDescriptionAdapter2(this, emptyList()).also { episodeAdapter = it }
         adapter.addAll(items)
-        // Option B (TC-117): restore 18aab06 descending order (latest first, matching BangumiDetails)
-        // and project displayNumber in one step so list order and cover numbers stay in sync.
+        // 方案 B（TC-117）：恢复 `18aab06` 倒序（最新集在上，与详情页一致），
+        // 并将反转与 `displayNumber` 投影合为一步，保证列表顺序与封面集号同源。
         val episodes = applyDescendingPlaylistOrder(adapter.list) { index, total, item ->
             item.toPlayerEpisode(index, total)
         }
@@ -2599,8 +2599,8 @@ internal fun resolvePlaybackUriApplyAction(
 }
 
 /**
- * Reverses an episodeNo-ascending playlist into Option B descending order (latest first)
- * and projects each item into [PlayerEpisode] in one step.
+ * 将按 `episodeNo` 升序排列的选集列表反转为方案 B 倒序（最新集在最上），
+ * 并同步投影为 [PlayerEpisode] 列表，确保排序与封面集号同源。
  */
 internal fun <T> applyDescendingPlaylistOrder(
     sortedAscendingList: MutableList<T>,
@@ -2612,8 +2612,8 @@ internal fun <T> applyDescendingPlaylistOrder(
 }
 
 /**
- * Builds a [PlayerEpisode] under Option B (TC-117): real `episodeNo` first (supports non-1-based
- * seasons and gaps), falling back to `total - index` only when `episodeNo` is unavailable.
+ * 按方案 B（TC-117）构建 [PlayerEpisode]：封面集号优先使用真实 `episodeNo`（兼容跨季第 13 话起号与缺集），
+ * 仅当 `episodeNo` 缺失时回退为 `total - index`。
  */
 internal fun createPlayerEpisode(
     index: Int,
@@ -2634,8 +2634,9 @@ internal fun createPlayerEpisode(
 )
 
 /**
- * Computes the next playback index on [Player.STATE_ENDED] for the Option B descending list:
- * episode 1 is at `episodeCount - 1`, latest episode is at `0`; chronological next is `currentPosition - 1`.
+ * 计算方案 B 倒序列表在 [Player.STATE_ENDED] 时的下一集索引：
+ * 第 1 话位于 `episodeCount - 1`，最新集位于 `0`；按播出顺序前进一集对应 `currentPosition - 1`，
+ * 最新集播完、单集或索引越界时返回 `null` 停止。
  */
 internal fun resolveNextAutoPlayPosition(
     currentPosition: Int,

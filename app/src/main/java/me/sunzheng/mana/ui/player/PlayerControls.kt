@@ -348,8 +348,8 @@ private fun PlayerProgressBar(
 /**
  * 播放页选集面板（TC-117）：右侧约 240dp、半透明深色底、占满屏高、单列纵向。
  *
- * 每行封面约 128dp 高, 封面上叠加集数与标题(标题最多 2 行); 列表按 `episodeNo` 倒序,
- * 封面数字优先取真实集号 `episodeNo`(`rawEpisode` 缺失时回退 `count - position`). 打开时自动定位到当前播放集; 当前播放项标题与集号使用
+ * 每行封面约 128dp 高，封面上叠加集数与标题（标题最多 2 行）；列表按 `episodeNo` 倒序，
+ * 封面数字优先取真实集号 `episodeNo`（`rawEpisode` 缺失时回退 `count - position`）。打开时自动定位到当前播放集；当前播放项标题与集号使用
  * 主题 `primary` 色（浅色品牌红、深色对应主题色）并禁止二次点击（无动作与按压反馈）。
  */
 @Composable
@@ -430,7 +430,7 @@ fun PlayerEpisodePanel(
                         .background(Color.Black.copy(alpha = 0.6f))
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
-                // Centered episode number: real episodeNo first (fallback count - position), highlighted with primary color when active.
+                // 集数居中；优先显示真实 `episodeNo`（缺失时回退 `count - position`），当前项与标题同色高亮。
                 Text(
                     text = episode.displayNumber.toString(),
                     color = itemColor,

@@ -112,7 +112,7 @@ internal fun <T> mergeAndSortUnique(
 }
 
 /**
- * Shared ascending comparator by [EpisodeEntity.episodeNo] (nulls first, reversed afterwards for Option B).
+ * 按 [EpisodeEntity.episodeNo] 升序排列的共用比较器（`null` 排前，方案 B 会在随后统一反转）。
  */
 internal fun compareEpisodeEntitiesAscending(
     oldSort: EpisodeEntity?,

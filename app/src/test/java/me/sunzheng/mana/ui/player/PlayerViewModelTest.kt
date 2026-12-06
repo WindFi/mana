@@ -606,7 +606,7 @@ class PlayerViewModelTest {
         assertEquals(1, actions.feedbackCount)
     }
 
-    // ---------------------------- Option B descending playlist & displayNumber ----------------------------
+    // ---------------------------- 方案 B 倒序选集与集号映射 ----------------------------
 
     private fun episodeEntity(
         episodeNo: Int,
@@ -650,13 +650,13 @@ class PlayerViewModelTest {
         val ep4 = episodeEntity(4)
         val backingList = mutableListOf<EpisodeEntity?>()
 
-        // First emission (cache): unsorted subset [3, 1, 2] -> descending [3, 2, 1]
+        // 首轮回调（本地缓存）：乱序子集 `[3, 1, 2]` → 倒序 `[3, 2, 1]`
         val firstProjected = projectThroughProductionOrderer(backingList, listOf(ep3, ep1, ep2))
         assertEquals(listOf(3, 2, 1), backingList.map { it?.episodeNo })
         assertEquals(listOf(3, 2, 1), firstProjected.map { it.displayNumber })
         assertEquals(listOf(ep3.id, ep2.id, ep1.id).map { it.toString() }, firstProjected.map { it.mediaId })
 
-        // Second emission (network adds ep4 + duplicates existing): re-sorts ascending then reverses -> [4, 3, 2, 1]
+        // 次轮回调（接口增量新增第 4 话并含重复项）：重排升序后再反转 → `[4, 3, 2, 1]`
         val secondProjected = projectThroughProductionOrderer(backingList, listOf(ep2, ep4, ep1, ep3))
         assertEquals(listOf(4, 3, 2, 1), backingList.map { it?.episodeNo })
         assertEquals(listOf(4, 3, 2, 1), secondProjected.map { it.displayNumber })
@@ -668,7 +668,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `displayNumber prefers real episodeNo for gapped and 13-based seasons and falls back when raw is null`() {
-        // Gapped episodes: [1, 2, 4, 7] -> descending [7, 4, 2, 1]
+        // 缺集场景：`[1, 2, 4, 7]` → 倒序 `[7, 4, 2, 1]`
         val gappedBacking = mutableListOf<EpisodeEntity?>()
         val gappedProjected = projectThroughProductionOrderer(
             gappedBacking,
@@ -677,7 +677,7 @@ class PlayerViewModelTest {
         assertEquals(listOf(7, 4, 2, 1), gappedProjected.map { it.displayNumber })
         assertEquals(listOf(7, 4, 2, 1), gappedProjected.map { it.episodeNo })
 
-        // Split-cour season starting at episode 13: [13, 14, 15, 16] -> descending [16, 15, 14, 13]
+        // 跨季第 13 话起号场景：`[13, 14, 15, 16]` → 倒序 `[16, 15, 14, 13]`
         val splitCourBacking = mutableListOf<EpisodeEntity?>()
         val splitCourProjected = projectThroughProductionOrderer(
             splitCourBacking,
@@ -686,7 +686,7 @@ class PlayerViewModelTest {
         assertEquals(listOf(16, 15, 14, 13), splitCourProjected.map { it.displayNumber })
         assertEquals(listOf(16, 15, 14, 13), splitCourProjected.map { it.episodeNo })
 
-        // Missing rawEpisode fallback: episodeNo == null uses (total - index)
+        // `rawEpisode` 缺失兜底：`episodeNo == null` 时回退 `total - index`
         val rawNullProjected = (0 until 4).map { idx ->
             createPlayerEpisode(
                 index = idx,
@@ -712,13 +712,13 @@ class PlayerViewModelTest {
         val backingList = mutableListOf<EpisodeEntity?>()
         val projected = projectThroughProductionOrderer(backingList, entities)
 
-        // Start playback at episode 1 (bottom row index = 3, visible displayNumber = 1)
+        // 从第 1 话起播（位于末行 `index = 3`，可见数字 `displayNumber = 1`）
         viewModel.onEpisodesLoaded(projected, initialIndex = 3)
         assertEquals(3, viewModel.uiState.value.currentEpisodeIndex)
         assertEquals(1, viewModel.uiState.value.episodes[3].displayNumber)
         assertEquals("第1话:初遇", viewModel.uiState.value.title)
 
-        // Tap each row [top=13, mid=12, mid=6, bottom=1] and verify 5-way alignment
+        // 依次点击首 / 中 / 末行（可见 `13 / 12 / 6 / 1`），校验索引、集号、标题、红框与实体一致
         val clicks = listOf(
             0 to (13 to "番外"),
             1 to (12 to "终章"),
@@ -741,7 +741,7 @@ class PlayerViewModelTest {
             assertEquals(PlayerPanel.NONE, ui.panel)
         }
 
-        // Re-clicking active episode (index = 3) must remain a no-op
+        // 再次点击当前正在播放的集（`index = 3`）必须保持无操作
         val playedCountBefore = actions.playedEpisodes.size
         viewModel.openPanel(PlayerPanel.EPISODES)
         viewModel.selectEpisode(3)
@@ -751,17 +751,17 @@ class PlayerViewModelTest {
 
     @Test
     fun `auto play next moves chronologically forward in descending list and stops at latest or invalid bounds`() {
-        // 4 episodes descending: [ep4(0), ep3(1), ep2(2), ep1(3)]
+        // 4 集倒序列表：`[ep4(0), ep3(1), ep2(2), ep1(3)]`
         assertEquals(2, resolveNextAutoPlayPosition(currentPosition = 3, episodeCount = 4))
         assertEquals(1, resolveNextAutoPlayPosition(currentPosition = 2, episodeCount = 4))
         assertEquals(0, resolveNextAutoPlayPosition(currentPosition = 1, episodeCount = 4))
-        // Latest episode (index 0) finishes -> stop, never decrement to -1
+        // 最新集（`index = 0`）播完后停止，不得递减到 `-1`
         assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 4))
 
-        // Single-episode bangumi: ep1 is also at index 0 -> stop safely
+        // 单集番剧：第 1 话同样在 `index = 0`，播完安全停止
         assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 1))
 
-        // Empty list or out-of-range indices -> null
+        // 空列表或越界索引返回 `null`
         assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 0))
         assertNull(resolveNextAutoPlayPosition(currentPosition = -1, episodeCount = 4))
         assertNull(resolveNextAutoPlayPosition(currentPosition = 4, episodeCount = 4))
