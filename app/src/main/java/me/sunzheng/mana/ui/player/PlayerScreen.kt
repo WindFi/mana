@@ -129,6 +129,7 @@ fun PlayerScreen(
                     episodes = state.episodes,
                     currentIndex = state.currentEpisodeIndex,
                     onSelect = viewModel::selectEpisode,
+                    jaFirst = state.jaFirst,
                 )
             }
         }

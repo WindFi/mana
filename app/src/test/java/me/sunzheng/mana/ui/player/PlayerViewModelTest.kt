@@ -154,6 +154,67 @@ class PlayerViewModelTest {
         assertTrue(actions.playedEpisodes.isEmpty())
     }
 
+    @Test
+    fun `selecting the already current episode is a no-op`() {
+        viewModel.onEpisodesLoaded(episodes(3), initialIndex = 1)
+        viewModel.openPanel(PlayerPanel.EPISODES)
+
+        viewModel.selectEpisode(1)
+
+        assertEquals(1, viewModel.uiState.value.currentEpisodeIndex)
+        assertEquals(PlayerPanel.EPISODES, viewModel.uiState.value.panel)
+        assertTrue(actions.playedEpisodes.isEmpty())
+    }
+
+    @Test
+    fun `episode title formats episodeNo with resolved name and omits colon when empty`() {
+        val list = listOf(
+            PlayerEpisode(
+                index = 0,
+                mediaId = "ep-1",
+                title = "恶魔",
+                subtitle = "悪魔",
+                thumbnailUrl = null,
+                displayNumber = 3,
+                episodeNo = 1,
+            ),
+            PlayerEpisode(
+                index = 1,
+                mediaId = "ep-2",
+                title = "第 2 话",
+                subtitle = "星屑",
+                thumbnailUrl = null,
+                displayNumber = 2,
+                episodeNo = 2,
+            ),
+            PlayerEpisode(
+                index = 2,
+                mediaId = "ep-3",
+                title = "  ",
+                subtitle = null,
+                thumbnailUrl = null,
+                displayNumber = 1,
+                episodeNo = 3,
+            ),
+        )
+        viewModel.onEpisodesLoaded(list, initialIndex = 0)
+        assertEquals("第1话:恶魔", viewModel.uiState.value.title)
+
+        viewModel.onJaFirstChanged(true)
+        assertEquals("第1话:悪魔", viewModel.uiState.value.title)
+
+        // nameCn 仅重复「第 2 话」时回退到日文标题（MANA-36）
+        viewModel.onJaFirstChanged(false)
+        viewModel.selectEpisode(1)
+        assertEquals("第2话:星屑", viewModel.uiState.value.title)
+        assertEquals(listOf(1), actions.playedEpisodes)
+
+        // 两侧都没有名称时只显示「第3话」，不留冒号
+        viewModel.selectEpisode(2)
+        assertEquals("第3话", viewModel.uiState.value.title)
+        assertEquals(listOf(1, 2), actions.playedEpisodes)
+    }
+
     // ---------------------------- 面板 / 控制条 ----------------------------
 
     @Test

@@ -7,9 +7,12 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,18 +47,22 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
+import me.sunzheng.mana.home.bangumi.prefersJapaneseName
 import me.sunzheng.mana.ui.components.ManaImage
 import me.sunzheng.mana.videoplayer.gesture.GestureMath
 
 /** 播放页覆盖层控件与手势浮层的测试锚点（TC-116 / TC-117 / TC-118）。 */
 object PlayerTestTags {
     const val TOP_BAR = "mana-player-top-bar"
+    const val TOP_BAR_TITLE = "mana-player-top-bar-title"
     const val BOTTOM_BAR = "mana-player-bottom-bar"
     const val PROGRESS_BAR = "mana-player-progress-bar"
     const val EPISODE_PANEL = "mana-player-episode-panel"
@@ -117,15 +126,33 @@ fun PlayerTopBar(
                 tint = OnVideoContent,
             )
         }
+        val appLanguage = LocalConfiguration.current.locales.let { locales ->
+            if (locales.isEmpty) null else locales[0].language
+        }
+        val preferJapanese = prefersJapaneseName(appLanguage, state.jaFirst)
+        val currentEpisode = state.episodes.getOrNull(state.currentEpisodeIndex)
+        val displayTitle = if (currentEpisode?.episodeNo != null) {
+            val episodeName = resolvePlayerEpisodeName(
+                name = currentEpisode.subtitle,
+                nameCn = currentEpisode.title,
+                preferJapanese = preferJapanese,
+                episodeNo = currentEpisode.episodeNo,
+            )
+            formatPlayerEpisodeTitle(currentEpisode.episodeNo, episodeName)
+        } else {
+            state.title
+        }
         Text(
-            text = state.title,
+            text = displayTitle,
             color = OnVideoContent,
             style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 8.dp)
+                .basicMarquee(iterations = Int.MAX_VALUE)
+                .testTag(PlayerTestTags.TOP_BAR_TITLE),
         )
         if (state.canShowSource) {
             TextButton(
@@ -321,8 +348,9 @@ private fun PlayerProgressBar(
 /**
  * 播放页选集面板（TC-117）：右侧约 240dp、半透明深色底、占满屏高、单列纵向。
  *
- * 每行封面约 128dp 高，封面上叠加集数与标题（标题最多 2 行）；当前集有可见选中态。
- * 列表按 `episodeNo` 升序（集号小的在上），封面数字为 `count - position`，不是最新集。
+ * 每行封面约 128dp 高，封面上叠加集数与标题（标题最多 2 行）；列表按 `episodeNo` 升序，
+ * 封面数字为 `count - position`。打开时自动定位到当前播放集；当前播放项标题与集号使用
+ * 主题 `primary` 色（浅色品牌红、深色对应主题色）并禁止二次点击（无动作与按压反馈）。
  */
 @Composable
 fun PlayerEpisodePanel(
@@ -330,58 +358,92 @@ fun PlayerEpisodePanel(
     currentIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    jaFirst: Boolean = false,
 ) {
+    val appLanguage = LocalConfiguration.current.locales.let { locales ->
+        if (locales.isEmpty) null else locales[0].language
+    }
+    val preferJapanese = prefersJapaneseName(appLanguage, jaFirst)
+    val listState = rememberLazyListState()
+    LaunchedEffect(currentIndex, episodes.size) {
+        if (currentIndex in episodes.indices) {
+            listState.scrollToItem(currentIndex)
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = modifier
             .width(PANEL_WIDTH)
             .fillMaxHeight()
             .background(PlayerPanelBackground)
             .clipToBounds()
+            .pointerInput(Unit) {
+                detectTapGestures { /* 面板内空白区域不穿透到底层视频手势 */ }
+            }
             .testTag(PlayerTestTags.EPISODE_PANEL),
         contentPadding = PaddingValues(4.dp),
     ) {
         items(items = episodes, key = { it.mediaId }) { episode ->
             val selected = episode.index == currentIndex
+            val itemColor = if (selected) MaterialTheme.colorScheme.primary else OnVideoContent
+            val episodeTitle = resolvePlayerEpisodeName(
+                name = episode.subtitle,
+                nameCn = episode.title,
+                preferJapanese = preferJapanese,
+                episodeNo = episode.episodeNo,
+            )
+            val interactionModifier = if (selected) {
+                Modifier
+                    .clickable(enabled = false, onClick = {})
+                    .pointerInput(Unit) {
+                        // 当前播放项不可二次点击：仅拦截单点避免穿透到视频区，不阻断列表滚动
+                        detectTapGestures { }
+                    }
+            } else {
+                Modifier.clickable { onSelect(episode.index) }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(4.dp)
                     .height(EPISODE_COVER_HEIGHT)
-                    .background(
-                        if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                        } else {
-                            Color.Transparent
-                        }
-                    )
-                    .clickable { onSelect(episode.index) }
+                    .then(interactionModifier)
                     .testTag(PlayerTestTags.episodeRow(episode.mediaId)),
             ) {
                 ManaImage(
                     url = episode.thumbnailUrl,
-                    contentDescription = episode.title,
+                    contentDescription = episodeTitle.ifEmpty { episode.displayNumber.toString() },
                     width = PANEL_WIDTH - 8.dp,
                     height = EPISODE_COVER_HEIGHT,
                 )
                 // 标题叠在封面顶部（旧 `item_video_list` 的标题背景条），最多 2 行。
                 Text(
-                    text = episode.title.orEmpty(),
-                    color = OnVideoContent,
+                    text = episodeTitle,
+                    color = itemColor,
                     style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else null,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.6f))
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
-                // 集数居中；数字来自 `count - position`（Activity 投影），不表示最新集。
+                // 集数居中；数字来自 `count - position`（Activity 投影），当前项与标题同色高亮。
                 Text(
                     text = episode.displayNumber.toString(),
-                    color = OnVideoContent,
+                    color = itemColor,
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = if (selected) FontWeight.Bold else null,
                     modifier = Modifier.align(Alignment.Center),
                 )
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .border(width = 2.dp, color = MaterialTheme.colorScheme.primary),
+                    )
+                }
             }
         }
     }

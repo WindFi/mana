@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.support.v4.media.MediaDescriptionCompat
-import android.text.TextUtils
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -23,10 +22,13 @@ import androidx.activity.viewModels
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
+import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -51,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.Status
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
@@ -73,6 +76,7 @@ import me.sunzheng.mana.download.engine.DownloadRepository
 import me.sunzheng.mana.download.engine.LocalPlaybackResolver
 import me.sunzheng.mana.download.storage.CompletedFileVerification
 import me.sunzheng.mana.download.storage.DownloadStorageManager
+import me.sunzheng.mana.home.bangumi.prefersJapaneseName
 import me.sunzheng.mana.ui.player.PlayerActions
 import me.sunzheng.mana.ui.player.PlayerEpisode
 import me.sunzheng.mana.ui.player.PlayerNode
@@ -81,6 +85,8 @@ import me.sunzheng.mana.ui.player.PlayerRoute
 import me.sunzheng.mana.ui.player.PlayerSource
 import me.sunzheng.mana.ui.player.PlayerSurfaceHost
 import me.sunzheng.mana.ui.player.PlayerViewModel
+import me.sunzheng.mana.ui.player.formatPlayerEpisodeTitle
+import me.sunzheng.mana.ui.player.resolvePlayerEpisodeName
 import me.sunzheng.mana.ui.theme.ManaTheme
 import me.sunzheng.mana.ui.theme.ThemeModeController
 import me.sunzheng.mana.utils.HostUtil
@@ -350,6 +356,13 @@ class VideoPlayerActivity @Inject constructor() :
     /** 已弹出历史观看进度跳转提示的剧集, 避免本地/在线双路径重复弹出. */
     private var watchProgressShownEpisodeId: UUID? = null
 
+    /** 是否已完成初始集定位，防止后续列表刷新把用户手动切走的剧集重置回初始集。 */
+    private var hasSelectedInitialEpisode = false
+
+    /** 当前正在观察的片源 LiveData 与观察者，切集时先摘除旧观察者避免重复回调。 */
+    private var activeVideoFilesLiveData: LiveData<Resource<List<VideoFileEntity>?>>? = null
+    private var activeVideoFilesObserver: Observer<Resource<List<VideoFileEntity>?>>? = null
+
     /** 换源时要保留的位置与播放态；位置在**真正换源的那一刻**现读。 */
     private data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
 
@@ -444,6 +457,11 @@ class VideoPlayerActivity @Inject constructor() :
         setIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        loadConfig()
+    }
+
     override fun onStart() {
         super.onStart()
         // 与迁移前一致：回到前台时若 surface 没有挂 controller 则重挂（小窗回正的关键点）。
@@ -529,10 +547,12 @@ class VideoPlayerActivity @Inject constructor() :
     // =====================================================================================
 
     override fun playEpisode(index: Int) {
-        if (index >= 0 && index != viewModel.position.value) {
-            viewModel.position.postValue(index)
-        }
-        playerViewModel.closePanel()
+        val adapter = episodeAdapter ?: return
+        if (index !in adapter.list.indices) return
+        val targetEpisodeId = episodeIdOf(adapter.list[index])
+        if (targetEpisodeId != null && targetEpisodeId == currentEpisodeId()) return
+        hasSelectedInitialEpisode = true
+        viewModel.position.value = index
     }
 
     override fun selectSource(index: Int) {
@@ -737,6 +757,7 @@ class VideoPlayerActivity @Inject constructor() :
     private fun loadConfig() {
         val preferences = PreferenceManager.getDefaultSharedPreferences(this)
         viewModel.isJaFirst = preferences.getBoolean(getString(Global.RES_JA_FIRST_BOOL), false)
+        playerViewModel.onJaFirstChanged(viewModel.isJaFirst)
         autoPlayEnabled = preferences.getBoolean(VideoPlayerConfig.PREF_KEY_AUTOPLAY, false)
     }
 
@@ -746,6 +767,7 @@ class VideoPlayerActivity @Inject constructor() :
      */
     private fun bindObservers() {
         hasAutoPlayed = false
+        hasSelectedInitialEpisode = false
 
         val bundle = intent.extras ?: Bundle()
         val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
@@ -807,96 +829,102 @@ class VideoPlayerActivity @Inject constructor() :
         viewModel.mediaDescritionLiveData.observe(this) { mediaDescriptionCompat ->
             updateSourceList(emptyList())
             val episodeId = episodeIdOf(mediaDescriptionCompat) ?: return@observe
-            viewModel.fetchVideoFiles(episodeId)
-                .observe(this) { result ->
-                    if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
-                        return@observe
+            activeVideoFilesObserver?.let { prev ->
+                activeVideoFilesLiveData?.removeObserver(prev)
+            }
+            val source = viewModel.fetchVideoFiles(episodeId)
+            val observer = Observer<Resource<List<VideoFileEntity>?>> { result ->
+                if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                    return@Observer
+                }
+                when (result.code) {
+                    Status.SUCCESS -> {
+                        val list = result.data.orEmpty()
+                        updateSourceList(list)
+                        val firstSource = list.firstOrNull()
+                        if (firstSource != null) {
+                            viewModel.videoFileLiveData.postValue(firstSource)
+                        } else {
+                            consumePendingFallbackOnUnavailable(episodeId)
+                        }
+                        lifecycleScope.launch {
+                            val progress = withContext(Dispatchers.IO) {
+                                viewModel.fetchWatchProgress(episodeId)
+                            }
+                            if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                                return@launch
+                            }
+                            if (progress != null) {
+                                viewModel.watchProgressLiveData?.value = progress
+                                if (progress.lastWatchPosition > 0f &&
+                                    watchProgressShownEpisodeId != episodeId
+                                ) {
+                                    watchProgressShownEpisodeId = episodeId
+                                    showWatchprogress(progress)
+                                }
+                                playbackStateManager?.updateWatchProgressEntity(progress)
+                            }
+                            ensureWatchProgressTracking(mediaDescriptionCompat, progress)
+                        }
                     }
-                    when (result.code) {
-                        Status.SUCCESS -> {
-                            val list = result.data.orEmpty()
+
+                    Status.ERROR -> {
+                        val cachedList = result.data.orEmpty()
+                        if (cachedList.isNotEmpty()) {
+                            updateSourceList(cachedList)
+                            val firstSource = cachedList.first()
+                            if (lastVideoFile?.episodeId != episodeId) {
+                                lastVideoFile = firstSource
+                            }
+                            val fallback = pendingLocalFallback?.takeIf { p ->
+                                p.episodeId == episodeId
+                            }
+                            if (fallback != null) {
+                                pendingLocalFallback = null
+                                if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                    navigateToFeedback(fallback.error)
+                                }
+                            }
+                        } else {
+                            consumePendingFallbackOnUnavailable(episodeId)
+                        }
+                        handleNetworkErrorToast(result.message)
+                    }
+
+                    Status.LOADING -> {
+                        val list = result.data.orEmpty()
+                        if (list.isNotEmpty()) {
                             updateSourceList(list)
-                            val firstSource = list.firstOrNull()
-                            if (firstSource != null) {
-                                viewModel.videoFileLiveData.postValue(firstSource)
-                            } else {
-                                consumePendingFallbackOnUnavailable(episodeId)
+                            val firstSource = list.first()
+                            if (lastVideoFile?.episodeId != episodeId) {
+                                lastVideoFile = firstSource
                             }
-                            lifecycleScope.launch {
-                                val progress = withContext(Dispatchers.IO) {
-                                    viewModel.fetchWatchProgress(episodeId)
-                                }
-                                if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
-                                    return@launch
-                                }
-                                if (progress != null) {
-                                    viewModel.watchProgressLiveData?.value = progress
-                                    if (progress.lastWatchPosition > 0f &&
-                                        watchProgressShownEpisodeId != episodeId
-                                    ) {
-                                        watchProgressShownEpisodeId = episodeId
-                                        showWatchprogress(progress)
-                                    }
-                                    playbackStateManager?.updateWatchProgressEntity(progress)
-                                }
-                                ensureWatchProgressTracking(mediaDescriptionCompat, progress)
+                            val fallback = pendingLocalFallback?.takeIf { p ->
+                                p.episodeId == episodeId
                             }
-                        }
-
-                        Status.ERROR -> {
-                            val cachedList = result.data.orEmpty()
-                            if (cachedList.isNotEmpty()) {
-                                updateSourceList(cachedList)
-                                val firstSource = cachedList.first()
-                                if (lastVideoFile?.episodeId != episodeId) {
-                                    lastVideoFile = firstSource
+                            if (fallback != null) {
+                                pendingLocalFallback = null
+                                if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                    navigateToFeedback(fallback.error)
                                 }
-                                val fallback = pendingLocalFallback?.takeIf { p ->
-                                    p.episodeId == episodeId
-                                }
-                                if (fallback != null) {
-                                    pendingLocalFallback = null
-                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
-                                        navigateToFeedback(fallback.error)
-                                    }
-                                }
-                            } else {
-                                consumePendingFallbackOnUnavailable(episodeId)
-                            }
-                            handleNetworkErrorToast(result.message)
-                        }
-
-                        Status.LOADING -> {
-                            val list = result.data.orEmpty()
-                            if (list.isNotEmpty()) {
-                                updateSourceList(list)
-                                val firstSource = list.first()
-                                if (lastVideoFile?.episodeId != episodeId) {
-                                    lastVideoFile = firstSource
-                                }
-                                val fallback = pendingLocalFallback?.takeIf { p ->
-                                    p.episodeId == episodeId
-                                }
-                                if (fallback != null) {
-                                    pendingLocalFallback = null
-                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
-                                        navigateToFeedback(fallback.error)
-                                    }
-                                } else if (!currentPlaybackIsLocal()) {
-                                    dataSourceFactory?.let { factory ->
-                                        firstSource.parseExtractorMediaSource(
-                                            viewModel.host,
-                                            factory
-                                        )
-                                    }
-                                    playerViewModel.onTitleChanged(
-                                        mediaDescriptionCompat.title?.toString()
+                            } else if (!currentPlaybackIsLocal()) {
+                                dataSourceFactory?.let { factory ->
+                                    firstSource.parseExtractorMediaSource(
+                                        viewModel.host,
+                                        factory
                                     )
                                 }
+                                playerViewModel.onTitleChanged(
+                                    formatEpisodeTitleForUi(mediaDescriptionCompat)
+                                )
                             }
                         }
                     }
                 }
+            }
+            activeVideoFilesLiveData = source
+            activeVideoFilesObserver = observer
+            source.observe(this, observer)
         }
 
         viewModel.position.observe(this) { position ->
@@ -904,9 +932,7 @@ class VideoPlayerActivity @Inject constructor() :
             val model = adapter.list.getOrNull(position) ?: return@observe
             // 当前集高亮随实际播放位置同步（TC-117）：列表已按 episodeNo 升序，position 与之一致。
             playerViewModel.onEpisodeIndexChanged(position)
-            val label =
-                if (viewModel.isJaFirst || TextUtils.isEmpty(model.title)) model.subtitle else model.title
-            playerViewModel.onTitleChanged(label?.toString())
+            playerViewModel.onTitleChanged(formatEpisodeTitleForUi(model))
             viewModel.mediaDescritionLiveData.postValue(model)
 
             // Update tracking when episode changes
@@ -920,23 +946,14 @@ class VideoPlayerActivity @Inject constructor() :
         val initEpisodeId = bundle.getString(KEY_EPISODE_ID_STR, "").toUUID()
         viewModel.fetchEpisodeList(viewModel.bangumiId.toUUID()).observe(this) { result ->
             when (result.code) {
-                Status.SUCCESS -> {
-                    result.data?.run {
-                        appendEpisode(result.data)
-                        if (viewModel.isPlaying.value != true) {
+                Status.SUCCESS, Status.LOADING -> {
+                    result.data?.let { items ->
+                        appendEpisode(items)
+                        if (!hasSelectedInitialEpisode) {
                             findPositionByEpisodeId(initEpisodeId)
                                 .takeIf { position -> position > -1 }
                                 ?.run { playItem(this) }
                         }
-                    }
-                }
-
-                Status.LOADING -> {
-                    result.data?.run {
-                        appendEpisode(result.data)
-                        findPositionByEpisodeId(initEpisodeId)
-                            .takeIf { position -> position > -1 }
-                            ?.run { playItem(this) }
                     }
                 }
 
@@ -1178,41 +1195,72 @@ class VideoPlayerActivity @Inject constructor() :
     // ---------------------------------------------------------------- 选集 / 片源
 
     private fun appendEpisode(items: List<MediaDescriptionCompat>) {
+        val activeEpisodeId = currentEpisodeId()
         val adapter = episodeAdapter
             ?: MediaDescriptionAdapter2(this, emptyList()).also { episodeAdapter = it }
         adapter.addAll(items)
         // TC-117：播放页选集按 episodeNo 升序（集号小的在上），不 reverse；
         // 封面数字仍是 `${count - position}`，由 publishEpisodes 投影。
         adapter.notifyDataSetChanged()
-        publishEpisodes()
+        val syncedIndex = if (hasSelectedInitialEpisode && activeEpisodeId != null) {
+            findPositionByEpisodeId(activeEpisodeId).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        publishEpisodes(syncedIndex ?: (viewModel.position.value ?: -1))
     }
 
     /** 把既有 `MediaDescriptionAdapter2` 的排序结果投影成 Compose 的只读列表。 */
-    private fun publishEpisodes() {
+    private fun publishEpisodes(currentIndex: Int = viewModel.position.value ?: -1) {
         val adapter = episodeAdapter ?: return
         val total = adapter.list.size
         val episodes = adapter.list.mapIndexed { index, item -> item.toPlayerEpisode(index, total) }
-        playerViewModel.onEpisodesLoaded(episodes, viewModel.position.value ?: -1)
+        playerViewModel.onEpisodesLoaded(episodes, currentIndex)
+    }
+
+    private fun MediaDescriptionCompat.rawEpisode(): EpisodeEntity? =
+        extras?.let { BundleCompat.getParcelable(it, "raw", EpisodeEntity::class.java) }
+
+    private fun formatEpisodeTitleForUi(description: MediaDescriptionCompat): String {
+        val rawEpisode = description.rawEpisode()
+        val episodeNo = rawEpisode?.episodeNo
+        val name = rawEpisode?.name ?: description.subtitle?.toString()
+        val nameCn = rawEpisode?.nameCn ?: description.title?.toString()
+        val locales = resources.configuration.locales
+        val appLanguage = if (locales.isEmpty) null else locales[0].language
+        val preferJapanese = prefersJapaneseName(appLanguage, viewModel.isJaFirst)
+        val episodeName = resolvePlayerEpisodeName(
+            name = name,
+            nameCn = nameCn,
+            preferJapanese = preferJapanese,
+            episodeNo = episodeNo,
+        )
+        return formatPlayerEpisodeTitle(episodeNo, episodeName)
     }
 
     private fun MediaDescriptionCompat.toPlayerEpisode(
         index: Int,
         total: Int
-    ): PlayerEpisode = PlayerEpisode(
-        index = index,
-        mediaId = mediaId.orEmpty(),
-        title = title?.toString(),
-        subtitle = subtitle?.toString(),
-        thumbnailUrl = iconUri?.toString(),
-        // 与旧 `MediaDescriptionAdapter2.getView` 的 `${count - position}` 同一口径。
-        displayNumber = total - index,
-    )
+    ): PlayerEpisode {
+        val rawEpisode = rawEpisode()
+        return PlayerEpisode(
+            index = index,
+            mediaId = mediaId.orEmpty(),
+            title = rawEpisode?.nameCn ?: title?.toString(),
+            subtitle = rawEpisode?.name ?: subtitle?.toString(),
+            thumbnailUrl = iconUri?.toString(),
+            // 与旧 `MediaDescriptionAdapter2.getView` 的 `${count - position}` 同一口径。
+            displayNumber = total - index,
+            episodeNo = rawEpisode?.episodeNo,
+        )
+    }
 
     private fun findPositionByEpisodeId(episodeId: UUID): Int =
         episodeAdapter?.list?.indexOfFirst { episodeId.toString() == it.mediaId } ?: -1
 
     private fun playItem(position: Int) {
         if (position < 0) return
+        hasSelectedInitialEpisode = true
         if (viewModel.position.value != position) {
             viewModel.position.postValue(position)
         }
@@ -1333,6 +1381,11 @@ class VideoPlayerActivity @Inject constructor() :
      */
     @SuppressLint("WrongThread")
     private fun releasePlayerSession() {
+        activeVideoFilesObserver?.let { prev ->
+            activeVideoFilesLiveData?.removeObserver(prev)
+        }
+        activeVideoFilesObserver = null
+        activeVideoFilesLiveData = null
         runCatching { unregisterReceiver(broadcastReceiver) }
         playbackStateManager?.release()
         playbackStateManager = null
@@ -1696,13 +1749,7 @@ class VideoPlayerActivity @Inject constructor() :
             if (description != null) {
                 if (episodeIdOf(currentMediaDescription) != episodeId) {
                     currentMediaDescription = description
-                    playerViewModel.onTitleChanged(
-                        if (viewModel.isJaFirst || TextUtils.isEmpty(description.title)) {
-                            description.subtitle?.toString()
-                        } else {
-                            description.title?.toString()
-                        }
-                    )
+                    playerViewModel.onTitleChanged(formatEpisodeTitleForUi(description))
                 }
                 if (viewModel.mediaDescritionLiveData.value == null) {
                     viewModel.mediaDescritionLiveData.value = description
@@ -2011,6 +2058,11 @@ class VideoPlayerActivity @Inject constructor() :
                 ) // L14
                 if (switch.positionMs > 0) p.seekTo(switch.positionMs)
                 p.playWhenReady = switch.playWhenReady
+            } else {
+                if (p.playbackState == Player.STATE_IDLE) {
+                    p.prepare()
+                }
+                p.playWhenReady = true
             }
             Log.d(
                 "VideoPlayer",
@@ -2048,7 +2100,7 @@ class VideoPlayerActivity @Inject constructor() :
                 "URI: ${RoutingResolver.normalizedCacheKey(uri.toString())}"
         )
         p.prepare()
-        if (switch != null) p.playWhenReady = switch.playWhenReady
+        p.playWhenReady = switch?.playWhenReady ?: true
         Log.d("VideoPlayer", "Player prepare() called, will trigger auto-play when ready")
         loadArtworkIfNeeded(uri, mediaDesc, p)
     }

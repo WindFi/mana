@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import me.sunzheng.mana.home.bangumi.prefersJapaneseName
 import me.sunzheng.mana.videoplayer.ProgressThrottle
 import javax.inject.Inject
 
@@ -24,6 +25,7 @@ data class PlayerEpisode(
     val subtitle: String?,
     val thumbnailUrl: String?,
     val displayNumber: Int,
+    val episodeNo: Int? = null,
 )
 
 /** 片源面板的一行。 */
@@ -75,6 +77,7 @@ data class PlayerUiState(
     val title: String = "",
     val episodes: List<PlayerEpisode> = emptyList(),
     val currentEpisodeIndex: Int = -1,
+    val jaFirst: Boolean = false,
     val sources: List<PlayerSource> = emptyList(),
     val nodes: List<PlayerNode> = emptyList(),
     val nodeLabel: String? = null,
@@ -151,6 +154,17 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         }
     }
 
+    /** 同步「日文优先」偏好，供播放器标题与选集面板按 MANA-36 规则解析名称。 */
+    fun onJaFirstChanged(jaFirst: Boolean) {
+        val current = _uiState.value
+        if (current.jaFirst == jaFirst) return
+        val episode = current.episodes.getOrNull(current.currentEpisodeIndex)
+        val updatedTitle = episode?.let {
+            resolveUiTitle(it, jaFirst, current.title)
+        } ?: current.title
+        _uiState.value = current.copy(jaFirst = jaFirst, title = updatedTitle)
+    }
+
     /** 选集列表变化（来自 `MediaDescriptionAdapter2` 的排序 / 去重结果）。 */
     fun onEpisodesLoaded(episodes: List<PlayerEpisode>, initialIndex: Int = -1) {
         val safeIndex = if (initialIndex in episodes.indices) initialIndex else -1
@@ -168,9 +182,26 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         val episode = current.episodes.getOrNull(index)
         _uiState.value = current.copy(
             currentEpisodeIndex = index,
-            title = episode?.let { it.title?.takeIf(String::isNotBlank) ?: it.subtitle }
+            title = episode?.let { resolveUiTitle(it, current.jaFirst, current.title) }
                 ?: current.title,
         )
+    }
+
+    private fun resolveUiTitle(
+        episode: PlayerEpisode,
+        jaFirst: Boolean,
+        fallbackTitle: String,
+    ): String {
+        val number = episode.episodeNo ?: return episode.title?.takeIf(String::isNotBlank)
+            ?: episode.subtitle
+            ?: fallbackTitle
+        val episodeName = resolvePlayerEpisodeName(
+            name = episode.subtitle,
+            nameCn = episode.title,
+            preferJapanese = prefersJapaneseName(appLanguage = null, jaFirst = jaFirst),
+            episodeNo = number,
+        )
+        return formatPlayerEpisodeTitle(number, episodeName)
     }
 
     /** 播放器状态变化；[positionMs] 为空表示本次只更新播放 / 缓冲态。 */
@@ -219,7 +250,9 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
     // ---------------------------------------------------------------- UI 交互
 
     fun selectEpisode(index: Int) {
-        if (index !in _uiState.value.episodes.indices) return
+        val current = _uiState.value
+        if (index !in current.episodes.indices) return
+        if (index == current.currentEpisodeIndex) return
         onEpisodeIndexChanged(index)
         _uiState.value = _uiState.value.copy(panel = PlayerPanel.NONE, controlsVisible = false)
         actions?.playEpisode(index)
@@ -356,4 +389,43 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         actions = null
         super.onCleared()
     }
+}
+
+/**
+ * 解析播放器集名称（沿用 MANA-36 口径）：
+ * - 按 [preferJapanese] 优先级选 `name` / `nameCn`，空白时相互回退；
+ * - 剔除仅重复「第 N 话 / 第 N 話」的占位值；两侧都无可用名称时返回空串。
+ */
+internal fun resolvePlayerEpisodeName(
+    name: String?,
+    nameCn: String?,
+    preferJapanese: Boolean,
+    episodeNo: Int?,
+): String {
+    val ja = name?.trim().orEmpty()
+    val cn = nameCn?.trim().orEmpty()
+    val numberZh = episodeNo?.let { "第${it}话" }
+    val numberJa = episodeNo?.let { "第${it}話" }
+    fun usable(candidate: String): Boolean {
+        if (candidate.isEmpty()) return false
+        val normalized = candidate.filterNot(Char::isWhitespace)
+        return normalized != numberZh && normalized != numberJa
+    }
+    val preferred = if (preferJapanese) ja else cn
+    val fallback = if (preferJapanese) cn else ja
+    return when {
+        usable(preferred) -> preferred
+        usable(fallback) -> fallback
+        else -> ""
+    }
+}
+
+/** 播放器左上角标题格式：`第{N}话:${episodeName}`；无名称时只显示 `第{N}话`。 */
+internal fun formatPlayerEpisodeTitle(
+    episodeNo: Int?,
+    episodeName: String,
+): String = when {
+    episodeNo == null -> episodeName
+    episodeName.isNotEmpty() -> "第${episodeNo}话:$episodeName"
+    else -> "第${episodeNo}话"
 }
