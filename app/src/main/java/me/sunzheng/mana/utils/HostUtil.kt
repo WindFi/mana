@@ -1,30 +1,45 @@
 package me.sunzheng.mana.utils
 
-import android.net.Uri
-import android.text.TextUtils
-import androidx.core.net.toUri
 import kotlin.math.roundToInt
 
 object HostUtil {
 
     const val IMAGEKIT = "https://ik.imagekit.io"
 
+    /**
+     * 绝对 url（带 scheme 与 authority，例如 `https://ik.imagekit.io/a.jpg`）直接返回；
+     * 相对路径则拼上 [host]。
+     *
+     * Q6：旧实现里的 `host!!` / `url!!` 会在空值上抛 NPE，这里改为空安全并保持既有语义：
+     * 空 url 只返回规范化后的 host，空 host 不抛异常。
+     */
     @JvmStatic
     fun makeUp(host: String? = null, url: String? = null): String {
-        var _host = if (host!!.endsWith("/"))
-            host.substring(0, host.length - 1)
-        else host
-        var uri = Uri.parse(url)
-        return if (!TextUtils.isEmpty(uri.host)) url!! else {
-//            host + url
-            (_host + url).toUri().toString()
+        val safeUrl = url.orEmpty()
+        val safeHost = host?.let {
+            if (it.endsWith("/")) it.substring(0, it.length - 1) else it
+        }.orEmpty()
+        if (safeUrl.isEmpty()) return safeHost
+        return if (ABSOLUTE_URL_WITH_AUTHORITY.containsMatchIn(safeUrl)) {
+            safeUrl
+        } else {
+            safeHost + safeUrl
         }
     }
 
     /**
+     * 与 Android `Uri.parse(url).host` 判定等价的纯 JVM 实现：以 `//authority` 开头（可带 scheme）即视为绝对 url。
+     *
+     * 用纯 Kotlin 实现是为了让 `makeUp` 的空值行为可以在 JVM 单测里直接验证（原实现依赖 framework）。
+     * 旧实现末尾的 `toUri().toString()` 对 `Uri.parse` 的原字符串是恒等变换，因此这里直接拼接不改变结果。
+     */
+    private val ABSOLUTE_URL_WITH_AUTHORITY =
+        Regex("^(?:[a-zA-Z][a-zA-Z0-9+.\\-]*:)?//[^/?#\\s]+")
+
+    /**
      * Appends an ImageKit transformation (`tr=w-..,h-..`) to [url] when it is hosted on ImageKit.
      *
-     * The returned url is used as the Glide model, so it also becomes the cache key: the same
+     * The returned url is used as the image loader model, so it also becomes the cache key: the same
      * asset requested at two different sizes is cached (and transformed by ImageKit) separately.
      *
      * @param width  target width in px, <= 0 when unknown.

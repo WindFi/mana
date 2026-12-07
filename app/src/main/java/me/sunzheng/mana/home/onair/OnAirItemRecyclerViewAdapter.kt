@@ -7,10 +7,9 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SortedList
 import androidx.recyclerview.widget.SortedListAdapterCallback
-import com.bumptech.glide.Glide
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
-import me.sunzheng.mana.core.net.v2.loadUrl
+import me.sunzheng.mana.ui.image.loadUrl
 import me.sunzheng.mana.databinding.ItemOnairfragmentBinding
 import me.sunzheng.mana.utils.ArrarysResourceUtils
 import me.sunzheng.mana.utils.HostUtil
@@ -66,13 +65,8 @@ class OnAirItemRecyclerViewAdapter(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { HostUtil.makeUp(host, it) }
 
-            if (coverImageUrl == null) {
-                // Nothing to load: cancel any pending Glide request and clear the view, otherwise a
-                // recycled holder would keep showing the previous item's cover.
-                Glide.with(holder.binding.itemAlbum).clear(holder.binding.itemAlbum)
-            } else {
-                holder.binding.itemAlbum.loadUrl(coverImageUrl, domainColor)
-            }
+            // A null cover url cancels any pending request and clears the recycled holder.
+            holder.binding.itemAlbum.loadUrl(coverImageUrl, domainColor)
 
             holder.binding.itemTitleTextview.text = LanguageSwitchUtils.switchLanguageToJa(
                 holder.binding.root.context,

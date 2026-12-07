@@ -1,0 +1,614 @@
+package me.sunzheng.mana.ui
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import me.sunzheng.mana.R
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.ui.navigation.ManaNavHost
+import me.sunzheng.mana.ui.navigation.ManaRoutes
+
+/** 三栏切换与统一顶栏的仪器测试锚点（`MainScaffoldTest` 使用）。 */
+object ShellTestTags {
+    const val TOP_BAR = "mana-shell-top-bar"
+    const val NAV_BAR = "mana-shell-nav-bar"
+    const val NAV_RAIL = "mana-shell-nav-rail"
+    const val CONTENT = "mana-shell-content"
+
+    /** 底部 / 侧边栏的一个入口（`home` / `favorites` / `profile`）。 */
+    fun navItem(route: String): String = "mana-shell-nav-item-$route"
+}
+
+/**
+ * 一级页需要避让的「有顶栏 / 底栏时」的内边距。
+ *
+ * 三栏与一级顶栏只在一级页显示；进入详情 / 搜索等二级页时它们会消失，但**内容区不跟着变**：
+ * 内容区始终整屏，一级页自己按这个内边距落位（见 [TabPage]）。
+ *
+ * 原因：共享元素 `bangumi-cover-{id}` 的起始 bounds 记在 `SharedTransitionLayout` 的坐标空间里，
+ * 一旦内容区在进入详情的第一帧因顶栏消失而整体上移，被记录到的起点就会比用户看到的封面位置
+ * 高出一个顶栏高度（真机录屏实测 ~144px），进入方向会「先跳一下再飞」，返回方向也会落在
+ * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
+ */
+internal val LocalShellTabInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
+
+/**
+ * M3 `TopAppBar` 展开态容器高度（壳层统一顶栏的内容高度；状态栏 inset 另加）。
+ *
+ * 页面栈已经移出 `Scaffold` 的 content 槽、叠在它之上，拿不到 Scaffold 当帧算出的 `innerPadding`，
+ * 所以首帧（实测高度还没上报）用「状态栏 + 本高度」兜底；首帧布局后 `onSizeChanged` 的实测值
+ * （含折叠态）立即接管，这里不再参与。
+ */
+private val ShellTopBarHeight = 64.dp
+
+/** M3 `NavigationBar` 容器高度（壳层底栏；导航栏 inset 另加）。同样只用作首帧兜底。 */
+private val ShellBottomBarHeight = 80.dp
+
+/**
+ * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
+ */
+internal enum class ShellTab(
+    val route: String,
+    @StringRes val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+) {
+    Home(
+        route = ManaRoutes.HOME,
+        labelRes = R.string.compose_shell_tab_home,
+        selectedIcon = ShellIcons.HomeFilled,
+        unselectedIcon = ShellIcons.HomeOutlined,
+    ),
+    Favorites(
+        route = ManaRoutes.FAVORITES,
+        labelRes = R.string.title_activity_favorites,
+        selectedIcon = ShellIcons.FavoriteFilled,
+        unselectedIcon = ShellIcons.FavoriteOutlined,
+    ),
+    Profile(
+        route = ManaRoutes.PROFILE,
+        labelRes = R.string.compose_shell_tab_profile,
+        selectedIcon = ShellIcons.PersonFilled,
+        unselectedIcon = ShellIcons.PersonOutlined,
+    ),
+}
+
+/**
+ * 壳层 chrome（三栏顶栏 / 底栏）是否参与组合 —— **不是**「是否显示」。
+ *
+ * 壳层栏画在 `NavHost` 页面栈**之下**（见 [MainScaffold]），本身始终不透明、没有自己的显隐动画：
+ * 二级页（详情 / 搜索）是全屏不透明页，它的进入 / 退场 300ms `fadeOut` 带着整页 alpha 盖住 / 揭开
+ * 下面的「一级页 chrome + 内容」，两者同乘一条曲线。因此这里只需要回答一个组合问题：**一级页可见期间
+ * chrome 必须留在组合里**。
+ *
+ * - [currentRoute] 已是一级页：回退首帧就成立（`currentBackStackEntry` 在 pop 一开始就切回一级页）；
+ * - 一级页仍留在 [visibleRoutes]（`NavController.visibleEntries`）：进入二级页的 300ms 淡入期间来源
+ *   一级页还在里面，chrome 不能提前拆掉，否则来源页顶部会露出没有品牌色的空带；
+ * - 二级页成为唯一可见条目后 chrome 退出组合：此时它已被不透明页面完全盖住、肉眼不可见，
+ *   退出组合同时避免留下「看不见却能点到」的栏。
+ *
+ * [tabRoutes] 显式传入只为让纯 JVM 单测不触碰 [ShellTab]（它持有 `ImageVector`）。
+ */
+internal fun shouldComposeShellChrome(
+    currentRoute: String?,
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): Boolean {
+    if (currentRoute != null && tabRoutes.contains(currentRoute)) return true
+    return visibleRoutes.any { route -> route != null && tabRoutes.contains(route) }
+}
+
+/**
+ * 转场期间壳层栏**内容**应显示的一级页路由（标题 / 搜索 / 底栏选中态都据此派生）。
+ *
+ * 进入二级页的 300ms 淡入期间 `currentRoute` 已经是二级页，但壳层栏仍留在组合里、由二级页的 alpha
+ * 慢慢盖住 —— 此时栏内容必须继续显示**来源一级页**，否则标题会回落成 app 名（"Mana"）、搜索图标消失、
+ * 底栏三项全部未选中，进入方向肉眼可见。返回方向 `currentRoute` 已是一级页，两者等价。
+ *
+ * 取值顺序与 [shouldComposeShellChrome] 同源：当前路由是一级页就用它，否则取可见返回栈里仍在场的
+ * 一级页（进入转场中即来源页）。
+ */
+internal fun shellChromeTabRoute(
+    currentRoute: String?,
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): String? {
+    if (currentRoute != null && tabRoutes.contains(currentRoute)) return currentRoute
+    return visibleRoutes.firstOrNull { route -> route != null && tabRoutes.contains(route) }
+}
+
+/**
+ * 转场期间壳层栏是否可接收点击（「点击穿透」的唯一闸门）。
+ *
+ * 壳层栏在二级页转场期间仍画在页面栈**之下**（可见但正被页面逐渐盖住）；此时若它的可点区域保持
+ * 可交互，点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有可见返回栈里**没有**二级页时
+ * 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
+ *
+ * `null` 路由（NavGraph / 门控图条目）不算二级页；门控页（`login` / `host`）本身不是一级页，仍会
+ * 让闸门关闭。抽成纯函数以便 JVM 单测覆盖（[shellChromeTabRoute] 同款口径）。
+ */
+internal fun shellChromeInteractive(
+    visibleRoutes: List<String?>,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): Boolean = visibleRoutes.none { route -> route != null && route !in tabRoutes }
+
+/**
+ * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
+ *
+ * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
+ *   不随页面变化（架构 7.3）；
+ * - 切栏用 `popUpTo(当前栏){inclusive, saveState}` + `restoreState` + `launchSingleTop`：把当前栏
+ *   自己也弹掉，任一时刻可见返回栈只剩一条一级页条目，返回不跨栏、直接交系统退出（TC-024 / TC-125）；
+ *   各栏滚动位置与筛选 / 分页状态按自身路由保存 / 恢复（架构 7.2 / TC-021 / TC-034）。
+ * - **层级**：壳层顶栏 / 底栏在 `Scaffold` 里，页面栈是它在根 `Box` 里的**兄弟节点**、声明在它之后，
+ *   因此整层永远画在壳层栏之上（不依赖 Scaffold 槽位的绘制顺序）。二级页是全屏不透明页，进入 / 退场时
+ *   会盖住 / 揭开壳层栏；回退时首页「顶栏 + 内容 + 底栏」作为一层，被详情自己的 300ms `fadeOut`
+ *   同比例揭示，不会出现「栏先出来盖在详情上」的混合帧。
+ * - 门控路由（`login` / `host`）没有一级页在返回栈里，壳层栏不参与组合。
+ *
+ * [navHostContent] 默认就是 [ManaNavHost]；仪器测试注入一个只注册三条路由的假 NavHost，
+ * 从而只验证壳本身的行为（三栏切换、回退栈保存恢复、顶栏不变）。
+ */
+@Composable
+fun MainScaffold(
+    navController: NavHostController,
+    startRoute: String = ManaRoutes.HOME,
+    navHostContent: @Composable (NavHostController) -> Unit = { controller ->
+        ManaNavHost(navController = controller, startRoute = startRoute)
+    },
+) {
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: startRoute
+    val selectedTab = ShellTab.entries.firstOrNull { it.route == currentRoute }
+    val showChrome = selectedTab != null
+    // 壳层栏在页面栈之下的**组合**条件（与「何时显示」无关）：只要还有一级页可见就留在组合里，
+    // 二级页完全覆盖后才拆掉。竖屏靠它在回退首帧就把 chrome 铺在详情之下。
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
+    val tabRoutes = remember { ShellTab.entries.map { it.route } }
+    val visibleRoutes = remember(visibleEntries) { visibleEntries.map { it.destination.route } }
+    val composeChrome = shouldComposeShellChrome(currentRoute, visibleRoutes, tabRoutes)
+    // 栏内容按「可见的一级页」派生：进入二级页的 300ms 淡入期间 currentRoute 已是详情，但栏还画在
+    // 页面栈之下被逐渐盖住，标题 / 搜索 / 底栏选中态必须继续显示来源栏（见 [shellChromeTabRoute]）。
+    val chromeTab = shellChromeTabRoute(currentRoute, visibleRoutes, tabRoutes)
+        ?.let { route -> ShellTab.entries.firstOrNull { it.route == route } }
+    // 壳层栏在二级页转场期间仍画在页面栈之下（可见但正被页面盖住）：此时它的可点区域若保持可交互，
+    // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
+    // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
+    val chromeInteractive = shellChromeInteractive(visibleRoutes, tabRoutes)
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
+    // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
+    // 一级页时顶栏就会保持收起。只在「gate → 一级页」时复位展开，不改变 tab 互切 / 详情返回
+    // 时既有的顶栏状态（MANA-31）。
+    var previousRoute by remember { mutableStateOf(currentRoute) }
+    LaunchedEffect(currentRoute) {
+        val cameFromGate =
+            previousRoute == ManaRoutes.LOGIN || previousRoute == ManaRoutes.HOST
+        if (selectedTab != null && cameFromGate) {
+            scrollBehavior.state.heightOffset = 0f
+        }
+        previousRoute = currentRoute
+    }
+    val context = LocalContext.current
+    val tabViewModelOwner = remember(context) { context.findHostActivity() }
+    val density = LocalDensity.current
+    // 顶栏 / 底栏的**实测**高度：栏参与组合时逐帧上报；二级页完全覆盖、栏退出组合后不再上报，
+    // 记录值保持为最后一次的尺寸，一级页（含正在退出的来源页）据此避让，
+    // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
+    // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
+    // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
+    var topInset by remember { mutableStateOf(0.dp) }
+    var bottomInset by remember { mutableStateOf(0.dp) }
+
+    fun navigateToTab(route: String) {
+        if (ShellTab.entries.none { it.route == route }) return
+        val fromRoute = navController.currentDestination?.route ?: return
+        if (route == fromRoute) return
+        navController.navigate(route) {
+            // 把当前一级栏自己也弹掉（inclusive）并保存它的状态，使任一时刻可见返回栈只剩目标栏一条：
+            // 系统按键返回与手势返回都由 Navigation 判为「无可弹条目」→ 交系统退出（TC-024 / TC-125），
+            // 不再退回上一栏。状态以「被弹掉的栏」自己的 route 为键存档，回到该栏时 restoreState
+            // 按目标 route 命中，所以滚动位置 / 筛选 / 分页仍保留（TC-021 / TC-034）。
+            popUpTo(fromRoute) {
+                inclusive = true
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    // 页面栈放在 Scaffold 之外的独立图层，拿不到 Scaffold 当帧的 innerPadding：首帧用 M3 组件
+    // 展开高度 + 系统栏 inset 兜底，首帧布局后 onSizeChanged 的实测值（含折叠态）立即接管。
+    val statusBarInsets = WindowInsets.statusBars
+    val navBarInsets = WindowInsets.navigationBars
+    val expandedTopInset = with(density) { statusBarInsets.getTop(this).toDp() } + ShellTopBarHeight
+    val expandedBottomInset =
+        with(density) { navBarInsets.getBottom(this).toDp() } + ShellBottomBarHeight
+
+    // 根 Box 让壳层（Scaffold）与页面栈成为**并列的两个子节点**：页面栈在 Scaffold 之后声明，
+    // 永远绘制 / 命中在 Scaffold 之上 —— 不依赖 Scaffold 槽位的绘制顺序（`zIndex` 放在槽里实测不生效）。
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                // 只有当前是一级页时才把滚动交给顶栏收起：二级页（详情 / 搜索）的滚动不应折叠
+                // 被它盖住的一级页顶栏，否则返回时顶栏会停在折叠高度、标题 / 搜索不恢复。
+                if (showChrome) {
+                    Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
+        val isWide = maxWidth >= 600.dp
+        // 竖屏：壳层栏按「是否还须留在页面栈之下」组合（回退 / 进入二级页的整段转场都在，由二级页的
+        // 300ms alpha 一起揭示、一起盖住）。宽屏：Rail 会在二级页出现时改变内容区宽度，二级页全屏覆盖
+        // 的层级前提不成立，保持原口径（随当前路由瞬时显隐），不影响手机竖屏路径。
+        val shellChrome = if (isWide) showChrome else composeChrome
+        // 一级页自己避让「有栏时」的内边距：取栏的实测值（折叠态逐帧更新），实测值尚未产生时用
+        // 展开高度兜底。内容区始终整屏，共享元素起点 / 返回落点不受栏显隐影响（见 TabPage）。
+        val tabInsets = PaddingValues(
+            top = if (topInset > 0.dp) topInset else expandedTopInset,
+            bottom = when {
+                isWide -> 0.dp
+                bottomInset > 0.dp -> bottomInset
+                else -> expandedBottomInset
+            },
+        )
+
+        // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
+        // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不承载页面、也就不消费 contentPadding ——
+        // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
+        @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                if (shellChrome) {
+                    ManaBrandTopAppBar(
+                        title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
+                        modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                        primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        if (chromeInteractive) {
+                                            navController.navigate(ManaRoutes.searchRoute())
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = ShellIcons.Search,
+                                        contentDescription = stringResource(
+                                            R.string.action_search
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        scrollBehavior = scrollBehavior,
+                        // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
+                        onSizeChanged = { topInset = with(density) { it.height.toDp() } },
+                    )
+                }
+            },
+            bottomBar = {
+                if (shellChrome && !isWide) {
+                    NavigationBar(
+                        modifier = Modifier
+                            .testTag(ShellTestTags.NAV_BAR)
+                            .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
+                    ) {
+                        ShellTab.entries.forEach { tab ->
+                            val selected = tab.route == chromeTab?.route
+                            NavigationBarItem(
+                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                                selected = selected,
+                                // 二级页转场期间栏仍画在页面栈之下（可见但正被页面盖住），
+                                // 此时点它不应切栏（见 chromeInteractive）。
+                                onClick = { if (chromeInteractive && !selected) navigateToTab(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) {
+                                            tab.selectedIcon
+                                        } else {
+                                            tab.unselectedIcon
+                                        },
+                                        contentDescription = null,
+                                    )
+                                },
+                                label = { Text(text = stringResource(tab.labelRes)) },
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
+            // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不再承载任何页面。
+        }
+
+        // (2) 页面栈：显式叠在 Scaffold 之上。Box 子节点按声明顺序绘制，Row 在 Scaffold 之后声明，
+        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
+        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (showChrome && isWide) {
+                NavigationRail(
+                    modifier = Modifier
+                        .padding(top = tabInsets.calculateTopPadding())
+                        .testTag(ShellTestTags.NAV_RAIL),
+                ) {
+                    ShellTab.entries.forEach { tab ->
+                        val selected = tab.route == chromeTab?.route
+                        NavigationRailItem(
+                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                            selected = selected,
+                            onClick = {
+                                if (chromeInteractive && !selected) navigateToTab(tab.route)
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) {
+                                        tab.selectedIcon
+                                    } else {
+                                        tab.unselectedIcon
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(text = stringResource(tab.labelRes)) },
+                        )
+                    }
+                }
+            }
+            Box(
+                // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+                // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+                // 两条「有栏时」的内边距留给下层真实的顶栏 / 底栏。
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag(ShellTestTags.CONTENT),
+            ) {
+                CompositionLocalProvider(
+                    LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                    LocalTabCurrentRoute provides currentRoute,
+                    LocalShellTabInsets provides tabInsets,
+                    // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
+                    // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
+                    // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
+                    // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                ) {
+                    navHostContent(navController)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 底部三栏的图标。
+ *
+ * material3 1.5 不再把 `material-icons-core` 传递进来，而 `material-icons-extended` 体积过大且
+ * 不在本单允许的依赖变更范围内，因此这几枚图标由 `svg2vectors` 从 Material Symbols 的 24dp 源 SVG
+ * 生成后内联到本文件（源 SVG：`ic_shell_*.svg`）。
+ */
+internal object ShellIcons {
+
+    val HomeFilled: ImageVector by lazy {
+        shellIcon("Shell.Home") {
+            moveTo(10f, 20f)
+            verticalLineToRelative(-6f)
+            horizontalLineToRelative(4f)
+            verticalLineToRelative(6f)
+            horizontalLineToRelative(5f)
+            verticalLineToRelative(-8f)
+            horizontalLineToRelative(3f)
+            lineTo(12f, 3f)
+            lineTo(2f, 12f)
+            horizontalLineToRelative(3f)
+            verticalLineToRelative(8f)
+            close()
+        }
+    }
+
+    val HomeOutlined: ImageVector by lazy {
+        shellIcon("Shell.HomeOutlined") {
+            moveTo(12f, 5.69f)
+            lineToRelative(5f, 4.5f)
+            verticalLineTo(18f)
+            horizontalLineToRelative(-2f)
+            verticalLineToRelative(-6f)
+            horizontalLineTo(9f)
+            verticalLineToRelative(6f)
+            horizontalLineTo(7f)
+            verticalLineToRelative(-7.81f)
+            lineToRelative(5f, -4.5f)
+            moveTo(12f, 3f)
+            lineTo(2f, 12f)
+            horizontalLineToRelative(3f)
+            verticalLineToRelative(8f)
+            horizontalLineToRelative(6f)
+            verticalLineToRelative(-6f)
+            horizontalLineToRelative(2f)
+            verticalLineToRelative(6f)
+            horizontalLineToRelative(6f)
+            verticalLineToRelative(-8f)
+            horizontalLineToRelative(3f)
+            lineTo(12f, 3f)
+            close()
+        }
+    }
+
+    val FavoriteFilled: ImageVector by lazy {
+        shellIcon("Shell.Favorite") {
+            moveTo(12f, 21.35f)
+            lineToRelative(-1.45f, -1.32f)
+            curveTo(5.4f, 15.36f, 2f, 12.28f, 2f, 8.5f)
+            curveTo(2f, 5.42f, 4.42f, 3f, 7.5f, 3f)
+            curveToRelative(1.74f, 0f, 3.41f, 0.81f, 4.5f, 2.09f)
+            curveTo(13.09f, 3.81f, 14.76f, 3f, 16.5f, 3f)
+            curveTo(19.58f, 3f, 22f, 5.42f, 22f, 8.5f)
+            curveToRelative(0f, 3.78f, -3.4f, 6.86f, -8.55f, 11.54f)
+            lineTo(12f, 21.35f)
+            close()
+        }
+    }
+
+    val FavoriteOutlined: ImageVector by lazy {
+        shellIcon("Shell.FavoriteBorder") {
+            moveTo(16.5f, 3f)
+            curveToRelative(-1.74f, 0f, -3.41f, 0.81f, -4.5f, 2.09f)
+            curveTo(10.91f, 3.81f, 9.24f, 3f, 7.5f, 3f)
+            curveTo(4.42f, 3f, 2f, 5.42f, 2f, 8.5f)
+            curveToRelative(0f, 3.78f, 3.4f, 6.86f, 8.55f, 11.54f)
+            lineTo(12f, 21.35f)
+            lineToRelative(1.45f, -1.32f)
+            curveTo(18.6f, 15.36f, 22f, 12.28f, 22f, 8.5f)
+            curveTo(22f, 5.42f, 19.58f, 3f, 16.5f, 3f)
+            close()
+            moveToRelative(-4.4f, 15.55f)
+            lineToRelative(-0.1f, 0.1f)
+            lineToRelative(-0.1f, -0.1f)
+            curveTo(7.14f, 14.24f, 4f, 11.39f, 4f, 8.5f)
+            curveTo(4f, 6.5f, 5.5f, 5f, 7.5f, 5f)
+            curveToRelative(1.54f, 0f, 3.04f, 0.99f, 3.57f, 2.36f)
+            horizontalLineToRelative(1.87f)
+            curveTo(13.46f, 5.99f, 14.96f, 5f, 16.5f, 5f)
+            curveToRelative(2f, 0f, 3.5f, 1.5f, 3.5f, 3.5f)
+            curveToRelative(0f, 2.89f, -3.14f, 5.74f, -7.9f, 10.05f)
+            close()
+        }
+    }
+
+    val PersonFilled: ImageVector by lazy {
+        shellIcon("Shell.Person") {
+            moveTo(12f, 12f)
+            curveToRelative(2.21f, 0f, 4f, -1.79f, 4f, -4f)
+            reflectiveCurveToRelative(-1.79f, -4f, -4f, -4f)
+            reflectiveCurveToRelative(-4f, 1.79f, -4f, 4f)
+            reflectiveCurveToRelative(1.79f, 4f, 4f, 4f)
+            close()
+            moveToRelative(0f, 2f)
+            curveToRelative(-2.67f, 0f, -8f, 1.34f, -8f, 4f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(16f)
+            verticalLineToRelative(-2f)
+            curveToRelative(0f, -2.66f, -5.33f, -4f, -8f, -4f)
+            close()
+        }
+    }
+
+    val PersonOutlined: ImageVector by lazy {
+        shellIcon("Shell.PersonOutline") {
+            moveTo(12f, 5.9f)
+            curveToRelative(1.16f, 0f, 2.1f, 0.94f, 2.1f, 2.1f)
+            reflectiveCurveToRelative(-0.94f, 2.1f, -2.1f, 2.1f)
+            reflectiveCurveTo(9.9f, 9.16f, 9.9f, 8f)
+            reflectiveCurveToRelative(0.94f, -2.1f, 2.1f, -2.1f)
+            moveToRelative(0f, 9f)
+            curveToRelative(2.97f, 0f, 6.1f, 1.46f, 6.1f, 2.1f)
+            verticalLineToRelative(1.1f)
+            horizontalLineTo(5.9f)
+            verticalLineTo(17f)
+            curveToRelative(0f, -0.64f, 3.13f, -2.1f, 6.1f, -2.1f)
+            moveTo(12f, 4f)
+            curveTo(9.79f, 4f, 8f, 5.79f, 8f, 8f)
+            reflectiveCurveToRelative(1.79f, 4f, 4f, 4f)
+            reflectiveCurveToRelative(4f, -1.79f, 4f, -4f)
+            reflectiveCurveToRelative(-1.79f, -4f, -4f, -4f)
+            close()
+            moveToRelative(0f, 9f)
+            curveToRelative(-2.67f, 0f, -8f, 1.34f, -8f, 4f)
+            verticalLineToRelative(3f)
+            horizontalLineToRelative(16f)
+            verticalLineToRelative(-3f)
+            curveToRelative(0f, -2.66f, -5.33f, -4f, -8f, -4f)
+            close()
+        }
+    }
+
+    val Search: ImageVector by lazy {
+        shellIcon("Shell.Search") {
+            moveTo(15.5f, 14f)
+            horizontalLineToRelative(-0.79f)
+            lineToRelative(-0.28f, -0.27f)
+            curveTo(15.41f, 12.59f, 16f, 11.11f, 16f, 9.5f)
+            curveTo(16f, 5.91f, 13.09f, 3f, 9.5f, 3f)
+            reflectiveCurveTo(3f, 5.91f, 3f, 9.5f)
+            reflectiveCurveTo(5.91f, 16f, 9.5f, 16f)
+            curveToRelative(1.61f, 0f, 3.09f, -0.59f, 4.23f, -1.57f)
+            lineToRelative(0.27f, 0.28f)
+            verticalLineToRelative(0.79f)
+            lineToRelative(5f, 4.99f)
+            lineTo(20.49f, 19f)
+            lineToRelative(-4.99f, -5f)
+            close()
+            moveToRelative(-6f, 0f)
+            curveTo(7.01f, 14f, 5f, 11.99f, 5f, 9.5f)
+            reflectiveCurveTo(7.01f, 5f, 9.5f, 5f)
+            reflectiveCurveTo(14f, 7.01f, 14f, 9.5f)
+            reflectiveCurveTo(11.99f, 14f, 9.5f, 14f)
+            close()
+        }
+    }
+
+    private fun shellIcon(name: String, pathBuilder: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.Black), pathBuilder = pathBuilder)
+        }.build()
+}

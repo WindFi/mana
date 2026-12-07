@@ -375,13 +375,46 @@ class FloatingMiniPlayerController(
     }
 
     private fun togglePlayPause() {
-        if (rawPlayer.playbackState == Player.STATE_ENDED) {
-            rawPlayer.seekTo(0L)
-            rawPlayer.play()
-        } else if (rawPlayer.isPlaying || rawPlayer.playWhenReady) {
-            rawPlayer.pause()
-        } else {
-            rawPlayer.play()
+        val playbackState = runCatching { rawPlayer.playbackState }.getOrDefault(Player.STATE_IDLE)
+        val itemCount = runCatching { rawPlayer.mediaItemCount }.getOrDefault(0)
+        val playWhenReady = runCatching { rawPlayer.playWhenReady }.getOrDefault(false)
+        Log.d(
+            TAG,
+            "togglePlayPause state=$playbackState playWhenReady=$playWhenReady items=$itemCount"
+        )
+        when {
+            playbackState == Player.STATE_ENDED -> {
+                runCatching {
+                    rawPlayer.seekTo(0L)
+                    rawPlayer.play()
+                }
+            }
+
+            // 系统把服务 started 状态停掉后 controller 仍 connected，但 ExoPlayer 会 IDLE；
+            // 只调 play() 是空操作，必须先 seek 回断点 + prepare（MANA-38 真机证据）。
+            playbackState == Player.STATE_IDLE && itemCount > 0 -> {
+                val positionMs = runCatching { rawPlayer.currentPosition }
+                    .getOrDefault(0L)
+                    .coerceAtLeast(0L)
+                Log.d(TAG, "recover IDLE player positionMs=$positionMs; seek + prepare + play")
+                runCatching {
+                    if (positionMs > 0L) rawPlayer.seekTo(positionMs)
+                    rawPlayer.prepare()
+                    rawPlayer.play()
+                }.onFailure { error ->
+                    Log.e(TAG, "recover IDLE player failed", error)
+                }
+            }
+
+            playbackState == Player.STATE_IDLE -> {
+                Log.w(TAG, "cannot resume: IDLE player has no media item")
+            }
+
+            playWhenReady || runCatching { rawPlayer.isPlaying }.getOrDefault(false) -> {
+                runCatching { rawPlayer.pause() }
+            }
+
+            else -> runCatching { rawPlayer.play() }
         }
         controlsVisible = true
         updateKeepScreenOnFlag()

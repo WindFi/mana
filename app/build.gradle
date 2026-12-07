@@ -1,3 +1,14 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // Kotlin 2.x 起 Compose 编译器随 Kotlin 版本发布，版本必须与 kotlin_version 一致
+        classpath "org.jetbrains.kotlin:compose-compiler-gradle-plugin:${rootProject.ext.versions.kotlin_version}"
+    }
+}
+
 plugins {
     id 'com.android.application'
     id 'kotlin-android'
@@ -6,6 +17,9 @@ plugins {
     id 'dagger.hilt.android.plugin'
     id 'androidx.navigation.safeargs.kotlin'
 }
+
+// 与 kotlin_version 同版本（见上面的 buildscript classpath）；Kotlin 2.x 的 Compose 编译器是独立插件
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 android {
     signingConfigs {
         release {
@@ -37,8 +51,10 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
-    dataBinding {
-        enabled = true
+    buildFeatures {
+        // ViewBinding 承接旧 XML 页面（MANA-20），Compose 继续作为新页面宿主
+        viewBinding = true
+        compose = true
     }
     kotlinOptions {
         jvmTarget = '17'
@@ -61,6 +77,19 @@ dependencies {
     // 进程启动挂载点（account 用它在进程启动时注册账号变更监听，避免 utils 反向依赖 account）
     implementation 'androidx.startup:startup-runtime:1.1.1'
 
+    // Compose 底座（MANA-13 T1）：BOM 统一 ui/foundation 版本，material3 按 Q4 锁死 alpha 版本
+    implementation platform(deps.compose.bom)
+    implementation deps.compose.ui
+    implementation deps.compose.material3
+    implementation deps.compose.icons_extended
+    implementation deps.compose.activity
+    implementation deps.compose.navigation
+    implementation deps.compose.lifecycle_runtime
+    implementation deps.compose.lifecycle_viewmodel
+    // 图片底座（Q7）：Coil 3，复用既有 OkHttp / Cookie 栈
+    implementation deps.coil.compose
+    implementation deps.coil.network_okhttp
+
     implementation 'com.google.android.material:material:1.13.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
     implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.9.4'
@@ -75,6 +104,8 @@ dependencies {
 
     implementation "com.google.dagger:hilt-android:2.57.2"
     kapt "com.google.dagger:hilt-android-compiler:2.57.2"
+    // Compose 侧 Hilt 注入（MANA-13 T2）：hiltViewModel() 的路由级 ViewModelStoreOwner 支持
+    implementation 'androidx.hilt:hilt-navigation-compose:1.3.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
 
     implementation "androidx.recyclerview:recyclerview:1.4.0"
@@ -91,10 +122,6 @@ dependencies {
     implementation deps.retrofit.gson
     implementation deps.retrofit.mock
     implementation deps.okhttp_logging_interceptor
-    implementation deps.glide
-    implementation 'com.github.bumptech.glide:recyclerview-integration:4.14.2'
-
-    kapt deps.glide_processor
 
     implementation deps.common3
     implementation deps.okhttp_urlconnection
@@ -124,9 +151,16 @@ dependencies {
 
     androidTestImplementation deps.room.testing
     androidTestImplementation "androidx.arch.core:core-testing:2.2.0"
-    androidTestImplementation "androidx.test.ext:junit:1.1.5"
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.0-alpha01'
-    androidTestImplementation 'androidx.test:runner:1.6.0-alpha02'
-    androidTestImplementation 'androidx.test:rules:1.6.0-alpha01'
+    // AndroidX Test 3.7.0 / 1.7.0 线：API 36 移除了 InputManager.getInstance()，
+    // espresso-core 3.6.0-alpha01 在 Espresso.onIdle 里反射该方法会抛 NoSuchMethodException；
+    // 3.7.0 起改为 Context.getSystemService(InputManager.class)。四件套对齐同一 release train。
+    androidTestImplementation "androidx.test.ext:junit:1.3.0"
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test:rules:1.7.0'
+    // Compose 仪器测试（MANA-13 T2）：MainScaffoldTest 依赖 ui-test-junit4 与 test-manifest
+    androidTestImplementation platform(deps.compose.bom)
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 
 }

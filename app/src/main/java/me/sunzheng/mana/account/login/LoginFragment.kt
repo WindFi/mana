@@ -27,9 +27,8 @@ import me.sunzheng.mana.utils.PreferenceManager
  */
 class LoginFragment : Fragment() {
     lateinit var sharedPreferences: SharedPreferences
-    val binding: FragmentLoginBinding by lazy {
-        FragmentLoginBinding.inflate(layoutInflater)
-    }
+    private var _binding: FragmentLoginBinding? = null
+    private val binding: FragmentLoginBinding get() = _binding!!
     val viewModel by activityViewModels<AccountViewModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,6 +42,7 @@ class LoginFragment : Fragment() {
         inflater: LayoutInflater, container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        _binding = FragmentLoginBinding.inflate(layoutInflater)
         binding.button1.setOnClickListener {
             try {
                 val inputManager =
@@ -81,6 +81,11 @@ class LoginFragment : Fragment() {
             false
         )
         return binding.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binding = null
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {

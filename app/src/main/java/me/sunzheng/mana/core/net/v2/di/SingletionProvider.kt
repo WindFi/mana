@@ -226,7 +226,7 @@ object SingletionProvider {
             .addNetworkInterceptor(HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY))
             .addInterceptor { chain ->
                 var request = chain.request()
-                var headers = request.headers()
+                var headers = request.headers
                 var s = headers["User-Agent"]
                 if (TextUtils.isEmpty(s)) {
                     s = userAgent

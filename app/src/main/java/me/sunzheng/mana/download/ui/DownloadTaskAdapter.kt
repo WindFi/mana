@@ -12,18 +12,18 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import me.sunzheng.mana.R
-import me.sunzheng.mana.core.net.v2.loadUrl
+import me.sunzheng.mana.ui.image.loadUrl
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.utils.LanguageSwitchUtils
 import me.sunzheng.mana.utils.PreferenceManager
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * 下载管理列表(T6).
  *
  * 进度变化用 [PAYLOAD_PROGRESS] 局部刷新(只更新状态文案/大小/圆形进度按钮),
- * 避免每次进度回调都重新加载封面对 Glide 造成抖动.
+ * 避免每次进度回调都重新加载封面对图片库造成抖动.
  */
 class DownloadTaskAdapter(
     private val onToggle: (DownloadTaskEntity) -> Unit,
@@ -169,7 +169,7 @@ class DownloadTaskAdapter(
     private fun resolveCoverUrl(rawUrl: String?, host: String): String? {
         val url = rawUrl?.trim().orEmpty()
         if (url.isEmpty()) return null
-        if (HttpUrl.parse(url) != null) return url
+        if (url.toHttpUrlOrNull() != null) return url
         val base = host.trim()
         if (base.isEmpty()) return null
         return base.trimEnd('/') + "/" + url.trimStart('/')

@@ -6,37 +6,32 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.media.AudioManager.STREAM_MUSIC
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.support.v4.media.MediaDescriptionCompat
-import android.text.TextUtils
 import android.util.Log
-import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.animation.AnimationUtils
-import android.widget.AdapterView.OnItemClickListener
-import android.widget.ArrayAdapter
-import android.widget.ListView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.annotation.OptIn
-import androidx.annotation.WorkerThread
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.graphics.drawable.DrawerArrowDrawable
+import androidx.core.net.toUri
+import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.isVisible
-import androidx.fragment.app.Fragment
-import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
-import androidx.core.net.toUri
-import androidx.core.util.PatternsCompat
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -48,15 +43,20 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
-import java.io.File
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.Status
-import me.sunzheng.mana.download.db.DownloadTaskEntity
+import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.core.net.v2.database.VideoFileEntity
 import me.sunzheng.mana.core.net.v2.database.WatchProgressEntity
@@ -72,11 +72,24 @@ import me.sunzheng.mana.core.net.v2.routing.RoutingPreferences
 import me.sunzheng.mana.core.net.v2.routing.RoutingResolver
 import me.sunzheng.mana.core.net.v2.showToast
 import me.sunzheng.mana.core.net.v2.toUUID
-import me.sunzheng.mana.databinding.FragmentVideoPlayerBinding
+import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.engine.DownloadRepository
 import me.sunzheng.mana.download.engine.LocalPlaybackResolver
 import me.sunzheng.mana.download.storage.CompletedFileVerification
 import me.sunzheng.mana.download.storage.DownloadStorageManager
+import me.sunzheng.mana.home.bangumi.prefersJapaneseName
+import me.sunzheng.mana.ui.player.PlayerActions
+import me.sunzheng.mana.ui.player.PlayerEpisode
+import me.sunzheng.mana.ui.player.PlayerNode
+import me.sunzheng.mana.ui.player.PlayerPanel
+import me.sunzheng.mana.ui.player.PlayerRoute
+import me.sunzheng.mana.ui.player.PlayerSource
+import me.sunzheng.mana.ui.player.PlayerSurfaceHost
+import me.sunzheng.mana.ui.player.PlayerViewModel
+import me.sunzheng.mana.ui.player.formatPlayerEpisodeTitle
+import me.sunzheng.mana.ui.player.resolvePlayerEpisodeName
+import me.sunzheng.mana.ui.theme.ManaTheme
+import me.sunzheng.mana.ui.theme.ThemeModeController
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager.Global
 import me.sunzheng.mana.videoplayer.GestureActionListener
@@ -87,7 +100,6 @@ import me.sunzheng.mana.videoplayer.NodeAdapter
 import me.sunzheng.mana.videoplayer.NodeItem
 import me.sunzheng.mana.videoplayer.PlaybackRoutingManager
 import me.sunzheng.mana.videoplayer.PlaybackStateManager
-import me.sunzheng.mana.videoplayer.PlayerController
 import me.sunzheng.mana.videoplayer.StallDetector
 import me.sunzheng.mana.videoplayer.VideoPlaybackService
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
@@ -98,15 +110,39 @@ import me.sunzheng.mana.videoplayer.floating.DefaultFloatingWindowPreferences
 import me.sunzheng.mana.videoplayer.floating.FloatingWindowPreferences
 import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
 import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
+import me.sunzheng.mana.videoplayer.gesture.GestureMath
+import java.io.File
 import java.util.Formatter
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Named
 
+/**
+ * 播放页唯一宿主（架构 4.1：`player` 不是 `ManaNavHost` 路由）。
+ *
+ * T5 的迁移边界：
+ * - **宿主改为 Compose**：`setContent { ManaTheme { PlayerRoute(...) } }`，控制条 / 选集 /
+ *   片源 / 节点面板 / 手势浮层全部由 `ui/player` 包渲染；
+ * - **播放引擎不搬家**：media3 会话、前台服务绑定、节点路由、本地优先播放、观看进度、
+ *   小窗交接都留在本 Activity，只把「读 View」换成「写 [PlayerViewModel] UiState」；
+ * - **surface 时序零变化**：`PlayerView` 由 Compose 提供，但 `player` 的 set / clear
+ *   仍与迁移前完全同点（连接服务后 / onStart 重挂 / 允许后台小窗时 onStop 置空），
+ *   见 [onSurfaceAttached] / [onHostPreStop] 与架构 12 节；
+ * - **`videoplayer/floating` 11 个文件零改动**：只适配其回调契约（`FloatingSurfaceGatePlayer`
+ *   的 surface 所有权闸门依赖上述时序）。
+ *
+ * 生命周期对应关系（旧 `VideoPlayerFragment` → 本 Activity）：
+ * `onCreateView/onViewCreated` → `onCreate`（`bindObservers()` + `setup()`）；
+ * `onDestroyView` → [releasePlayerSession]；`onHostPreStop` 由 [onStop] 调用。
+ */
 @OptIn(UnstableApi::class)
 @AndroidEntryPoint
-class VideoPlayerActivity @Inject constructor() : AppCompatActivity() {
+class VideoPlayerActivity @Inject constructor() :
+    AppCompatActivity(),
+    PlayerSurfaceHost,
+    PlayerActions {
+
     companion object {
         @JvmStatic
         val KEY_POSITION_INT = VideoPlayerConfig.KEY_POSITION_INT
@@ -117,91 +153,35 @@ class VideoPlayerActivity @Inject constructor() : AppCompatActivity() {
         @JvmStatic
         val KEY_EPISODE_ID_STR = VideoPlayerConfig.KEY_EPISODE_ID_STR
 
+        /** 进度轮询间隔：与 UiState 的 200ms 节流同一口径，最多每 200ms 进一次 Composition。 */
+        private const val PROGRESS_TICK_MS = 200L
+
+        /** MANA-38 回退版现场诊断日志。 */
+        private const val TAG = "VideoPlayerActivity"
+
+        /** FR-6 故障转移触发类型。 */
+        const val KIND_STALL = "stall"
+        const val KIND_ERROR = "error"
+
         fun newInstance(
             context: Context,
             bangumiId: UUID,
             episodeId: UUID,
             position: Int
-        ) =
-            Bundle()
-                .apply {
-                    putInt(KEY_POSITION_INT, position)
-                    putString(KEY_EPISODE_ID_STR, episodeId.toString())
-                    putString(KEY_BANGUMI_ID_STR, bangumiId.toString())
-                }.let {
-                    Intent(context, VideoPlayerActivity::class.java).apply {
-                        putExtras(it)
-                    }
+        ) = Bundle()
+            .apply {
+                putInt(KEY_POSITION_INT, position)
+                putString(KEY_EPISODE_ID_STR, episodeId.toString())
+                putString(KEY_BANGUMI_ID_STR, bangumiId.toString())
+            }.let {
+                Intent(context, VideoPlayerActivity::class.java).apply {
+                    putExtras(it)
                 }
+            }
     }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val initialArgs = savedInstanceState?.getBundle("args") ?: intent?.extras
-        if (!hasValidSessionUuids(initialArgs)) {
-            Log.w("VideoPlayerActivity", "Missing or invalid session UUID extras, finishing safely")
-            finish()
-            return
-        }
-        setContentView(R.layout.activity_video_player)
-        if (Build.VERSION.SDK_INT >= 26 && resources.configuration.isScreenWideColorGamut) {
-            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
-        }
-        supportFragmentManager.beginTransaction()
-            .replace(
-                R.id.fragment_container,
-                VideoPlayerFragment().apply { arguments = initialArgs }
-            )
-            .commit()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-    }
-
-    override fun onStop() {
-        val playerFragment =
-            supportFragmentManager.findFragmentById(R.id.fragment_container) as? VideoPlayerFragment
-        playerFragment?.onHostPreStop(
-            hostFinishing = isFinishing,
-            hostChangingConfigurations = isChangingConfigurations
-        )
-        super.onStop()
-    }
-
-    override fun finish() {
-        AppBackgroundTracker.onPlayerSessionFinishing()
-        super.finish()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        if (!isChangingConfigurations) {
-            AppBackgroundTracker.requestPlayerSessionRelease()
-            val stopIntent = Intent(this, VideoPlaybackService::class.java)
-            stopIntent.action = VideoPlaybackService.ACTION_STOP
-            stopService(stopIntent)
-        }
-    }
-
-    private fun hasValidSessionUuids(args: Bundle?): Boolean {
-        if (args == null) {
-            return false
-        }
-        val bangumiId = args.getString(KEY_BANGUMI_ID_STR)
-        val episodeId = args.getString(KEY_EPISODE_ID_STR)
-        return PlaybackSessionSnapshot.isValidUuid(bangumiId) &&
-            PlaybackSessionSnapshot.isValidUuid(episodeId)
-    }
-}
-
-@UnstableApi
-@AndroidEntryPoint
-class VideoPlayerFragment : Fragment() {
 
     @Inject
-    lateinit var database: me.sunzheng.mana.core.net.v2.database.AppDatabase
+    lateinit var database: AppDatabase
 
     @Inject
     lateinit var routingDataSource: RoutingDataSource
@@ -219,88 +199,54 @@ class VideoPlayerFragment : Fragment() {
     @Named("downloadIo")
     lateinit var downloadIoDispatcher: CoroutineDispatcher
 
-    companion object {
+    @Inject
+    lateinit var themeModeController: ThemeModeController
 
-        @JvmStatic
-        val KEY_POSITION_INT = "${VideoPlayerActivity::class.simpleName}_position"
+    /** 数据 / 路由层的既有 ViewModel（T5 只补 IO 调度器与进度节流，不重写其职责）。 */
+    val viewModel by viewModels<VideoPlayerVideoModel>()
 
-        @JvmStatic
-        val KEY_BANGUMI_ID_STR = "${VideoPlayerActivity::class.simpleName}_bangumiId"
+    /** 播放页表现层状态机（T5 新增）。 */
+    val playerViewModel by viewModels<PlayerViewModel>()
 
-        @JvmStatic
-        val KEY_EPISODE_ID_STR = VideoPlayerConfig.KEY_EPISODE_ID_STR
+    /** Compose 提供的视频表面；只在 [onSurfaceAttached] 之后非空。 */
+    private var playerView: PlayerView? = null
 
-        @JvmStatic
-        val AUTOSAVE_INTERVAL_MILLION = VideoPlayerConfig.AUTOSAVE_INTERVAL_MS
+    /** 选集数据源：保留既有 `MediaDescriptionAdapter2` 的排序 / 去重语义，不再渲染 ListView。 */
+    private var episodeAdapter: MediaDescriptionAdapter2? = null
 
-        @JvmStatic
-        val MESSAGE_DEFAULT_WHAT_INT = VideoPlayerConfig.MESSAGE_WATCH_PROGRESS
+    /** 当前片源列表（顺序与旧 `sourceList` 一致）。 */
+    private var sourceItems: List<VideoFileEntity> = emptyList()
 
-        /** FR-6 故障转移触发类型。 */
-        const val KIND_STALL = "stall"
-        const val KIND_ERROR = "error"
-        fun newInstance(
-            context: Context,
-            bangumiId: UUID,
-            episodeId: UUID,
-            position: Int
-        ) =
-            Bundle()
-                .apply {
-                    putInt(KEY_POSITION_INT, position)
-                    putString(KEY_EPISODE_ID_STR, episodeId.toString())
-                    putString(KEY_BANGUMI_ID_STR, bangumiId.toString())
-                }.let {
-                    Intent(context, VideoPlayerActivity::class.java).apply {
-                        putExtras(it)
-                    }
-                }
-    }
+    /** 节点入口是否可用（FR-1 能力探测结果）。 */
+    private var nodeSupported = false
 
-    lateinit var binding: FragmentVideoPlayerBinding
+    /** 进度轮询任务；onStop 取消，避免后台空转。 */
+    private var progressTicker: Job? = null
+
+    /** ticker 读死 controller 失败时只记一次，避免 200ms 刷屏（CR-02）。 */
+    private var progressTickReadFailedLogged: Boolean = false
+    private var tempCache: SimpleCache? = null
+    private var dataSourceFactory: DataSource.Factory? = null
 
     private val floatingWindowPreferences: FloatingWindowPreferences by lazy {
-        DefaultFloatingWindowPreferences(requireContext().applicationContext)
+        DefaultFloatingWindowPreferences(applicationContext)
     }
 
     private val overlayPermissionChecker: OverlayPermissionChecker by lazy {
-        AndroidOverlayPermissionHelper(requireContext().applicationContext)
+        AndroidOverlayPermissionHelper(applicationContext)
     }
 
-    /**
-     * Media session manager for connecting to VideoPlaybackService.
-     */
     private val mediaSessionManager: MediaSessionManager by lazy {
-        MediaSessionManager(requireContext())
+        MediaSessionManager(this)
     }
 
-    /**
-     * MediaController from service. This is the only way to access the player.
-     * Player is managed entirely by VideoPlaybackService.
-     */
-    private var mediaController: Player? = null
+    /** MediaController from service. This is the only way to access the player. */
+    private var mediaController: MediaController? = null
 
-
-    /**
-     * Temporary cache for dataSourceFactory.
-     * Must be released in onDestroyView to avoid SimpleCache conflicts when Fragment is recreated.
-     */
-    private var tempCache: SimpleCache? = null
-
-    /**
-     * Data source factory - needed for parsing media items before they're set on the player.
-     * Note: Uses a different cache directory to avoid SimpleCache conflicts with the service's PlayerController.
-     * The service's PlayerController uses externalCacheDir/mediaCache, this uses cacheDir/temp_mediaCache.
-     * In the future, this could be provided by the service or a shared factory instance.
-     */
-    private var dataSourceFactory: DataSource.Factory? = null
-
-    /**
-     * 播放节点路由编排（FR-1/3/4/5/6）。会话级状态（排除集、故障转移预算）都在它内部，只留内存。
-     */
+    /** 播放节点路由编排（FR-1/3/4/5/6）。会话级状态（排除集、故障转移预算）都在它内部。 */
     private val routingManager: PlaybackRoutingManager by lazy {
         PlaybackRoutingManager(
-            context = requireContext(),
+            context = this,
             dataSource = routingDataSource,
             preferences = routingPreferences,
             host = viewModel.host,
@@ -311,7 +257,7 @@ class VideoPlayerFragment : Fragment() {
     /** 长加载判定（FR-6）。 */
     private var stallDetector: StallDetector? = null
 
-    /** 节点列表适配器（FR-2）。 */
+    /** 节点列表适配器（FR-2）：继续复用其分组 / 置灰 / 当前标记语义，视图由 Compose 渲染。 */
     private var nodeAdapter: NodeAdapter? = null
 
     /** 当前播放资源的 canonical URL（= HostUtil.makeUp 的结果）。 */
@@ -321,7 +267,7 @@ class VideoPlayerFragment : Fragment() {
     private var currentMediaDescription: MediaDescriptionCompat? = null
 
     /** 已加载的封面地址，切节点时复用，避免封面丢失。 */
-    private var currentArtworkUri: android.net.Uri? = null
+    private var currentArtworkUri: Uri? = null
 
     /**
      * 待生效的手动切源（需求方 2026-10-12 调整 FR-4）：偏好立刻写，但**正在看画面时不打断**，
@@ -345,7 +291,7 @@ class VideoPlayerFragment : Fragment() {
 
     // ------------------------- T7: 本地优先播放与双阶段回退 -------------------------
 
-    /** 会话级本地回退黑名单(绑定当前 Fragment 生命周期, 支持 file:// 与 content:// 双协议). */
+    /** 会话级本地回退黑名单(绑定当前宿主生命周期, 支持 file:// 与 content:// 双协议). */
     private val localPlaybackResolver: LocalPlaybackResolver by lazy {
         LocalPlaybackResolver(
             taskLookup = { episodeId -> downloadRepository.findTask(episodeId) },
@@ -354,12 +300,9 @@ class VideoPlayerFragment : Fragment() {
             onInvalidated = { episodeId, verification ->
                 val deleted = verification is CompletedFileVerification.DeletedExternally
                 downloadRepository.onLocalFileExternallyInvalidated(episodeId, deleted)
-                val hostActivity = activity
-                if (hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
-                    hostActivity.runOnUiThread {
-                        if (isAdded && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
-                            hostActivity.showToast(R.string.download_fallback_to_online)
-                        }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showToast(R.string.download_fallback_to_online)
                     }
                 }
             }
@@ -382,7 +325,7 @@ class VideoPlayerFragment : Fragment() {
     private var localProbeToken = 0
 
     /** controller 尚未连接时缓存本地起播 Uri. */
-    private var pendingLocalPlayback: android.net.Uri? = null
+    private var pendingLocalPlayback: Uri? = null
 
     /** controller 尚未连接时缓存本地起播的保位状态(如多源切回本地). */
     private var pendingLocalSwitchState: SwitchState? = null
@@ -396,6 +339,12 @@ class VideoPlayerFragment : Fragment() {
     /** 最近一次拿到的在线视频源, 供本地播放失败时回退使用. */
     private var lastVideoFile: VideoFileEntity? = null
 
+    /** 最近一次真正生效的播放地址；player 被置 IDLE 且媒体项丢失时用于恢复。 */
+    private var lastPlaybackUri: Uri? = null
+
+    /** 最近一次播放进度；IDLE 恢复时作为 prepare 的起点。 */
+    private var lastKnownPositionMs: Long = 0L
+
     /** 用户是否从片源列表主动切源(主动切源才允许放弃本地播放或切回本地). */
     private var manualSourceSwitchRequested = false
 
@@ -408,8 +357,18 @@ class VideoPlayerFragment : Fragment() {
     /** 已弹出历史观看进度跳转提示的剧集, 避免本地/在线双路径重复弹出. */
     private var watchProgressShownEpisodeId: UUID? = null
 
-    /** 换源时要保留的位置与播放态；位置在**真正换源的那一刻**现读。 */
-    private data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
+    /** 是否已完成初始集定位，防止后续列表刷新把用户手动切走的剧集重置回初始集。 */
+    private var hasSelectedInitialEpisode = false
+
+    /** 当前正在观察的片源 LiveData 与观察者，切集时先摘除旧观察者避免重复回调。 */
+    private var activeVideoFilesLiveData: LiveData<Resource<List<VideoFileEntity>?>>? = null
+    private var activeVideoFilesObserver: Observer<Resource<List<VideoFileEntity>?>>? = null
+
+    /** 用户点选选集起播的一次性意图（CR-01），消费后即清空，避免源刷新拉起已暂停播放。 */
+    private val episodeClickAutoPlayTracker = EpisodeClickAutoPlayTracker()
+
+    /** 最近一次因空源或错误而终止的 `fetchVideoFiles` 集 ID，用于本地探测 miss 后清理点击意图。 */
+    private var videoFilesFetchTerminalEpisodeId: UUID? = null
 
     private data class PendingLocalFallback(
         val episodeId: UUID,
@@ -425,471 +384,358 @@ class VideoPlayerFragment : Fragment() {
         val selectedLabel: String
     )
 
-    /**
-     * Playback state manager for tracking watch progress and auto-save.
-     * Will be initialized after service connection.
-     */
+    /** Playback state manager for tracking watch progress and auto-save. */
     private var playbackStateManager: PlaybackStateManager? = null
 
-    /**
-     * Gesture handler for brightness, volume, and seek controls.
-     * Will be initialized after service connection.
-     */
+    /** Gesture handler for brightness, volume, and seek controls. */
     private var gestureHandler: GestureHandler? = null
 
-    val isAutoPlay: Boolean by lazy {
-        PreferenceManager.getDefaultSharedPreferences(requireContext())
-            .getBoolean(VideoPlayerConfig.PREF_KEY_AUTOPLAY, false)
+    /** Auto-play setting snapshot. */
+    private var autoPlayEnabled: Boolean = false
+
+    /** 返回键：面板展开时先收面板，否则交给系统 finish。 */
+    private val backCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            if (playerViewModel.handleBack()) return
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+        }
     }
-    val broadcastReceiver = object : BroadcastReceiver() {
+
+    private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             intent?.run {
                 when (action) {
                     AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
-                        // Pause playback when headphones are disconnected or audio output changes
-                        // Audio focus is managed by VideoPlaybackService
                         mediaController?.let { p ->
                             if (p.isPlaying) {
                                 p.pause()
                             }
                         }
                     }
-
-                    // ConnectivityManager.CONNECTIVITY_ACTION is deprecated in API 28+
-                    // Use NetworkCallback instead if network state monitoring is needed
-                    // For now, removed as it's not actively used
                 }
             }
         }
     }
-    val audioManager: AudioManager by lazy {
-        requireContext().getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private val audioManager: AudioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
-    val viewModel by activityViewModels<VideoPlayerVideoModel>()
-    val onBackPressedCallback: OnBackPressedCallback by lazy {
-        object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                onBackPressed()
+    // =====================================================================================
+    // 生命周期：旧 Fragment 的 onCreateView / onViewCreated / onDestroyView 在这里合流
+    // =====================================================================================
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val initialArgs = savedInstanceState?.getBundle("args") ?: intent?.extras
+        if (!hasValidSessionUuids(initialArgs)) {
+            Log.w("VideoPlayerActivity", "Missing or invalid session UUID extras, finishing safely")
+            finish()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 26 && resources.configuration.isScreenWideColorGamut) {
+            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+        }
+        playerViewModel.actions = this
+        setContent {
+            ManaTheme(controller = themeModeController) {
+                PlayerRoute(
+                    viewModel = playerViewModel,
+                    surfaceHost = this@VideoPlayerActivity,
+                    onBack = { onBackPressedDispatcher.onBackPressed() },
+                )
             }
         }
-    }
-    // MediaSession is now managed by VideoPlaybackService
-    // No need for local MediaSession here
-
-    override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
-    ): View {
-        binding = FragmentVideoPlayerBinding.inflate(inflater)
-        return binding.root
-    }
-
-    @SuppressLint("ResourceType")
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-
-        binding.player.keepScreenOn = true
-
-        // Reset auto-play flag on view creation (allows auto-play after configuration changes)
-        hasAutoPlayed = false
-
-        // Initialize dataSourceFactory early to avoid lazy initialization issues
+        onBackPressedDispatcher.addCallback(this, backCallback)
         initializeDataSourceFactory()
-
-        // Connect to playback service
         connectToService()
-
         setup()
         loadConfig()
-        binding.sourceList.adapter = ArrayAdapter<VideoFileEntity>(
-            requireContext(),
-            R.layout.item_source_listview,
-            R.id.title
+        bindObservers()
+        enterImmersiveMode()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadConfig()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val locales = newConfig.locales
+        val language = if (locales.isEmpty) null else locales[0].language
+        playerViewModel.onAppLanguageChanged(language)
+        currentMediaDescription?.let { desc ->
+            playerViewModel.onTitleChanged(formatEpisodeTitleForUi(desc))
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 与迁移前一致：回到前台时若 surface 没有挂 controller 则重挂（小窗回正的关键点）。
+        mediaController?.let { controller ->
+            playerView?.let { view ->
+                if (view.player !== controller) {
+                    view.player = controller
+                }
+            }
+        }
+        startProgressTicker()
+    }
+
+    override fun onStop() {
+        captureLastKnownPlaybackState()
+        // 顺序与迁移前 Activity.onStop → Fragment.onHostPreStop 完全一致：先释放 surface，再落进度 / 暂停。
+        onHostPreStop(
+            hostFinishing = isFinishing,
+            hostChangingConfigurations = isChangingConfigurations
         )
-        // Observe mediaDescription to prepare metadata before setting MediaItem
-        viewModel.mediaDescritionLiveData.observe(viewLifecycleOwner) { mediaDescriptionCompat ->
-            currentMediaDescription = mediaDescriptionCompat
-            val episodeId = episodeIdOf(mediaDescriptionCompat)
-            reportActiveSessionSnapshot(
-                bangumiId = viewModel.bangumiId,
-                episodeId = episodeId?.toString(),
-                position = viewModel.position.value ?: 0
-            )
-            if (episodeId != null && episodeId != probedEpisodeId) {
-                probedEpisodeId = episodeId
-                tryPlayLocal(episodeId, mediaDescriptionCompat)
+        stopProgressTicker()
+        runCatching { playbackStateManager?.saveNow() }
+        if (!isBackgroundPlaybackEnabled()) {
+            val controller = mediaController
+            if (controller != null && controller.isConnected) {
+                runCatching { controller.playWhenReady = false }
             }
         }
+        super.onStop()
+    }
 
-        viewModel.videoFileLiveData.observe(viewLifecycleOwner) { videoFile ->
-            lastVideoFile = videoFile
-            val isManualSwitch = manualSourceSwitchRequested
-            manualSourceSwitchRequested = false
-            if (isManualSwitch) {
-                handleManualSourceSwitch(videoFile)
-                return@observe
-            }
-            val targetEpisodeId = videoFile.episodeId ?: currentEpisodeId()
-            val fallback = pendingLocalFallback?.takeIf {
-                targetEpisodeId == null || it.episodeId == targetEpisodeId
-            }
-            if (fallback != null) {
-                pendingLocalFallback = null
-                if (!startOnlinePlayback(videoFile, fallback.switchState)) {
-                    navigateToFeedback(fallback.error)
-                }
-                return@observe
-            }
-            if (localProbePending) {
-                // 本地优先探测尚未结束: 先缓存在线起播, 等探针结果再决定是否执行
-                deferredOnlineStart = { startOnlinePlayback(videoFile) }
-                return@observe
-            }
-            startOnlinePlayback(videoFile)
+    override fun finish() {
+        AppBackgroundTracker.onPlayerSessionFinishing()
+        super.finish()
+    }
+
+    override fun onDestroy() {
+        releasePlayerSession()
+        if (!isChangingConfigurations) {
+            AppBackgroundTracker.requestPlayerSessionRelease()
+            val stopIntent = Intent(this, VideoPlaybackService::class.java)
+            stopIntent.action = VideoPlaybackService.ACTION_STOP
+            stopService(stopIntent)
         }
-        var bundle = savedInstanceState?.getBundle("args") ?: requireArguments()
-        // Get bangumiId from bundle (will be updated from episodeEntity when episode loads)
-        val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
-        val initialEpisodeIdRaw = bundle.getString(KEY_EPISODE_ID_STR, "")
-        val initialPosition = bundle.getInt(KEY_POSITION_INT, 0)
-        viewModel.bangumiId = initialBangumiId
-        reportActiveSessionSnapshot(initialBangumiId, initialEpisodeIdRaw, initialPosition)
-        // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
-        val initialEpisodeId: UUID? = initialEpisodeIdRaw
-            ?.takeIf { it.isNotBlank() }
-            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-        initialEpisodeId?.let { episodeId ->
-            probedEpisodeId = episodeId
-            tryPlayLocal(episodeId, null)
-        }
-        viewModel.mediaDescritionLiveData.observe(viewLifecycleOwner) { mediaDescriptionCompat ->
-            (binding.sourceList.adapter as ArrayAdapter<VideoFileEntity>).clear()
-            binding.toolbar.menu.findItem(R.id.action_source)?.isVisible = false
-            val episodeId = episodeIdOf(mediaDescriptionCompat) ?: return@observe
-            viewModel.fetchVideoFiles(episodeId)
-                .observe(viewLifecycleOwner) {
-                    if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
-                        return@observe
-                    }
-                    when (it.code) {
-                        Status.SUCCESS -> {
-                            val list = it.data.orEmpty()
-                            updateSourceList(list)
-                            val firstSource = list.firstOrNull()
-                            if (firstSource != null) {
-                                viewModel.videoFileLiveData.postValue(firstSource)
-                            } else {
-                                consumePendingFallbackOnUnavailable(episodeId)
-                            }
-                            viewLifecycleOwner.lifecycleScope.launch {
-                                val progress = withContext(Dispatchers.IO) {
-                                    viewModel.fetchWatchProgress(episodeId)
-                                }
-                                if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
-                                    return@launch
-                                }
-                                if (progress != null) {
-                                    viewModel.watchProgressLiveData?.value = progress
-                                    if (progress.lastWatchPosition > 0f &&
-                                        watchProgressShownEpisodeId != episodeId
-                                    ) {
-                                        watchProgressShownEpisodeId = episodeId
-                                        showWatchprogress(progress)
-                                    }
-                                    playbackStateManager?.updateWatchProgressEntity(progress)
-                                }
-                                ensureWatchProgressTracking(mediaDescriptionCompat, progress)
-                            }
-                        }
+        // CR-01：actions 反向持有宿主 Activity，且 ViewModel 跨配置变更存活；销毁时先断开，
+        // 避免已销毁的 Activity 留在 ViewModel 上（新实例会在 onCreate 重新注入）。
+        playerViewModel.actions = null
+        super.onDestroy()
+    }
 
-                        Status.ERROR -> {
-                            val cachedList = it.data.orEmpty()
-                            if (cachedList.isNotEmpty()) {
-                                updateSourceList(cachedList)
-                                val firstSource = cachedList.first()
-                                if (lastVideoFile?.episodeId != episodeId) {
-                                    lastVideoFile = firstSource
-                                }
-                                val fallback = pendingLocalFallback?.takeIf { p ->
-                                    p.episodeId == episodeId
-                                }
-                                if (fallback != null) {
-                                    pendingLocalFallback = null
-                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
-                                        navigateToFeedback(fallback.error)
-                                    }
-                                }
-                            } else {
-                                consumePendingFallbackOnUnavailable(episodeId)
-                            }
-                            handleNetworkErrorToast(it?.message)
-                        }
+    // =====================================================================================
+    // PlayerSurfaceHost：Compose 只提供 View，set / clear player 仍在本类
+    // =====================================================================================
 
-                        Status.LOADING -> {
-                            val list = it.data.orEmpty()
-                            if (list.isNotEmpty()) {
-                                updateSourceList(list)
-                                val firstSource = list.first()
-                                if (lastVideoFile?.episodeId != episodeId) {
-                                    lastVideoFile = firstSource
-                                }
-                                val fallback = pendingLocalFallback?.takeIf { p ->
-                                    p.episodeId == episodeId
-                                }
-                                if (fallback != null) {
-                                    pendingLocalFallback = null
-                                    if (!startOnlinePlayback(firstSource, fallback.switchState)) {
-                                        navigateToFeedback(fallback.error)
-                                    }
-                                } else if (!currentPlaybackIsLocal()) {
-                                    dataSourceFactory?.let { factory ->
-                                        firstSource.parseExtractorMediaSource(
-                                            viewModel.host,
-                                            factory
-                                        )
-                                    }?.run {
-                                        mediaController?.prepare()
-                                        binding.toolbar.title = mediaDescriptionCompat.title
-                                        binding.player.hideController()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-        }
-        viewModel.position.observe(viewLifecycleOwner) { position ->
-            binding.listviewEpisode.adapter?.run {
-                var model = this.getItem(position) as MediaDescriptionCompat
-                var label =
-                    if (viewModel.isJaFirst || TextUtils.isEmpty(model.title)) model.subtitle else model.title
-                binding.toolbar.title = label
-                binding.listviewEpisode
-                viewModel.mediaDescritionLiveData.postValue(model)
-
-                // Update tracking when episode changes
-                val episodeId = episodeIdOf(model)
-                reportActiveSessionSnapshot(viewModel.bangumiId, episodeId?.toString(), position)
-                val progress = viewModel.watchProgressLiveData?.value
-                    ?.takeIf { episodeId != null && it.episodeId == episodeId }
-                ensureWatchProgressTracking(model, progress)
+    override fun onSurfaceAttached(view: PlayerView) {
+        playerView = view
+        // 若 controller 已就绪（配置变更 / 返回前台重建视图），立刻挂上，等价于旧 onStart 的重挂。
+        mediaController?.let { controller ->
+            if (view.player !== controller) {
+                view.player = controller
             }
         }
-        binding.player.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener {
-            binding.appbarlayout.isVisible = it == View.VISIBLE
-        })
-        binding.player.controllerHideOnTouch = true
-        binding.player.controllerAutoShow = true
-        binding.player.controllerShowTimeoutMs =
-            VideoPlayerConfig.CONTROLLER_AUTO_SHOW_TIMEOUT_MS.toInt()
-        binding.player.showController()
-//==================================== init?====================================
-        binding.listviewEpisode.onItemClickListener =
-            OnItemClickListener { parent, view, position, id ->
-                parent?.run {
-                    if (viewModel.position.value != position) {
-                        viewModel.position.postValue(position)
-                    }
-                    viewModel.isListShowing.postValue(false)
-                    hideViewWithAnimation(this)
-                }
-            }
-        val initEpisodeId = bundle.getString(KEY_EPISODE_ID_STR, "").toUUID()
-        viewModel.fetchEpisodeList(viewModel.bangumiId.toUUID()).observe(viewLifecycleOwner) {
-            when (it.code) {
-                Status.SUCCESS -> {
-                    it.data?.run {
-                        appendEpisode(it.data)
-                        if (viewModel.isPlaying.value != true) {
-                            findPositionByEpisodeId(initEpisodeId).takeIf { position -> position > -1 }
-                                ?.run {
-                                    playItem(this)
-                                }
-                        }
-                    }
-                }
-
-                Status.LOADING -> {
-                    it.data?.run {
-                        appendEpisode(it.data)
-                        findPositionByEpisodeId(initEpisodeId).takeIf { position -> position > -1 }
-                            ?.run {
-                                playItem(this)
-                            }
-                    }
-                }
-
-                Status.ERROR -> {
-                    if (viewModel.mediaDescritionLiveData.value == null) {
-                        consumePendingFallbackOnUnavailable(currentEpisodeId())
-                    }
-                    handleNetworkErrorToast(it.message)
-                }
-            }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            view.systemUiVisibility = immersiveLegacyFlags()
         }
-//        ===================================================================
+    }
+
+    override fun onSurfaceReleased(view: PlayerView) {
+        if (playerView === view) {
+            playerView = null
+        }
+        // 与 PlayerView 从窗口分离时的清理同一语义；小窗持有 surface 时由闸门拦截（架构 12）。
+        if (view.player === mediaController) {
+            view.player = null
+        }
+    }
+
+    override fun onSurfaceTouch(event: MotionEvent): Boolean =
+        gestureHandler?.gestureDetector?.onTouchEvent(event) ?: false
+
+    // =====================================================================================
+    // PlayerActions：Compose → 引擎
+    // =====================================================================================
+
+    override fun playEpisode(index: Int) {
+        val adapter = episodeAdapter ?: return
+        if (index !in adapter.list.indices) return
+        val targetEpisodeId = episodeIdOf(adapter.list[index])
+        if (targetEpisodeId != null && targetEpisodeId == currentEpisodeId()) return
+        hasSelectedInitialEpisode = true
+        episodeClickAutoPlayTracker.markUserEpisodeClick(targetEpisodeId)
+        viewModel.position.value = index
+    }
+
+    override fun selectSource(index: Int) {
+        sourceItems.getOrNull(index)?.let { selected ->
+            manualSourceSwitchRequested = true
+            viewModel.videoFileLiveData.postValue(selected)
+        }
+    }
+
+    override fun selectNode(index: Int) {
+        val adapter = nodeAdapter ?: return
+        if (index in 0 until adapter.count) {
+            onNodeSelected(adapter.getItem(index))
+        }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        runCatching { mediaController?.seekTo(positionMs.coerceAtLeast(0L)) }
+        playerViewModel.onPlaybackProgress(
+            positionMs = positionMs,
+            durationMs = runCatching { mediaController?.duration ?: 0L }.getOrDefault(0L),
+            force = true,
+        )
+    }
+
+    override fun togglePlayPause() {
+        playState()
+    }
+
+    override fun openFeedback() {
+        val mediaId = viewModel.mediaDescritionLiveData.value?.mediaId
+        if (mediaId == null) {
+            showToast(R.string.compose_player_feedback_unavailable)
+            return
+        }
+        FeedbackActivity.newInstance(
+            context = this,
+            episodeId = mediaId,
+            videoFileId = viewModel.videoFileLiveData.value?.id?.toString()
+        ).run { startActivity(this) }
+    }
+
+    // =====================================================================================
+    // 播放引擎（原 VideoPlayerFragment 的逻辑；T5 只把「读写 View」替换为「写 UiState」）
+    // =====================================================================================
+
+    /** Player listener for UI updates. Stored to allow removal to prevent memory leaks. */
+    private var playerListener: Player.Listener? = null
+
+    /**
+     * Flag to track if auto-play has been triggered for this page entry.
+     * Reset in [bindObservers] to allow auto-play after configuration changes.
+     */
+    private var hasAutoPlayed = false
+
+    private fun hasValidSessionUuids(args: Bundle?): Boolean {
+        if (args == null) {
+            return false
+        }
+        val bangumiId = args.getString(KEY_BANGUMI_ID_STR)
+        val episodeId = args.getString(KEY_EPISODE_ID_STR)
+        return PlaybackSessionSnapshot.isValidUuid(bangumiId) &&
+            PlaybackSessionSnapshot.isValidUuid(episodeId)
+    }
+
+    /** 旧播放页的沉浸式系统栏逻辑（API 30+ 走 insets controller，24–29 走 legacy flags）。 */
+    private fun enterImmersiveMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val windowInsetsController =
-                WindowCompat.getInsetsController(
-                    requireActivity().window,
-                    requireActivity().window.decorView
-                )
-            // Configure the behavior of the hidden system bars.
-            windowInsetsController.systemBarsBehavior =
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-
-            // Add a listener to update the behavior of the toggle fullscreen button when
-            // the system bars are hidden or revealed.
-            ViewCompat.setOnApplyWindowInsetsListener(requireActivity().window.decorView) { view, windowInsets ->
-                // You can hide the caption bar even when the other system bars are visible.
-                // To account for this, explicitly check the visibility of navigationBars()
-                // and statusBars() rather than checking the visibility of systemBars().
-                if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars())
-                    || windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
+            ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, windowInsets ->
+                if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars()) ||
+                    windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
                 ) {
-                    // Hide both the status bar and the navigation bar.
-                    windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
                 }
-                WindowInsetsCompat.toWindowInsetsCompat(view.onApplyWindowInsets(windowInsets.toWindowInsets()))
+                WindowInsetsCompat.toWindowInsetsCompat(
+                    view.onApplyWindowInsets(windowInsets.toWindowInsets())
+                )
             }
-        } else {
-            var flag = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION // hide nav bar
-            if (Build.VERSION.SDK_INT > 15) {
-                flag = flag or (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        or View.SYSTEM_UI_FLAG_FULLSCREEN) // hide status bar
-            }
-            if (Build.VERSION.SDK_INT > 18) {
-                flag = flag or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            }
-            binding.player.systemUiVisibility = flag
         }
-//        binding.toolbar.setNavigationContentDescription(R.string.nav_app_bar_navigate_up_description)
-        binding.toolbar.navigationIcon = DrawerArrowDrawable(requireContext()).apply {
-            progress = 1f
-        }
+    }
 
-        binding.toolbar.setNavigationOnClickListener { requireActivity().onBackPressed() }
-        viewModel.isListShowing.observe(viewLifecycleOwner) {
-            onBackPressedCallback.isEnabled = it
-        }
-        binding.toolbar.inflateMenu(R.menu.video_menu)
-        val sourceMenu = binding.toolbar.menu.findItem(R.id.action_source)
-        sourceMenu.isVisible = (binding.sourceList.adapter?.count ?: 0) > 1
-        // FR-1/§7.1：未探测到能力前隐藏"节点"入口；已缓存 yes（上次会话探测过）则先显示
-        binding.toolbar.menu.findItem(R.id.action_node)?.isVisible =
-            routingPreferences.capability() == RoutingPreferences.CAPABILITY_YES
-        setupNodePanel()
-        binding.toolbar.setOnMenuItemClickListener { it ->
-            when (it.itemId) {
-                android.R.id.home -> {
-                    requireActivity().onBackPressedDispatcher.onBackPressed()
-                    true
-                }
+    private fun immersiveLegacyFlags(): Int {
+        var flag = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        flag = flag or View.SYSTEM_UI_FLAG_FULLSCREEN
+        flag = flag or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        return flag
+    }
 
-                R.id.action_list -> {
-                    showEpisodeListView()
-                    true
-                }
-
-                R.id.action_source -> {
-                    showSourceListView()
-                    true
-                }
-
-                R.id.action_node -> {
-                    showNodeListView()
-                    true
-                }
-
-                R.id.action_feedback -> {
-                    var mediaId = viewModel.mediaDescritionLiveData.value!!.mediaId
-                    var videoFileId = viewModel.videoFileLiveData.value!!.id.toString()
-                    FeedbackActivity.newInstance(
-                        requireContext(),
-                        episodeId = mediaId!!,
-                        videoFileId = videoFileId
-                    ).run {
-                        startActivity(this)
+    /** 与迁移前一致：每 200ms 采样一次播放进度，交给 UiState 做二次节流。 */
+    private fun startProgressTicker() {
+        stopProgressTicker()
+        progressTickReadFailedLogged = false
+        progressTicker = lifecycleScope.launch {
+            while (isActive) {
+                val controller = mediaController
+                if (controller != null && controller.isConnected) {
+                    // 服务 kill 到死 controller 被清空间存在窗口，4 个读取都可能抛异常；
+                    // 主线程 lifecycleScope 未捕获会崩溃（CR-02）。
+                    runCatching {
+                        val rawDuration = controller.duration
+                        val duration = if (rawDuration == C.TIME_UNSET) 0L else rawDuration
+                        val position = controller.currentPosition.coerceAtLeast(0L)
+                        lastKnownPositionMs = position
+                        val isPlaying = controller.isPlaying
+                        val isBuffering = controller.playbackState == Player.STATE_BUFFERING
+                        // 数据层先按 ≥200ms 节流（VideoPlayerVideoModel.progressThrottle），
+                        // 只有真正需要刷新时才写表现层 UiState，避免无效重组。
+                        if (viewModel.publishProgress(
+                                positionMs = position,
+                                durationMs = duration,
+                                isPlaying = isPlaying,
+                                isBuffering = isBuffering,
+                            )
+                        ) {
+                            playerViewModel.onPlaybackProgress(
+                                positionMs = position,
+                                durationMs = duration.coerceAtLeast(0L),
+                                force = true,
+                            )
+                            playerViewModel.onPlaybackState(
+                                isPlaying = isPlaying,
+                                isBuffering = isBuffering,
+                            )
+                        }
+                    }.onSuccess {
+                        progressTickReadFailedLogged = false
+                    }.onFailure { error ->
+                        if (!progressTickReadFailedLogged) {
+                            progressTickReadFailedLogged = true
+                            Log.w(TAG, "progress tick skipped: player connection is gone", error)
+                        }
                     }
-                    true
                 }
-
-                else -> false
+                delay(PROGRESS_TICK_MS)
             }
         }
-//=======================================================================
     }
 
-    private fun appendEpisode(items: List<MediaDescriptionCompat>) {
-        var list = items.sortedBy { it.extras?.getParcelable<EpisodeEntity>("raw")?.episodeNo }
-        binding.listviewEpisode.adapter =
-            binding.listviewEpisode.adapter ?: MediaDescriptionAdapter2(requireContext(), list)
-        var adapter = binding.listviewEpisode.adapter as MediaDescriptionAdapter2
-        adapter.addAll(items)
-        adapter.list.reverse()
-        adapter.notifyDataSetChanged()
-    }
-
-    private fun findPositionByEpisodeId(episodeId: UUID): Int {
-        var adapter = binding.listviewEpisode.adapter as MediaDescriptionAdapter2
-        return adapter.list.firstOrNull { episodeId.toString() == it.mediaId!! }?.let {
-            var index = adapter.list.indexOf(it)
-            index
-        }?.let {
-            it
-        } ?: -1
-    }
-
-    override fun onAttach(context: Context) {
-        super.onAttach(context)
-        requireActivity().onBackPressedDispatcher.addCallback(
-            this,
-            onBackPressedCallback
-        )
-    }
-
-    override fun onDetach() {
-        super.onDetach()
-        onBackPressedCallback.isEnabled = false
-    }
-
-    fun playItem(position: Int) {
-        binding.listviewEpisode.performItemClick(
-            binding.listviewEpisode.adapter.getView(
-                position,
-                null,
-                null
-            ), position, binding.listviewEpisode.adapter.getItemId(position)
-        )
+    private fun stopProgressTicker() {
+        progressTicker?.cancel()
+        progressTicker = null
     }
 
     /**
      * Checks if background playback is enabled in user preferences.
      * @return true if background playback is enabled, false otherwise (default)
      */
-    private fun isBackgroundPlaybackEnabled(): Boolean {
-        return PreferenceManager.getDefaultSharedPreferences(requireContext())
+    private fun isBackgroundPlaybackEnabled(): Boolean =
+        PreferenceManager.getDefaultSharedPreferences(this)
             .getBoolean(getString(R.string.pref_key_background_playback), false)
-    }
 
-    internal fun onHostPreStop(
-        hostFinishing: Boolean,
-        hostChangingConfigurations: Boolean
-    ) {
-        if (!::binding.isInitialized) {
-            return
-        }
-        val allowBackground = isBackgroundPlaybackEnabled()
-        if (!allowBackground || hostFinishing || hostChangingConfigurations) {
+    /**
+     * 宿主进入后台：允许后台播放且开启小窗时，**在 onStop 这一刻**把 player 置空，
+     * 把小窗需要的 surface 所有权交给 `FloatingSurfaceGatePlayer` 闸门。时序与迁移前一致。
+     */
+    internal fun onHostPreStop(hostFinishing: Boolean, hostChangingConfigurations: Boolean) {
+        if (!isBackgroundPlaybackEnabled() || hostFinishing || hostChangingConfigurations) {
             return
         }
         val canDraw = overlayPermissionChecker.canDrawOverlays()
         if (floatingWindowPreferences.isEffectiveFloatingWindowEnabled(canDraw)) {
-            binding.player.player = null
+            playerView?.player = null
         }
     }
 
@@ -908,30 +754,10 @@ class VideoPlayerFragment : Fragment() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        mediaController?.let { controller ->
-            if (::binding.isInitialized && binding.player.player !== controller) {
-                binding.player.player = controller
-            }
-        }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        playbackStateManager?.saveNow()
-        val allowBackground = isBackgroundPlaybackEnabled()
-        if (!allowBackground) {
-            // If background playback is disabled, pause playback when going to background
-            mediaController?.playWhenReady = false
-        }
-        // If background playback is enabled, don't pause - let VideoPlaybackService handle it
-    }
-
-    fun showWatchprogress(entity: WatchProgressEntity) {
-        var convert = entity.lastWatchPosition * 1000
-        binding.viewgroupWatchprogress.isVisible = true
-        binding.textviewWatchprogress.text = String.format(
+    /** 历史观看进度提示：文案与迁移前一致（`text_seekto` + 时间格式化）。 */
+    private fun showWatchprogress(entity: WatchProgressEntity) {
+        val convert = entity.lastWatchPosition * 1000
+        val text = String.format(
             getString(R.string.text_seekto),
             Util.getStringForTime(
                 StringBuilder(),
@@ -939,32 +765,692 @@ class VideoPlayerFragment : Fragment() {
                 convert.toLong()
             )
         )
-        binding.imageviewClose.setOnClickListener {
-            binding.viewgroupWatchprogress.isVisible = false
-        }
-        binding.textviewWatchprogress.setOnClickListener { v ->
-            binding.viewgroupWatchprogress.isVisible = false
-            mediaController?.seekTo(convert.toLong())
-        }
-        binding.viewgroupWatchprogress.postDelayed({
-            binding.viewgroupWatchprogress.isVisible = false
-        }, 3000)
-        viewModel.watchProgressLiveData!!.postValue(entity)
+        playerViewModel.showWatchProgressPrompt(text, convert.toLong())
+        viewModel.watchProgressLiveData?.postValue(entity)
     }
 
-    fun loadConfig() {
-        var s = PreferenceManager.getDefaultSharedPreferences(requireContext())
-        viewModel.isJaFirst = s.getBoolean(getString(Global.RES_JA_FIRST_BOOL), false)
+    private fun currentAppLanguage(): String? {
+        val locales = resources.configuration.locales
+        return if (locales.isEmpty) null else locales[0].language
     }
 
+    private fun loadConfig() {
+        val preferences = PreferenceManager.getDefaultSharedPreferences(this)
+        viewModel.isJaFirst = preferences.getBoolean(getString(Global.RES_JA_FIRST_BOOL), false)
+        playerViewModel.onDisplayLanguageChanged(viewModel.isJaFirst, currentAppLanguage())
+        autoPlayEnabled = preferences.getBoolean(VideoPlayerConfig.PREF_KEY_AUTOPLAY, false)
+    }
+
+    /**
+     * 绑定引擎侧的所有观察者（原 `onViewCreated` 去掉 View 操作后的部分）。
+     * 这里只写 [PlayerViewModel] 状态，不直接触碰任何 View。
+     */
+    private fun bindObservers() {
+        hasAutoPlayed = false
+        hasSelectedInitialEpisode = false
+        episodeClickAutoPlayTracker.clear()
+        videoFilesFetchTerminalEpisodeId = null
+
+        val bundle = intent.extras ?: Bundle()
+        val initialBangumiId = bundle.getString(KEY_BANGUMI_ID_STR, "")
+        val initialEpisodeIdRaw = bundle.getString(KEY_EPISODE_ID_STR, "")
+        val initialPosition = bundle.getInt(KEY_POSITION_INT, 0)
+        viewModel.bangumiId = initialBangumiId
+        reportActiveSessionSnapshot(initialBangumiId, initialEpisodeIdRaw, initialPosition)
+
+        viewModel.mediaDescritionLiveData.observe(this) { mediaDescriptionCompat ->
+            currentMediaDescription = mediaDescriptionCompat
+            val episodeId = episodeIdOf(mediaDescriptionCompat)
+            reportActiveSessionSnapshot(
+                bangumiId = viewModel.bangumiId,
+                episodeId = episodeId?.toString(),
+                position = viewModel.position.value ?: 0
+            )
+            if (episodeId != null && episodeId != probedEpisodeId) {
+                probedEpisodeId = episodeId
+                tryPlayLocal(episodeId, mediaDescriptionCompat)
+            }
+        }
+
+        viewModel.videoFileLiveData.observe(this) { videoFile ->
+            lastVideoFile = videoFile
+            val isManualSwitch = manualSourceSwitchRequested
+            manualSourceSwitchRequested = false
+            if (isManualSwitch) {
+                handleManualSourceSwitch(videoFile)
+                return@observe
+            }
+            val targetEpisodeId = videoFile.episodeId ?: currentEpisodeId()
+            val fallback = pendingLocalFallback?.takeIf {
+                targetEpisodeId == null || it.episodeId == targetEpisodeId
+            }
+            if (fallback != null) {
+                pendingLocalFallback = null
+                episodeClickAutoPlayTracker.clear()
+                if (!startOnlinePlayback(videoFile, fallback.switchState)) {
+                    navigateToFeedback(fallback.error)
+                }
+                return@observe
+            }
+            when (val action = resolveOnlineVideoFileAction(
+                tracker = episodeClickAutoPlayTracker,
+                episodeId = targetEpisodeId,
+                localProbePending = localProbePending,
+            )) {
+                OnlineVideoFileAction.DeferUntilLocalProbeFinishes -> {
+                    // 本地优先探测尚未结束: 先挂起在线起播, 等探针未命中时在 lambda 内现消费点击意图
+                    deferredOnlineStart = {
+                        val deferredEpisodeId = videoFile.episodeId ?: currentEpisodeId()
+                        val clickSwitch = consumeEpisodeClickSwitchState(
+                            tracker = episodeClickAutoPlayTracker,
+                            episodeId = deferredEpisodeId,
+                        )
+                        startOnlinePlayback(videoFile, clickSwitch)
+                    }
+                    return@observe
+                }
+
+                is OnlineVideoFileAction.StartNow -> {
+                    startOnlinePlayback(videoFile, action.switchState)
+                }
+            }
+        }
+
+        // T7: 进入播放页立即探测本地已完成文件, 命中则不等任何网络请求直接起播(支持离线).
+        val initialEpisodeId: UUID? = initialEpisodeIdRaw
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        initialEpisodeId?.let { episodeId ->
+            probedEpisodeId = episodeId
+            tryPlayLocal(episodeId, null)
+        }
+
+        viewModel.mediaDescritionLiveData.observe(this) { mediaDescriptionCompat ->
+            updateSourceList(emptyList())
+            val episodeId = episodeIdOf(mediaDescriptionCompat) ?: return@observe
+            videoFilesFetchTerminalEpisodeId = null
+            activeVideoFilesObserver?.let { prev ->
+                activeVideoFilesLiveData?.removeObserver(prev)
+            }
+            val source = viewModel.fetchVideoFiles(episodeId)
+            val observer = Observer<Resource<List<VideoFileEntity>?>> { result ->
+                if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                    return@Observer
+                }
+                when (result.code) {
+                    Status.SUCCESS -> {
+                        val list = result.data.orEmpty()
+                        updateSourceList(list)
+                        val firstSource = list.firstOrNull()
+                        if (firstSource != null) {
+                            videoFilesFetchTerminalEpisodeId = null
+                            viewModel.videoFileLiveData.postValue(firstSource)
+                        } else {
+                            videoFilesFetchTerminalEpisodeId = episodeId
+                            onVideoFilesFetchTerminated(
+                                tracker = episodeClickAutoPlayTracker,
+                                episodeId = episodeId,
+                                localProbePending = localProbePending,
+                                isLocalPlayback = currentPlaybackIsLocal(),
+                            )
+                            consumePendingFallbackOnUnavailable(episodeId)
+                        }
+                        lifecycleScope.launch {
+                            val progress = withContext(Dispatchers.IO) {
+                                viewModel.fetchWatchProgress(episodeId)
+                            }
+                            if (currentEpisodeId() != null && currentEpisodeId() != episodeId) {
+                                return@launch
+                            }
+                            if (progress != null) {
+                                viewModel.watchProgressLiveData?.value = progress
+                                if (progress.lastWatchPosition > 0f &&
+                                    watchProgressShownEpisodeId != episodeId
+                                ) {
+                                    watchProgressShownEpisodeId = episodeId
+                                    showWatchprogress(progress)
+                                }
+                                playbackStateManager?.updateWatchProgressEntity(progress)
+                            }
+                            ensureWatchProgressTracking(mediaDescriptionCompat, progress)
+                        }
+                    }
+
+                    Status.ERROR -> {
+                        val cachedList = result.data.orEmpty()
+                        if (cachedList.isNotEmpty()) {
+                            updateSourceList(cachedList)
+                            val firstSource = cachedList.first()
+                            if (lastVideoFile?.episodeId != episodeId) {
+                                lastVideoFile = firstSource
+                            }
+                            val fallback = pendingLocalFallback?.takeIf { p ->
+                                p.episodeId == episodeId
+                            }
+                            if (fallback != null) {
+                                pendingLocalFallback = null
+                                episodeClickAutoPlayTracker.clearForEpisode(episodeId)
+                                if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                    navigateToFeedback(fallback.error)
+                                }
+                            } else {
+                                videoFilesFetchTerminalEpisodeId = episodeId
+                                onVideoFilesFetchTerminated(
+                                    tracker = episodeClickAutoPlayTracker,
+                                    episodeId = episodeId,
+                                    localProbePending = localProbePending,
+                                    isLocalPlayback = currentPlaybackIsLocal(),
+                                )
+                            }
+                        } else {
+                            videoFilesFetchTerminalEpisodeId = episodeId
+                            onVideoFilesFetchTerminated(
+                                tracker = episodeClickAutoPlayTracker,
+                                episodeId = episodeId,
+                                localProbePending = localProbePending,
+                                isLocalPlayback = currentPlaybackIsLocal(),
+                            )
+                            consumePendingFallbackOnUnavailable(episodeId)
+                        }
+                        handleNetworkErrorToast(result.message)
+                    }
+
+                    Status.LOADING -> {
+                        val list = result.data.orEmpty()
+                        if (list.isNotEmpty()) {
+                            updateSourceList(list)
+                            val firstSource = list.first()
+                            if (lastVideoFile?.episodeId != episodeId) {
+                                lastVideoFile = firstSource
+                            }
+                            val fallback = pendingLocalFallback?.takeIf { p ->
+                                p.episodeId == episodeId
+                            }
+                            if (fallback != null) {
+                                pendingLocalFallback = null
+                                episodeClickAutoPlayTracker.clearForEpisode(episodeId)
+                                if (!startOnlinePlayback(firstSource, fallback.switchState)) {
+                                    navigateToFeedback(fallback.error)
+                                }
+                            } else if (!currentPlaybackIsLocal()) {
+                                dataSourceFactory?.let { factory ->
+                                    firstSource.parseExtractorMediaSource(
+                                        viewModel.host,
+                                        factory
+                                    )
+                                }
+                                playerViewModel.onTitleChanged(
+                                    formatEpisodeTitleForUi(mediaDescriptionCompat)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            activeVideoFilesLiveData = source
+            activeVideoFilesObserver = observer
+            source.observe(this, observer)
+        }
+
+        viewModel.position.observe(this) { position ->
+            val adapter = episodeAdapter ?: return@observe
+            val model = adapter.list.getOrNull(position) ?: return@observe
+            // 当前集高亮随倒序列表的实际播放位置同步（方案 B / TC-117）。
+            playerViewModel.onEpisodeIndexChanged(position)
+            playerViewModel.onTitleChanged(formatEpisodeTitleForUi(model))
+            viewModel.mediaDescritionLiveData.postValue(model)
+
+            // Update tracking when episode changes
+            val episodeId = episodeIdOf(model)
+            reportActiveSessionSnapshot(viewModel.bangumiId, episodeId?.toString(), position)
+            val progress = viewModel.watchProgressLiveData?.value
+                ?.takeIf { episodeId != null && it.episodeId == episodeId }
+            ensureWatchProgressTracking(model, progress)
+        }
+
+        val initEpisodeId = bundle.getString(KEY_EPISODE_ID_STR, "").toUUID()
+        viewModel.fetchEpisodeList(viewModel.bangumiId.toUUID()).observe(this) { result ->
+            when (result.code) {
+                Status.SUCCESS, Status.LOADING -> {
+                    result.data?.let { items ->
+                        appendEpisode(items)
+                        if (!hasSelectedInitialEpisode) {
+                            findPositionByEpisodeId(initEpisodeId)
+                                .takeIf { position -> position > -1 }
+                                ?.run { playItem(this) }
+                        }
+                    }
+                }
+
+                Status.ERROR -> {
+                    if (viewModel.mediaDescritionLiveData.value == null) {
+                        consumePendingFallbackOnUnavailable(currentEpisodeId())
+                    }
+                    handleNetworkErrorToast(result.message)
+                }
+            }
+        }
+
+        setupNodePanel()
+    }
+
+    /** 引擎侧交互（播放 / 音量 / 亮度 / 进度）的观察者与手势接线。 */
+    @OptIn(UnstableApi::class)
+    private fun setup() {
+        volumeControlStream = STREAM_MUSIC
+        registerReceiver(
+            broadcastReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        )
+        viewModel.isPlaying.observe(this) {
+            when (it) {
+                true -> startPlay()
+                false -> pausePlay()
+            }
+        }
+        // Observe brightness changes and update UI
+        viewModel.brighnessLiveData.observe(this) { applyBrightnessGesture(it) }
+        viewModel.soundLiveData.observe(this) { applyVolumeGesture(it) }
+        viewModel.seekPositionLiveData.observe(this) { applySeekGesture(it) }
+    }
+
+    /**
+     * 亮度手势：原实现直接在观察者里算；现在数学部分统一走 [GestureMath]，
+     * 结果同时写窗口属性与 Compose 浮层。
+     */
+    private fun applyBrightnessGesture(deltaUnit: Float?) {
+        val baseRaw = currentWindowBrightnessRaw()
+        val target = GestureMath.brightnessTarget(baseRaw, deltaUnit ?: 0f)
+        val layoutParams = window.attributes
+        layoutParams.screenBrightness = target / GestureMath.MAX_BRIGHTNESS
+        window.attributes = layoutParams
+        showBrightnessVal(GestureMath.brightnessPercent(target))
+    }
+
+    private fun currentWindowBrightnessRaw(): Float {
+        val current = window.attributes.screenBrightness * GestureMath.MAX_BRIGHTNESS
+        if (current >= 0f) return current
+        return Settings.System.getInt(
+            contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS,
+            0
+        ).toFloat()
+    }
+
+    /** 音量手势：档位钳制与显示倍率全部来自 [GestureMath]。 */
+    private fun applyVolumeGesture(deltaUnit: Float?) {
+        val max = audioManager.getStreamMaxVolume(STREAM_MUSIC)
+        val target = GestureMath.volumeTarget(
+            current = audioManager.getStreamVolume(STREAM_MUSIC),
+            max = max,
+            unit = deltaUnit ?: 0f,
+        )
+        audioManager.setStreamVolume(STREAM_MUSIC, target, 0)
+        showVolumeVal(GestureMath.volumeDisplay(target))
+    }
+
+    /** 进度手势：一格 5s，目标位置钳制在 `0..duration`。 */
+    private fun applySeekGesture(deltaUnit: Long?) {
+        val player = mediaController ?: return
+        // 服务断链到死 controller 被清空之间可能已不可用，手势读取前先判连接（CR-02）。
+        if (!player.isConnected) return
+        playerViewModel.showControls()
+        val duration = player.duration.coerceAtLeast(0L)
+        val target = GestureMath.seekTarget(
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            durationMs = duration,
+            unit = (deltaUnit ?: 0L).toFloat(),
+        )
+        playerViewModel.showSeekHint(target, duration)
+        player.seekTo(target)
+        playerViewModel.onPlaybackProgress(target, duration, force = true)
+    }
+
+    private fun showBrightnessVal(value: Int) {
+        playerViewModel.showBrightnessHint(value)
+    }
+
+    private fun showVolumeVal(value: Int) {
+        playerViewModel.showVolumeHint(value)
+    }
+
+    /** 一次性单击：面板展开时先收面板，否则切换控制条（与旧 `singleClick()` 一致）。 */
+    private fun singleClick() {
+        playerViewModel.toggleControls()
+    }
+
+    private fun playState() {
+        val controller = mediaController
+        if (controller == null) {
+            Log.d(TAG, "playState controller=null")
+            val playing = playerViewModel.uiState.value.isPlaying
+            playerViewModel.onPlaybackState(isPlaying = !playing, isBuffering = false)
+            return
+        }
+        // 入口先判连接：controller 已断链（服务被真正 kill）时不能对死 controller
+        // 做 playbackState / setMediaItem / prepare / seek（CR-01）。
+        val connected = runCatching { controller.isConnected }.getOrDefault(false)
+        Log.d(TAG, "playState controller=true connected=$connected")
+        if (!connected) {
+            Log.w(TAG, "playState skipped: no available playback session")
+            return
+        }
+        val playbackState = runCatching { controller.playbackState }.getOrDefault(Player.STATE_IDLE)
+        val itemCount = runCatching { controller.mediaItemCount }.getOrDefault(0)
+        val playWhenReady = runCatching { controller.playWhenReady }.getOrDefault(false)
+        val hasError = runCatching { controller.playerError != null }.getOrDefault(false)
+        Log.d(
+            TAG,
+            "playState state=$playbackState items=$itemCount playWhenReady=$playWhenReady " +
+                "error=$hasError connected=$connected"
+        )
+        // connected 不代表 player 可用：系统把服务 started 状态停掉后，controller 仍 connected，
+        // 但 ExoPlayer 会进入 STATE_IDLE；只调 play() 是空操作，必须先 prepare / 恢复媒体项。
+        if (playbackState == Player.STATE_IDLE || itemCount == 0 || hasError) {
+            recoverPlaybackFromIdle(controller, playbackState, itemCount)
+            return
+        }
+        if (playbackState == Player.STATE_ENDED) {
+            // 已播完时点播放等于重播；不能因为 playWhenReady 仍为 true 走 pause。
+            runCatching {
+                controller.seekTo(0L)
+                controller.prepare()
+                controller.play()
+            }
+            return
+        }
+        if (playWhenReady || runCatching { controller.isPlaying }.getOrDefault(false)) {
+            viewModel.isPlaying.postValue(false)
+            return
+        }
+        viewModel.isPlaying.postValue(true)
+    }
+
+    /**
+     * connected-but-IDLE / error / 空媒体项时恢复播放（MANA-38 真机证据）。
+     *
+     * 有媒体项：IDLE 下 `play()` 不生效，先 seek 回断点并 `prepare()`，再 `play()`。
+     * 无媒体项：在线走既有 `startOnlinePlayback` 路由链路，本地沿用原 URI；都失败时保留日志。
+     */
+    private fun recoverPlaybackFromIdle(
+        controller: MediaController,
+        playbackState: Int,
+        itemCount: Int
+    ) {
+        if (!runCatching { controller.isConnected }.getOrDefault(false)) {
+            Log.w(TAG, "recover playback skipped: controller disconnected")
+            return
+        }
+        val positionMs = runCatching { controller.currentPosition }
+            .getOrDefault(lastKnownPositionMs)
+            .coerceAtLeast(0L)
+        lastKnownPositionMs = positionMs
+        Log.d(
+            TAG,
+            "recover playback state=$playbackState items=$itemCount positionMs=$positionMs " +
+                "hasUri=${lastPlaybackUri != null} local=${localPlaybackEpisodeId != null}"
+        )
+        if (itemCount > 0) {
+            val duration = runCatching { controller.duration }.getOrDefault(C.TIME_UNSET)
+            val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs
+            runCatching {
+                controller.seekTo(target)
+                controller.prepare()
+                controller.play()
+            }.onFailure { error ->
+                Log.e(TAG, "recover playback prepare/play failed", error)
+            }
+            return
+        }
+        val switch = SwitchState(positionMs, true)
+        val uri = lastPlaybackUri
+        val videoFile = lastVideoFile
+        when {
+            localPlaybackEpisodeId != null && uri != null -> {
+                applyPlaybackUri(uri, switch, currentMediaDescription)
+            }
+            videoFile != null -> {
+                if (!startOnlinePlayback(videoFile, switch)) {
+                    uri?.let { applyPlaybackUri(it, switch, currentMediaDescription) }
+                }
+            }
+            uri != null -> applyPlaybackUri(uri, switch, currentMediaDescription)
+            else -> Log.w(TAG, "recover playback skipped: no media item and no last source")
+        }
+    }
+
+    private fun captureLastKnownPlaybackState() {
+        val controller = mediaController ?: return
+        runCatching {
+            lastKnownPositionMs = controller.currentPosition.coerceAtLeast(0L)
+        }
+    }
+
+    /** 兼容旧手势回调命名（`GestureHandler` 仍然只回传格数）。 */
+    private fun adjustBrightness(deltaValue: Float) {
+        viewModel.brighnessLiveData.postValue(deltaValue)
+    }
+
+    private fun adjustVolume(deltaValue: Float) {
+        viewModel.soundLiveData.postValue(deltaValue)
+    }
+
+    private fun seekByGesture(deltaValue: Float) {
+        viewModel.seekPositionLiveData.postValue(deltaValue.toLong())
+    }
+
+    private fun startPlay() {
+        runCatching {
+            mediaController?.let { p ->
+                // 其他路径（LiveData 观察者）起播时也兜底 IDLE；有媒体项时先 prepare。
+                if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) {
+                    Log.d(TAG, "startPlay: prepare IDLE player")
+                    p.prepare()
+                }
+                p.playWhenReady = true
+                p.play()
+            }
+        }
+    }
+
+    private fun pausePlay() {
+        runCatching { mediaController?.pause() }
+    }
+
+    // ---------------------------------------------------------------- 选集 / 片源
+
+    private fun appendEpisode(items: List<MediaDescriptionCompat>) {
+        val activeEpisodeId = currentEpisodeId()
+        val adapter = episodeAdapter
+            ?: MediaDescriptionAdapter2(this, emptyList()).also { episodeAdapter = it }
+        adapter.addAll(items)
+        // 方案 B（TC-117）：恢复 `18aab06` 倒序（最新集在上，与详情页一致），
+        // 并将反转与 `displayNumber` 投影合为一步，保证列表顺序与封面集号同源。
+        val episodes = applyDescendingPlaylistOrder(adapter.list) { index, total, item ->
+            item.toPlayerEpisode(index, total)
+        }
+        adapter.notifyDataSetChanged()
+        val syncedIndex = if (hasSelectedInitialEpisode && activeEpisodeId != null) {
+            findPositionByEpisodeId(activeEpisodeId).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        playerViewModel.onEpisodesLoaded(episodes, syncedIndex ?: (viewModel.position.value ?: -1))
+    }
+
+    private fun MediaDescriptionCompat.rawEpisode(): EpisodeEntity? =
+        extras?.let { BundleCompat.getParcelable(it, "raw", EpisodeEntity::class.java) }
+
+    private fun formatEpisodeTitleForUi(description: MediaDescriptionCompat): String {
+        val rawEpisode = description.rawEpisode()
+        val episodeNo = rawEpisode?.episodeNo
+        val name = rawEpisode?.name ?: description.subtitle?.toString()
+        val nameCn = rawEpisode?.nameCn ?: description.title?.toString()
+        val preferJapanese = prefersJapaneseName(currentAppLanguage(), viewModel.isJaFirst)
+        val episodeName = resolvePlayerEpisodeName(
+            name = name,
+            nameCn = nameCn,
+            preferJapanese = preferJapanese,
+            episodeNo = episodeNo,
+        )
+        return formatPlayerEpisodeTitle(episodeNo, episodeName)
+    }
+
+    private fun MediaDescriptionCompat.toPlayerEpisode(
+        index: Int,
+        total: Int
+    ): PlayerEpisode {
+        val rawEpisode = rawEpisode()
+        return createPlayerEpisode(
+            index = index,
+            total = total,
+            mediaId = mediaId.orEmpty(),
+            title = rawEpisode?.nameCn ?: title?.toString(),
+            subtitle = rawEpisode?.name ?: subtitle?.toString(),
+            thumbnailUrl = iconUri?.toString(),
+            episodeNo = rawEpisode?.episodeNo,
+        )
+    }
+
+    private fun findPositionByEpisodeId(episodeId: UUID): Int =
+        episodeAdapter?.list?.indexOfFirst { episodeId.toString() == it.mediaId } ?: -1
+
+    private fun playItem(position: Int) {
+        if (position < 0) return
+        hasSelectedInitialEpisode = true
+        if (viewModel.position.value != position) {
+            viewModel.position.postValue(position)
+        }
+        playerViewModel.closePanel()
+    }
+
+    private fun updateSourceList(list: List<VideoFileEntity>) {
+        sourceItems = list
+        playerViewModel.onSourcesLoaded(
+            list.mapIndexed { index, file ->
+                PlayerSource(
+                    index = index,
+                    id = file.id.toString(),
+                    label = file.fileName ?: file.id.toString(),
+                )
+            }
+        )
+    }
+
+    // ---------------------------------------------------------------- 面板 / 节点
+
+    fun showControllerUI() {
+        playerViewModel.showControls()
+    }
+
+    fun hideControllerUI() {
+        playerViewModel.hideControls()
+    }
+
+    fun showSourceListView() {
+        playerViewModel.openPanel(PlayerPanel.SOURCES)
+    }
+
+    fun showEpisodeListView() {
+        playerViewModel.openPanel(PlayerPanel.EPISODES)
+    }
+
+    /** FR-2：打开节点面板（先渲染缓存，再拉取最新）。 */
+    fun showNodeListView() {
+        playerViewModel.openPanel(PlayerPanel.NODES)
+        routingManager.publishCachedNodes()
+        updateNodeMenuTitle(viewModel.currentNodeLiveData.value)
+        val canonical = currentCanonicalUrl ?: return
+        lifecycleScope.launch {
+            val fresh = withContext(Dispatchers.IO) { routingManager.refreshBackends(canonical) }
+            if (fresh == null && routingPreferences.cachedBackends() == null) {
+                showToast(getString(R.string.node_list_empty))
+            }
+        }
+    }
+
+    private fun hideNodePanel() {
+        playerViewModel.closePanel()
+    }
+
+    private fun setupNodePanel() {
+        nodeAdapter = NodeAdapter(this) { item -> onNodeSelected(item) }
+        viewModel.routingSupportedLiveData.observe(this) { supported ->
+            // FR-1：能力 no → 隐藏入口；unknown（还没探测）保持隐藏
+            nodeSupported = supported == true
+            updateNodeMenuTitle(routingManager.currentBackend())
+        }
+        viewModel.currentNodeLiveData.observe(this) { backend ->
+            updateNodeMenuTitle(backend)
+        }
+        viewModel.nodeListLiveData.observe(this) { items ->
+            nodeAdapter?.submit(items)
+            updateNodeMenuTitle(viewModel.currentNodeLiveData.value)
+        }
+    }
+
+    /** 把 `NodeItem` 投影成 Compose 行；索引用于回传 `NodeAdapter.dispatchSelection`。 */
+    private fun collectNodes(): List<PlayerNode> {
+        val adapter = nodeAdapter ?: return emptyList()
+        return (0 until adapter.count).mapNotNull { index ->
+            when (val item = adapter.getItem(index)) {
+                is NodeItem.Auto -> PlayerNode(
+                    index = index,
+                    label = getString(R.string.node_auto),
+                    enabled = true,
+                    current = !routingPreferences.preference().isBackend,
+                )
+
+                is NodeItem.Group -> PlayerNode(
+                    index = index,
+                    label = item.title,
+                    enabled = false,
+                    current = false,
+                )
+
+                is NodeItem.Backend -> PlayerNode(
+                    index = index,
+                    label = item.backend.displayLabel,
+                    enabled = item.enabled,
+                    current = item.isCurrent,
+                )
+            }
+        }
+    }
+
+    /** FR-7：入口文案随状态变化（自动 / 实际节点 label）。 */
+    private fun updateNodeMenuTitle(backend: BackendDto?) {
+        if (!nodeSupported) {
+            playerViewModel.onNodesLoaded(emptyList(), null)
+            return
+        }
+        val state = backend?.displayLabel
+            ?: routingPreferences.preference().label
+            ?: getString(R.string.node_auto)
+        playerViewModel.onNodesLoaded(collectNodes(), state)
+    }
+
+    // ---------------------------------------------------------------- 释放
+
+    /**
+     * 原 `onDestroyView` 的释放逻辑：解绑 controller / 监听器 / 临时缓存并停掉服务。
+     * 与迁移前一致，配置变更（`isChangingConfigurations`）时不主动停服务。
+     */
     @SuppressLint("WrongThread")
-    @WorkerThread
-    override fun onDestroyView() {
-        requireActivity().unregisterReceiver(broadcastReceiver)
+    private fun releasePlayerSession() {
+        activeVideoFilesObserver?.let { prev ->
+            activeVideoFilesLiveData?.removeObserver(prev)
+        }
+        activeVideoFilesObserver = null
+        activeVideoFilesLiveData = null
+        episodeClickAutoPlayTracker.clear()
+        videoFilesFetchTerminalEpisodeId = null
+        runCatching { unregisterReceiver(broadcastReceiver) }
         playbackStateManager?.release()
+        playbackStateManager = null
 
         // L18：结束本次播放会话，内存态（排除集、预算、待恢复位置）全部丢弃
-        Log.d(ROUTING_LOG_TAG, "session end reason=view-destroyed")
+        Log.d(ROUTING_LOG_TAG, "session end reason=host-destroyed")
         stallDetector?.cancel()
         stallDetector = null
         pendingManualSwitch = null
@@ -976,56 +1462,40 @@ class VideoPlayerFragment : Fragment() {
         nodeAdapter = null
 
         // Remove player listener to avoid memory leak
-        playerListener?.let { mediaController?.removeListener(it) }
+        runCatching { playerListener?.let { mediaController?.removeListener(it) } }
         playerListener = null
         mediaSessionManager.disconnect()
         mediaController = null
 
-        // Release tempCache to avoid SimpleCache conflicts when Fragment is recreated
+        // Release tempCache to avoid SimpleCache conflicts when the host is recreated
         tempCache?.let { cache ->
-            try {
-                cache.release()
-            } catch (e: Exception) {
-                // Cache may already be released, ignore
-            }
+            runCatching { cache.release() }
             tempCache = null
         }
         dataSourceFactory = null
 
-        // Stop the playback service when Fragment is destroyed
-        // This ensures the service is properly cleaned up when the video player is closed
-        val allowBackground = isBackgroundPlaybackEnabled()
-        if (!allowBackground) {
-            // If background playback is disabled, stop the service
-            val intent = Intent(requireContext(), VideoPlaybackService::class.java)
+        // Stop the playback service when background playback is disabled
+        if (!isBackgroundPlaybackEnabled()) {
+            val intent = Intent(this, VideoPlaybackService::class.java)
             intent.action = VideoPlaybackService.ACTION_STOP
-            requireContext().stopService(intent)
-        } else {
-            // If background playback is enabled, service will continue running
-            // But we still disconnect the MediaController
+            stopService(intent)
         }
-
-        // Audio focus is managed by VideoPlaybackService
-        super.onDestroyView()
     }
 
-    /**
-     * Initializes dataSourceFactory with a temporary cache.
-     * Must be called in onViewCreated to ensure proper lifecycle management.
-     */
     private fun initializeDataSourceFactory() {
         if (dataSourceFactory == null) {
             // Use a temporary cache directory that won't conflict with the service's cache
             // Service uses: externalCacheDir/mediaCache
             // This uses: cacheDir/temp_mediaCache (different directory, no conflict)
-            val tempCacheDir = File(requireContext().cacheDir, "temp_mediaCache")
-            tempCache = SimpleCache(
+            val tempCacheDir = File(this@VideoPlayerActivity.cacheDir, "temp_mediaCache")
+            val cache = SimpleCache(
                 tempCacheDir,
                 LeastRecentlyUsedCacheEvictor(VideoPlayerConfig.MAX_CACHE_SIZE_BYTES),
-                StandaloneDatabaseProvider(requireContext())
+                StandaloneDatabaseProvider(this@VideoPlayerActivity)
             )
+            tempCache = cache
             dataSourceFactory = CacheDataSource.Factory()
-                .setCache(tempCache!!)
+                .setCache(cache)
                 .setCacheWriteDataSinkFactory {
                     CacheDataSink.Factory()
                         .setBufferSize(VideoPlayerConfig.CACHE_BUFFER_SIZE_BYTES.toInt())
@@ -1035,8 +1505,8 @@ class VideoPlayerFragment : Fragment() {
                     DefaultHttpDataSource.Factory()
                         .setUserAgent(
                             Util.getUserAgent(
-                                requireContext(),
-                                requireContext().packageName
+                                this@VideoPlayerActivity,
+                                this@VideoPlayerActivity.packageName
                             )
                         )
                 )
@@ -1046,16 +1516,17 @@ class VideoPlayerFragment : Fragment() {
     /**
      * Connects to VideoPlaybackService and initializes components.
      */
+
     private fun connectToService() {
         mediaSessionManager.connect(
             onConnected = { controller ->
                 mediaController = controller
-                binding.player.player = controller
+                playerView?.player = controller
 
                 // Initialize components that depend on player
                 playbackStateManager =
-                    PlaybackStateManager(controller, viewModel, viewLifecycleOwner)
-                gestureHandler = GestureHandler(requireActivity(), object : GestureActionListener {
+                    PlaybackStateManager(controller, viewModel, this@VideoPlayerActivity)
+                gestureHandler = GestureHandler(this@VideoPlayerActivity, object : GestureActionListener {
                     override fun onSingleTap() {
                         singleClick()
                     }
@@ -1073,12 +1544,12 @@ class VideoPlayerFragment : Fragment() {
                     }
 
                     override fun onSeekChange(deltaValue: Float) {
-                        seekTo(deltaValue)
+                        seekByGesture(deltaValue)
                     }
                 })
 
                 // Set up touch listener for gestures
-                binding.player.setOnTouchListener { _, event ->
+                playerView?.setOnTouchListener { _, event ->
                     gestureHandler?.gestureDetector?.onTouchEvent(event) ?: false
                 }
 
@@ -1119,30 +1590,14 @@ class VideoPlayerFragment : Fragment() {
         )
     }
 
-
-    /**
-     * Flag to track if auto-play has been triggered for this page entry.
-     * Reset in onViewCreated to allow auto-play after configuration changes.
-     */
-    private var hasAutoPlayed = false
-
-    /**
-     * Player listener for UI updates.
-     * Stored to allow removal to prevent memory leaks.
-     */
-    private var playerListener: Player.Listener? = null
-
-    /**
-     * Sets up player listeners (moved from setup()).
-     */
     private fun setupPlayerListeners() {
         // Remove existing listener to avoid memory leak
-        playerListener?.let { mediaController?.removeListener(it) }
+        runCatching { playerListener?.let { mediaController?.removeListener(it) } }
 
         // FR-6：长加载判定（会话级；onDestroyView 里 cancel）
         if (stallDetector == null) {
             stallDetector = StallDetector(
-                scope = viewLifecycleOwner.lifecycleScope,
+                scope = this@VideoPlayerActivity.lifecycleScope,
                 onSustainedStall = { elapsedMs -> onSustainedStall(elapsedMs) }
             )
         }
@@ -1187,13 +1642,20 @@ class VideoPlayerFragment : Fragment() {
                         if (!isInitialized) {
                             return
                         }
-                        if (isAutoPlay) {
-                            var currentPosition = viewModel.position.value ?: 0
-                            if (currentPosition > 0) {
-                                playItem(--currentPosition)
+                        if (autoPlayEnabled) {
+                            val episodeCount = episodeAdapter?.list?.size ?: 0
+                            val currentPosition = currentEpisodeId()
+                                ?.let(::findPositionByEpisodeId)
+                                ?.takeIf { it >= 0 }
+                                ?: (viewModel.position.value ?: -1)
+                            resolveNextAutoPlayPosition(
+                                currentPosition = currentPosition,
+                                episodeCount = episodeCount,
+                            )?.let { nextPosition ->
+                                playItem(nextPosition)
                             }
                         } else {
-                            requireActivity().finish()
+                            finish()
                         }
                     }
                 }
@@ -1208,7 +1670,10 @@ class VideoPlayerFragment : Fragment() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                binding.progressbar.isVisible = !isPlaying
+                playerViewModel.onPlaybackState(
+                isPlaying = isPlaying,
+                isBuffering = mediaController?.playbackState == Player.STATE_BUFFERING,
+            )
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1234,7 +1699,7 @@ class VideoPlayerFragment : Fragment() {
                     pendingLocalSwitchState = null
                     localProbePending = false
                     deferredOnlineStart = null
-                    requireActivity().showToast(R.string.download_fallback_to_online)
+                    showToast(R.string.download_fallback_to_online)
                     val videoFile = lastVideoFile?.takeIf {
                         episodeId == null || it.episodeId == null || it.episodeId == episodeId
                     }
@@ -1251,7 +1716,7 @@ class VideoPlayerFragment : Fragment() {
                     // lastVideoFile 未命中当前集时禁止直跳反馈页: 先查本地 Room 缓存(T3-4 已落库),
                     // 若仍未命中则挂起保位状态, 等待 fetchVideoFiles 返回后起播在线源.
                     pendingLocalFallback = PendingLocalFallback(episodeId, state, error)
-                    viewLifecycleOwner.lifecycleScope.launch {
+                    this@VideoPlayerActivity.lifecycleScope.launch {
                         val dbFiles = withContext(downloadIoDispatcher) {
                             database.videoFileDao().queryByEpisodeId(episodeId).orEmpty()
                         }
@@ -1299,13 +1764,6 @@ class VideoPlayerFragment : Fragment() {
         playerListener?.let { mediaController?.addListener(it) }
     }
 
-    // ==================================== T7: 本地优先播放 ====================================
-
-    /**
-     * 起播前本地探测(@Named("downloadIo") 后台线程, 严禁主线程 Room/SAF 阻塞):
-     * 命中 COMPLETED 且文件有效 -> 直接用 `file://` 或 `content://` 起播并跳过在线节点路由;
-     * 未命中/文件失效 -> 执行被挂起的在线起播.
-     */
     private fun tryPlayLocal(episodeId: UUID, mediaDescriptionCompat: MediaDescriptionCompat?) {
         val token = ++localProbeToken
         localProbePending = true
@@ -1320,7 +1778,7 @@ class VideoPlayerFragment : Fragment() {
         if (pendingLocalFallback != null && pendingLocalFallback?.episodeId != episodeId) {
             pendingLocalFallback = null
         }
-        viewLifecycleOwner.lifecycleScope.launch {
+        this@VideoPlayerActivity.lifecycleScope.launch {
             val result = withContext(downloadIoDispatcher) {
                 val resolved = localPlaybackResolver.resolveLocalPlayback(episodeId)
                 val progress = if (resolved != null) viewModel.fetchWatchProgress(episodeId) else null
@@ -1342,7 +1800,15 @@ class VideoPlayerFragment : Fragment() {
                 }
                 val deferred = deferredOnlineStart
                 deferredOnlineStart = null
-                deferred?.invoke()
+                if (deferred != null) {
+                    deferred.invoke()
+                } else {
+                    onLocalProbeMissedWithoutDeferred(
+                        tracker = episodeClickAutoPlayTracker,
+                        episodeId = episodeId,
+                        terminalFetchEpisodeId = videoFilesFetchTerminalEpisodeId,
+                    )
+                }
                 return@launch
             }
             val uri = resolved.uri
@@ -1357,12 +1823,7 @@ class VideoPlayerFragment : Fragment() {
             if (description != null) {
                 if (episodeIdOf(currentMediaDescription) != episodeId) {
                     currentMediaDescription = description
-                    binding.toolbar.title =
-                        if (viewModel.isJaFirst || TextUtils.isEmpty(description.title)) {
-                            description.subtitle
-                        } else {
-                            description.title
-                        }
+                    playerViewModel.onTitleChanged(formatEpisodeTitleForUi(description))
                 }
                 if (viewModel.mediaDescritionLiveData.value == null) {
                     viewModel.mediaDescritionLiveData.value = description
@@ -1377,14 +1838,18 @@ class VideoPlayerFragment : Fragment() {
                 playbackStateManager?.updateWatchProgressEntity(watchProgress)
             }
             ensureWatchProgressTracking(description, watchProgress)
+            val clickSwitch = consumeEpisodeClickSwitchState(
+                tracker = episodeClickAutoPlayTracker,
+                episodeId = episodeId,
+            )
             if (mediaController != null) {
                 deferredOnlineStart = null
                 pendingLocalPlayback = null
                 pendingLocalSwitchState = null
-                applyPlaybackUri(uri, null, description)
+                applyPlaybackUri(uri, clickSwitch, description)
             } else {
                 pendingLocalPlayback = uri
-                pendingLocalSwitchState = null
+                pendingLocalSwitchState = clickSwitch
             }
         }
     }
@@ -1394,6 +1859,7 @@ class VideoPlayerFragment : Fragment() {
      * 命中则保位切回本地 file:// 或 content://, 未命中则切到在线播放链路.
      */
     private fun handleManualSourceSwitch(videoFile: VideoFileEntity) {
+        episodeClickAutoPlayTracker.clear()
         val episodeId = videoFile.episodeId ?: currentEpisodeId()
         val controller = mediaController
         val switchState = if (controller != null) {
@@ -1415,7 +1881,7 @@ class VideoPlayerFragment : Fragment() {
         val token = ++localProbeToken
         localProbePending = true
         deferredOnlineStart = null
-        viewLifecycleOwner.lifecycleScope.launch {
+        this@VideoPlayerActivity.lifecycleScope.launch {
             val localUri = withContext(downloadIoDispatcher) {
                 localPlaybackResolver.resolveLocalUri(episodeId, videoFile.id)
             }
@@ -1501,7 +1967,7 @@ class VideoPlayerFragment : Fragment() {
         routingManager.startSession(canonical)
         startProbeIfNeeded(canonical)
         if (routingManager.needRoute()) { // L7
-            viewLifecycleOwner.lifecycleScope.launch {
+            this@VideoPlayerActivity.lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     routingManager.resolveIfNeeded(canonical)
                 }
@@ -1513,21 +1979,6 @@ class VideoPlayerFragment : Fragment() {
             applyPlaybackUri(canonicalUri, switch, mediaDesc)
         }
         return true
-    }
-
-    private fun updateSourceList(list: List<VideoFileEntity>) {
-        val adapter = binding.sourceList.adapter as ArrayAdapter<VideoFileEntity>
-        adapter.clear()
-        adapter.addAll(list)
-        binding.toolbar.menu.findItem(R.id.action_source)?.isVisible = list.size > 1
-        binding.sourceList.setOnItemClickListener { _, _, position, _ ->
-            list.getOrNull(position)?.let { selected ->
-                hideViewWithAnimation(binding.sourceListRoot)
-                viewModel.isListShowing.postValue(false)
-                manualSourceSwitchRequested = true
-                viewModel.videoFileLiveData.postValue(selected)
-            }
-        }
     }
 
     private fun consumePendingFallbackOnUnavailable(episodeId: UUID?) {
@@ -1638,52 +2089,6 @@ class VideoPlayerFragment : Fragment() {
             .build()
     }
 
-    fun showControllerUI() {
-        binding.player.showController()
-    }
-
-    fun hideControllerUI() {
-        binding.player.hideController()
-    }
-
-    fun showSourceListView() {
-        hideControllerUI()
-        showViewAnimation(binding.sourceListRoot)
-        viewModel.isListShowing.postValue(true)
-    }
-
-    fun showEpisodeListView() {
-        hideControllerUI()
-        showViewAnimation(binding.listviewEpisode)
-        viewModel.isListShowing.postValue(true)
-    }
-
-    // ==================================== 播放节点路由（FR-1/2/3/4/5/6） ====================================
-
-    private fun setupNodePanel() {
-        val adapter = NodeAdapter(requireContext()) { item -> onNodeSelected(item) }
-        nodeAdapter = adapter
-        binding.nodeList.adapter = adapter
-        binding.nodeList.setOnItemClickListener { _, _, position, _ ->
-            adapter.dispatchSelection(position)
-        }
-        viewModel.routingSupportedLiveData.observe(viewLifecycleOwner) { supported ->
-            // FR-1：能力 no → 隐藏入口；unknown（还没探测）保持隐藏
-            if (supported != null) {
-                binding.toolbar.menu.findItem(R.id.action_node)?.isVisible = supported
-            }
-        }
-        viewModel.currentNodeLiveData.observe(viewLifecycleOwner) { backend ->
-            updateNodeMenuTitle(backend)
-        }
-        viewModel.nodeListLiveData.observe(viewLifecycleOwner) { items ->
-            adapter.submit(items)
-            val index = adapter.indexOfCurrent()
-            if (index >= 0) binding.nodeList.setItemChecked(index, true)
-        }
-    }
-
-    /** FR-1：进入播放器后、首个 videoFile 加载时后台探测一次；探测绝不阻塞播放。 */
     private fun startProbeIfNeeded(canonical: String) {
         if (probeStarted) return
         probeStarted = true
@@ -1703,16 +2108,45 @@ class VideoPlayerFragment : Fragment() {
         mediaDesc: MediaDescriptionCompat?
     ) {
         val p = mediaController ?: return
+        if (!runCatching { p.isConnected }.getOrDefault(false)) {
+            Log.w(TAG, "applyPlaybackUri skipped: controller disconnected")
+            return
+        }
+        runCatching { applyPlaybackUriInternal(p, uri, switch, mediaDesc) }
+            .onFailure { error -> Log.e(TAG, "applyPlaybackUri failed", error) }
+    }
+
+    private fun applyPlaybackUriInternal(
+        p: MediaController,
+        uri: android.net.Uri,
+        switch: SwitchState?,
+        mediaDesc: MediaDescriptionCompat?
+    ) {
+        lastPlaybackUri = uri
         val currentUri = p.currentMediaItem?.localConfiguration?.uri
+        if (switch != null) {
+            lastKnownPositionMs = switch.positionMs.coerceAtLeast(0L)
+        } else if (currentUri?.toString() != uri.toString()) {
+            lastKnownPositionMs = 0L
+        }
         if (currentUri?.toString() == uri.toString()) {
+            val action = resolvePlaybackUriApplyAction(
+                sameUri = true,
+                isIdle = p.playbackState == Player.STATE_IDLE,
+                switchPositionMs = switch?.positionMs,
+                switchPlayWhenReady = switch?.playWhenReady,
+            )
             if (switch != null) {
                 Log.d(
                     ROUTING_LOG_TAG,
                     "switch start positionMs=${switch.positionMs} playWhenReady=${switch.playWhenReady}"
                 ) // L14
-                if (switch.positionMs > 0) p.seekTo(switch.positionMs)
-                p.playWhenReady = switch.playWhenReady
             }
+            if (action.shouldPrepare) {
+                p.prepare()
+            }
+            action.seekPositionMs?.let { p.seekTo(it) }
+            action.targetPlayWhenReady?.let { p.playWhenReady = it }
             Log.d(
                 "VideoPlayer",
                 "MediaItem URI unchanged, skipping setMediaItem to avoid re-buffering. Current URI: " +
@@ -1730,14 +2164,20 @@ class VideoPlayerFragment : Fragment() {
         } else {
             uri.parseMediaItem()
         }
+        val action = resolvePlaybackUriApplyAction(
+            sameUri = false,
+            isIdle = p.playbackState == Player.STATE_IDLE,
+            switchPositionMs = switch?.positionMs,
+            switchPlayWhenReady = switch?.playWhenReady,
+        )
         if (switch != null) {
             Log.d(
                 ROUTING_LOG_TAG,
                 "switch start positionMs=${switch.positionMs} playWhenReady=${switch.playWhenReady}"
             ) // L14
         }
-        if (switch != null) {
-            p.setMediaItem(initialItem, switch.positionMs)
+        if (action.seekPositionMs != null) {
+            p.setMediaItem(initialItem, action.seekPositionMs)
         } else {
             p.setMediaItem(initialItem)
         }
@@ -1748,8 +2188,10 @@ class VideoPlayerFragment : Fragment() {
             "Set MediaItem (URI changed), title: ${mediaDesc?.title}, artist: ${mediaDesc?.subtitle}, " +
                 "URI: ${RoutingResolver.normalizedCacheKey(uri.toString())}"
         )
-        p.prepare()
-        if (switch != null) p.playWhenReady = switch.playWhenReady
+        if (action.shouldPrepare) {
+            p.prepare()
+        }
+        action.targetPlayWhenReady?.let { p.playWhenReady = it }
         Log.d("VideoPlayer", "Player prepare() called, will trigger auto-play when ready")
         loadArtworkIfNeeded(uri, mediaDesc, p)
     }
@@ -1853,31 +2295,6 @@ class VideoPlayerFragment : Fragment() {
         }
     }
 
-    /** FR-2：打开节点面板（先渲染缓存，再拉取最新）。 */
-    fun showNodeListView() {
-        hideControllerUI()
-        showViewAnimation(binding.nodeListRoot)
-        viewModel.isListShowing.postValue(true)
-        routingManager.publishCachedNodes()
-        val canonical = currentCanonicalUrl ?: return
-        lifecycleScope.launch {
-            val fresh = withContext(Dispatchers.IO) { routingManager.refreshBackends(canonical) }
-            if (fresh == null && routingPreferences.cachedBackends() == null) {
-                showToast(getString(R.string.node_list_empty))
-            }
-        }
-    }
-
-    private fun hideNodePanel() {
-        hideViewWithAnimation(binding.nodeListRoot)
-        viewModel.isListShowing.postValue(false)
-    }
-
-    /**
-     * FR-3/FR-4（2026-10-12 调整）：点击节点（或"自动"）→ **立即写全局偏好**；
-     * 正在看画面时不打断，登记为"待生效"，等下一次缓冲/暂停/切集/出错再真正换源；
-     * 没有画面帧或已暂停时直接换。按下不弹提示，真正切换时才 toast。
-     */
     private fun onNodeSelected(item: NodeItem) {
         val canonical = currentCanonicalUrl ?: return
         val selectedLabel: String
@@ -1923,17 +2340,6 @@ class VideoPlayerFragment : Fragment() {
         }
     }
 
-    /** FR-7：入口文案随状态变化（自动 / 实际节点 label）。 */
-    private fun updateNodeMenuTitle(backend: BackendDto?) {
-        val item = binding.toolbar.menu.findItem(R.id.action_node) ?: return
-        val state = backend?.displayLabel
-            ?: routingPreferences.preference().label
-            ?: getString(R.string.node_auto)
-        item.title = getString(R.string.title_action_node_state, state)
-        item.tooltipText = item.title
-    }
-
-    /** FR-6：长加载触发故障转移。 */
     private fun onSustainedStall(elapsedMs: Long) {
         if (viewModel.routingSupportedLiveData.value != true) return
         if (!routingManager.canFailover()) {
@@ -2042,7 +2448,7 @@ class VideoPlayerFragment : Fragment() {
 
         // Open FeedbackActivity with error information
         val intent = FeedbackActivity.newInstance(
-            requireContext(),
+            this@VideoPlayerActivity,
             episodeId,
             videoFileId
         )
@@ -2055,225 +2461,188 @@ class VideoPlayerFragment : Fragment() {
     /** media3 的 IO 类错误码：ERROR_CODE_IO_UNSPECIFIED(2000) .. IO_READ_POSITION_OUT_OF_RANGE(2008)。 */
     private fun isIoError(errorCode: Int): Boolean = errorCode in 2000..2008
 
-    fun showViewAnimation(view: View) {
-        if (view == null || view.visibility == View.VISIBLE) {
-            return
-        }
-        view.visibility = View.VISIBLE
-        val animation = AnimationUtils.loadAnimation(requireContext(), R.anim.slide_in_right)
-        view.animation = animation
-        if (view is ListView) {
-            val listView = view
-            // checkedItemPosition 为 -1（还没有选中项）时不做无意义的滚动
-            listView.post {
-                val checked = listView.checkedItemPosition
-                if (checked >= 0) listView.smoothScrollToPosition(checked)
-            }
-        }
-    }
-
-    fun onBackPressed(): Boolean {
-        return if (isListViewShowing()) {
-            hideViewWithAnimation(binding.listviewEpisode)
-            hideViewWithAnimation(binding.sourceListRoot)
-            hideViewWithAnimation(binding.nodeListRoot)
-            viewModel.isListShowing.postValue(false)
-            true
-        } else false
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun setup() {
-        requireActivity().volumeControlStream = STREAM_MUSIC
-        IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY).run {
-            requireActivity().registerReceiver(broadcastReceiver, this)
-        }
-        viewModel.isPlaying.observe(viewLifecycleOwner) {
-            when (it) {
-                true -> {
-                    startPlay()
-                }
-
-                false -> {
-                    pausePlay()
-                }
-            }
-        }
-        // Player listener will be set up in setupPlayerListeners() after service connection
-        // Player is managed by Service, don't set playWhenReady here
-        binding.player.setOnTouchListener { _, event ->
-            gestureHandler?.gestureDetector?.onTouchEvent(
-                event
-            ) ?: false
-        }
-
-        // Observe brightness changes and update UI
-        viewModel.brighnessLiveData.observe(viewLifecycleOwner) {
-            val per: Float =
-                it / VideoPlayerConfig.BRIGHTNESS_ADJUSTMENT_FACTOR * VideoPlayerConfig.MAX_BRIGHTNESS
-            var currentBrightness =
-                requireActivity().window.attributes.screenBrightness * VideoPlayerConfig.MAX_BRIGHTNESS
-            if (currentBrightness < 0) {
-                currentBrightness =
-                    Settings.System.getInt(
-                        requireContext().contentResolver,
-                        Settings.System.SCREEN_BRIGHTNESS,
-                        0
-                    )
-                        .toFloat()
-            }
-            currentBrightness += per
-            currentBrightness = currentBrightness
-                .coerceAtMost(VideoPlayerConfig.MAX_BRIGHTNESS)
-                .coerceAtLeast(VideoPlayerConfig.MIN_BRIGHTNESS)
-
-            val layoutpars = requireActivity().window.attributes
-            layoutpars.screenBrightness = currentBrightness / VideoPlayerConfig.MAX_BRIGHTNESS
-            requireActivity().window.attributes = layoutpars
-            showBrightnessVal((currentBrightness / 2.55).toInt())
-        }
-        viewModel.soundLiveData.observe(viewLifecycleOwner) {
-            var currentVol = audioManager.getStreamVolume(STREAM_MUSIC)
-            val maxVol = audioManager.getStreamMaxVolume(STREAM_MUSIC)
-            currentVol += it.toInt()
-            currentVol = currentVol.coerceAtMost(maxVol).coerceAtLeast(0)
-            audioManager.setStreamVolume(STREAM_MUSIC, currentVol, 0)
-            showVolumeVal(currentVol * VideoPlayerConfig.VOLUME_DISPLAY_MULTIPLIER)
-        }
-        viewModel.seekPositionLiveData.observe(viewLifecycleOwner) {
-            showControllerUI()
-            mediaController?.let { p ->
-                var d = p.currentPosition + it * VideoPlayerConfig.SEEK_STEP_DURATION_MS
-                binding.viewgroupProgress.isVisible = true
-                binding.textviewExoPosition.text =
-                    "${
-                        Util.getStringForTime(
-                            StringBuilder(),
-                            Formatter(StringBuilder(), Locale.getDefault()),
-                            p.currentPosition.coerceAtLeast(0)
-                        )
-                    }/${
-                        Util.getStringForTime(
-                            StringBuilder(),
-                            Formatter(StringBuilder(), Locale.getDefault()),
-                            p.duration
-                        )
-                    }"
-                p.seekTo(d)
-            }
-            binding.viewgroupProgress.postDelayed({
-                binding.viewgroupProgress.isVisible = false
-            }, VideoPlayerConfig.PROGRESS_INDICATOR_DURATION_MS)
-        }
-    }
-
-    fun showBrightnessVal(value: Int) {
-        binding.imageviewValue.setImageResource(
-            if (value < VideoPlayerConfig.BRIGHTNESS_LOW_THRESHOLD) R.drawable.brightness_low
-            else if (value < VideoPlayerConfig.BRIGHTNESS_HALF_THRESHOLD) R.drawable.brightness_half
-            else R.drawable.brightness_high
-        )
-        internalShowUI(value)
-    }
-
-    fun showVolumeVal(value: Int) {
-        binding.imageviewValue.setImageResource(
-            if (value < VideoPlayerConfig.BRIGHTNESS_LOW_THRESHOLD) R.drawable.volume_down
-            else if (value < VideoPlayerConfig.BRIGHTNESS_HALF_THRESHOLD) R.drawable.volume_half
-            else R.drawable.volume_up
-        )
-        internalShowUI(value)
-    }
-
-    fun internalShowUI(value: Int) {
-        binding.viewgroupValue.isVisible = true
-        binding.value = value
-        binding.viewgroupValue.postDelayed({
-            binding.viewgroupValue.isVisible = false
-        }, VideoPlayerConfig.VALUE_INDICATOR_DURATION_MS)
-    }
-
-    fun hideViewWithAnimation(view: View) {
-        binding.root.postDelayed({
-            view.isVisible = false
-            val animation = AnimationUtils.loadAnimation(requireContext(), R.anim.slide_out_right)
-            view.animation = animation
-        }, VideoPlayerConfig.HIDE_ANIMATION_DELAY_MS)
-    }
-
-    private fun singleClick() {
-        if (binding.listviewEpisode.isVisible || binding.sourceListRoot.isVisible ||
-            binding.nodeListRoot.isVisible
-        ) {
-            hideViewWithAnimation(binding.listviewEpisode)
-            hideViewWithAnimation(binding.sourceListRoot)
-            hideViewWithAnimation(binding.nodeListRoot)
-            viewModel.isListShowing.postValue(false)
-            return
-        }
-        if (binding.player.isControllerFullyVisible) {
-            hideControllerUI()
-        } else {
-            showControllerUI()
-        }
-    }
-
-    private fun playState() {
-        val controller = mediaController
-        if (controller == null) {
-            viewModel.isPlaying.postValue(viewModel.isPlaying.value?.not())
-            return
-        }
-        if (controller.isPlaying || controller.playWhenReady) {
-            viewModel.isPlaying.postValue(false)
-            return
-        }
-        if (controller.playbackState == Player.STATE_ENDED) {
-            controller.seekTo(0L)
-        }
-        viewModel.isPlaying.postValue(true)
-    }
-
-    /**
-     * Adjusts brightness based on gesture delta.
-     */
-    private fun adjustBrightness(deltaValue: Float) {
-        viewModel.brighnessLiveData.postValue(deltaValue)
-    }
-
-    /**
-     * Adjusts volume based on gesture delta.
-     */
-    private fun adjustVolume(deltaValue: Float) {
-        viewModel.soundLiveData.postValue(deltaValue)
-    }
-
-    /**
-     * Seeks playback position based on gesture delta.
-     */
-    private fun seekTo(deltaValue: Float) {
-        viewModel.seekPositionLiveData.postValue(deltaValue.toLong())
-    }
-
-    private fun startPlay() {
-        // Audio focus is managed by VideoPlaybackService
-        mediaController?.let { p ->
-            p.playWhenReady = true
-            p.play()
-        }
-    }
-    private fun pausePlay() {
-        mediaController?.pause()
-    }
-    private fun stopPlay() {
-        // Audio focus is managed by VideoPlaybackService
-        mediaController?.stop()
-    }
-
-    private fun isListViewShowing() =
-        binding.listviewEpisode.isVisible || binding.sourceListRoot.isVisible ||
-            binding.nodeListRoot.isVisible
 }
 
-// Legacy VideoControllerListener interface removed - now using GestureActionListener
-// Legacy NormalGenstureDetector class removed - now using GestureHandler
+/** 换源 / 点集起播时保留或指定的位置与播放态；位置在真正换源那一刻现读。 */
+internal data class SwitchState(val positionMs: Long, val playWhenReady: Boolean)
+
+/**
+ * 追踪用户显式点击选集的一次性起播意图（CR-01 / CR-01-A / CR-01-B）。
+ *
+ * - `episodeId == null` 一律不消费（CR-01-A），避免无 ID 源刷新误消费目标集意图；
+ * - 仅在真正进入起播路径（直接在线、`deferredOnlineStart` lambda、或本地命中 apply 前）消费一次；
+ * - 取源失败 / 空列表终止时清理，避免后续刷新误起播（CR-01-B）。
+ */
+internal class EpisodeClickAutoPlayTracker {
+    private var pendingEpisodeId: UUID? = null
+
+    fun markUserEpisodeClick(episodeId: UUID?) {
+        pendingEpisodeId = episodeId
+    }
+
+    fun consumeForEpisode(episodeId: UUID?): Boolean {
+        val pending = pendingEpisodeId ?: return false
+        if (episodeId == null || pending != episodeId) return false
+        pendingEpisodeId = null
+        return true
+    }
+
+    fun clearForEpisode(episodeId: UUID?) {
+        if (episodeId != null && pendingEpisodeId == episodeId) {
+            pendingEpisodeId = null
+        }
+    }
+
+    fun clear() {
+        pendingEpisodeId = null
+    }
+}
+
+internal sealed interface OnlineVideoFileAction {
+    data object DeferUntilLocalProbeFinishes : OnlineVideoFileAction
+    data class StartNow(val switchState: SwitchState?) : OnlineVideoFileAction
+}
+
+/**
+ * `videoFileLiveData` 到达时的纯决策：
+ * 当 `localProbePending == true` 时绝不提前消费点击意图，留给 `deferredOnlineStart` 或 `tryPlayLocal`
+ * 实际生效的那一条链路消费（CR-01-A）。
+ */
+internal fun resolveOnlineVideoFileAction(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    localProbePending: Boolean,
+): OnlineVideoFileAction {
+    if (localProbePending) {
+        return OnlineVideoFileAction.DeferUntilLocalProbeFinishes
+    }
+    return OnlineVideoFileAction.StartNow(
+        consumeEpisodeClickSwitchState(tracker = tracker, episodeId = episodeId)
+    )
+}
+
+/**
+ * 真正进入起播路径（`deferredOnlineStart`、`tryPlayLocal` 命中或直接在线）时消费一次点击意图，
+ * 生成从 0 自动起播的 [SwitchState]（CR-01-A）。
+ */
+internal fun consumeEpisodeClickSwitchState(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+): SwitchState? = if (tracker.consumeForEpisode(episodeId)) {
+    SwitchState(positionMs = 0L, playWhenReady = true)
+} else {
+    null
+}
+
+/**
+ * `fetchVideoFiles` 到达空列表或错误终止分支时清理点击意图（CR-01-B）。
+ * 若本地探测仍挂起或当前已是本地播放，则保留给本地链路消费。
+ */
+internal fun onVideoFilesFetchTerminated(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    localProbePending: Boolean,
+    isLocalPlayback: Boolean,
+) {
+    if (!localProbePending && !isLocalPlayback) {
+        tracker.clearForEpisode(episodeId)
+    }
+}
+
+/** 若在线取源已提前终止（无 `deferredOnlineStart`）且本地探测也未命中，清理该集点击意图（CR-01-B）。 */
+internal fun onLocalProbeMissedWithoutDeferred(
+    tracker: EpisodeClickAutoPlayTracker,
+    episodeId: UUID?,
+    terminalFetchEpisodeId: UUID?,
+) {
+    if (episodeId != null && terminalFetchEpisodeId == episodeId) {
+        tracker.clearForEpisode(episodeId)
+    }
+}
+
+/**
+ * `applyPlaybackUriInternal` 的纯决策输出（CR-01 / CR-01-C）：
+ * 生产路径无论 `switch` 是否为空均通过 [resolvePlaybackUriApplyAction] 计算，
+ * 当 `switch == null` 时 `targetPlayWhenReady` 恒为 `null`（保持现有播放/暂停态）。
+ */
+internal data class PlaybackUriApplyAction(
+    val shouldPrepare: Boolean,
+    val seekPositionMs: Long?,
+    val targetPlayWhenReady: Boolean?,
+)
+
+internal fun resolvePlaybackUriApplyAction(
+    sameUri: Boolean,
+    isIdle: Boolean,
+    switchPositionMs: Long?,
+    switchPlayWhenReady: Boolean?,
+): PlaybackUriApplyAction = if (sameUri) {
+    if (switchPlayWhenReady == null) {
+        PlaybackUriApplyAction(
+            shouldPrepare = false,
+            seekPositionMs = null,
+            targetPlayWhenReady = null,
+        )
+    } else {
+        PlaybackUriApplyAction(
+            shouldPrepare = isIdle,
+            seekPositionMs = switchPositionMs?.takeIf { it > 0L },
+            targetPlayWhenReady = switchPlayWhenReady,
+        )
+    }
+} else {
+    PlaybackUriApplyAction(
+        shouldPrepare = true,
+        seekPositionMs = switchPositionMs,
+        targetPlayWhenReady = switchPlayWhenReady,
+    )
+}
+
+/**
+ * 将按 `episodeNo` 升序排列的选集列表反转为方案 B 倒序（最新集在最上），
+ * 并同步投影为 [PlayerEpisode] 列表，确保排序与封面集号同源。
+ */
+internal fun <T> applyDescendingPlaylistOrder(
+    sortedAscendingList: MutableList<T>,
+    project: (index: Int, total: Int, item: T) -> PlayerEpisode,
+): List<PlayerEpisode> {
+    sortedAscendingList.reverse()
+    val total = sortedAscendingList.size
+    return sortedAscendingList.mapIndexed { index, item -> project(index, total, item) }
+}
+
+/**
+ * 按方案 B（TC-117）构建 [PlayerEpisode]：封面集号优先使用真实 `episodeNo`（兼容跨季第 13 话起号与缺集），
+ * 仅当 `episodeNo` 缺失时回退为 `total - index`。
+ */
+internal fun createPlayerEpisode(
+    index: Int,
+    total: Int,
+    mediaId: String,
+    title: String?,
+    subtitle: String?,
+    thumbnailUrl: String?,
+    episodeNo: Int?,
+): PlayerEpisode = PlayerEpisode(
+    index = index,
+    mediaId = mediaId,
+    title = title,
+    subtitle = subtitle,
+    thumbnailUrl = thumbnailUrl,
+    displayNumber = episodeNo ?: (total - index),
+    episodeNo = episodeNo,
+)
+
+/**
+ * 计算方案 B 倒序列表在 [Player.STATE_ENDED] 时的下一集索引：
+ * 第 1 话位于 `episodeCount - 1`，最新集位于 `0`；按播出顺序前进一集对应 `currentPosition - 1`，
+ * 最新集播完、单集或索引越界时返回 `null` 停止。
+ */
+internal fun resolveNextAutoPlayPosition(
+    currentPosition: Int,
+    episodeCount: Int,
+): Int? {
+    if (episodeCount <= 1) return null
+    if (currentPosition !in 1 until episodeCount) return null
+    return currentPosition - 1
+}

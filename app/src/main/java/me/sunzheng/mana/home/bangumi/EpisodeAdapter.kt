@@ -15,7 +15,7 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.core.net.v2.database.EpisodeAndWatchprogress
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
-import me.sunzheng.mana.core.net.v2.loadUrl
+import me.sunzheng.mana.ui.image.loadUrl
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.download.ui.EpisodeDownloadButton
 import me.sunzheng.mana.utils.HostUtil.makeUp

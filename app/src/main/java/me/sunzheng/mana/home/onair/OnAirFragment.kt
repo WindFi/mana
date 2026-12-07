@@ -36,16 +36,21 @@ class OnAirFragment : Fragment() {
         }
     }
 
-    lateinit var binder: FragmentItemListBinding
+    private var _binder: FragmentItemListBinding? = null
+    private val binder: FragmentItemListBinding get() = _binder!!
     val viewModel by viewModels<MainViewModel>()
     var type = 0
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binder = FragmentItemListBinding.inflate(inflater)
-        binder.lifecycleOwner = this
+        _binder = FragmentItemListBinding.inflate(inflater)
         return binder.root
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        _binder = null
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {

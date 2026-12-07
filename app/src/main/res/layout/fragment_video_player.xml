@@ -1,18 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.coordinatorlayout.widget.CoordinatorLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
-    tools:context=".VideoPlayerActivity">
-
-    <data>
-
-        <variable
-            name="value"
-            type="Integer" />
-    </data>
-
-    <androidx.coordinatorlayout.widget.CoordinatorLayout
-        android:layout_width="match_parent"
+    android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@android:color/black">
         <androidx.media3.ui.PlayerView
@@ -162,7 +153,6 @@
                 android:layout_gravity="center_vertical"
                 android:layout_marginHorizontal="4dp"
                 android:max="100"
-                android:progress="@{value,default = 0}"
                 android:progressTint="#f0f0f0"
                 tools:progress="50" />
 
@@ -174,7 +164,6 @@
                 android:ems="2"
                 android:gravity="center"
                 android:inputType="number"
-                android:text="@{``+value, default = 0}"
                 android:textColor="@android:color/white"
                 tools:text="100" />
         </androidx.appcompat.widget.LinearLayoutCompat>
@@ -207,4 +196,3 @@
         </androidx.appcompat.widget.LinearLayoutCompat>
 
     </androidx.coordinatorlayout.widget.CoordinatorLayout>
-</layout>

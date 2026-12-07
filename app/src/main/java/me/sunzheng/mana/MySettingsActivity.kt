@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.databinding.DataBindingUtil
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -33,7 +32,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MySettingsActivity : AppCompatActivity() {
     val binding: ActivityMySettingsBinding by lazy {
-        DataBindingUtil.setContentView(this, R.layout.activity_my_settings)
+        ActivityMySettingsBinding.inflate(layoutInflater).also { setContentView(it.root) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

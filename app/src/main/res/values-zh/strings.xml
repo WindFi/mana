@@ -14,7 +14,7 @@
     <string name="hint_fragment_login_username">用户名</string>
     <string name="hint_fragment_login_password">密码</string>
     <string name="title_fragment_login_button">登录</string>
-    <string name="title_episode_textview">剧集( %1$s / %2$s )</string>
+    <string name="title_episode_textview">剧集( %1$d / %2$d )</string>
     <string name="episode_template">第 %1$s 话</string>
     <string name="title_activity_favorites">收藏</string>
     <string name="title_action_video_list">选集</string>
@@ -192,4 +192,47 @@
     <string name="mini_player_pause">暂停</string>
     <string name="mini_player_maximize">最大化</string>
     <string name="mini_player_close">关闭</string>
+
+    <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
+    <string name="compose_shell_tab_home">首页</string>
+    <string name="compose_shell_tab_profile">我的</string>
+
+    <string name="compose_profile_download_manager_summary">查看下载任务与存储空间</string>
+    <string name="compose_profile_download_path_summary_loading">正在检查存储...</string>
+
+    <string name="compose_player_back">返回</string>
+    <string name="compose_player_play">播放</string>
+    <string name="compose_player_pause">暂停</string>
+    <string name="compose_player_dismiss">关闭</string>
+    <string name="compose_player_feedback_unavailable">剧集尚未就绪，暂时无法反馈</string>
+
+    <string name="compose_feedback_reason_no_audio">有画面无声音</string>
+    <string name="compose_feedback_reason_no_video">有声音无画面</string>
+    <string name="compose_feedback_reason_no_av">无画面无声音</string>
+    <string name="compose_feedback_reason_other">其他</string>
+    <string name="compose_feedback_send_from">----send from %1$s</string>
+    <string name="compose_feedback_empty">没有可发送的内容</string>
+    <string name="compose_feedback_submitting">发送中…</string>
+    <string name="compose_feedback_failed">反馈发送失败</string>
+    <string name="compose_feedback_success">反馈已发送</string>
+
+    <!-- T6：下载管理页 -->
+    <string name="compose_download_back">返回</string>
+    <string name="compose_download_actions">更多操作</string>
+
+    <!-- T1 / T4：状态与详情、搜索页新增文案 -->
+    <string name="mana_state_retry">重试</string>
+    <string name="compose_detail_back">返回</string>
+    <string name="compose_detail_favorite">收藏状态</string>
+    <string name="compose_detail_summary_expand">展开</string>
+    <string name="compose_detail_summary_collapse">收起</string>
+    <string name="compose_detail_load_failed">详情加载失败，请重试</string>
+    <string name="compose_search_back">返回</string>
+    <string name="compose_search_clear">清除</string>
+    <string name="compose_search_history_title">搜索历史</string>
+    <string name="compose_search_end">没有更多结果</string>
+    <string name="password_show">显示密码</string>
+    <string name="password_hide">隐藏密码</string>
+    <string name="logout_confirm_message">确认退出当前账号？</string>
+    <string name="clear_text">清除</string>
 </resources>

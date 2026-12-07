@@ -11,7 +11,7 @@ import androidx.recyclerview.widget.SortedList
 import androidx.recyclerview.widget.SortedListAdapterCallback
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
-import me.sunzheng.mana.core.net.v2.loadUrl
+import me.sunzheng.mana.ui.image.loadUrl
 import me.sunzheng.mana.utils.ArrarysResourceUtils
 import me.sunzheng.mana.utils.LanguageSwitchUtils
 
