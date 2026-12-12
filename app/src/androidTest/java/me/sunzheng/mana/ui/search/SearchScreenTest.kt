@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -268,15 +269,15 @@ class SearchScreenTest {
         showScreen(viewModel = vm, initialQuery = "星穹")
 
         composeRule.onNodeWithTag(SearchFilterTestTags.BAR).assertIsDisplayed()
-        composeRule.onNodeWithTag(SearchFilterTestTags.typeChip(SearchItemType.ANIME)).performClick()
+        composeRule.onNodeWithTag(SearchFilterTestTags.typeChip(SearchItemType.ANIME))
+            .performScrollTo()
+            .performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(SearchFilterTestTags.typeChip(SearchItemType.ANIME))
             .assertIsSelected()
 
         // Open More Filters ModalBottomSheet, set subType=TV and eps=999
-        composeRule.onNodeWithTag(SearchFilterTestTags.MORE_CHIP).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(SearchFilterTestTags.SHEET).assertIsDisplayed()
+        openMoreFiltersSheet()
         composeRule.onNodeWithTag(SearchFilterTestTags.subTypeChip(SearchSubTypes.TV)).performClick()
         composeRule.onNodeWithTag(SearchFilterTestTags.EPS_INPUT).performTextInput("999")
         composeRule.onNodeWithTag(SearchFilterTestTags.APPLY_BUTTON).performClick()
@@ -298,20 +299,34 @@ class SearchScreenTest {
             .assertIsDisplayed()
 
         // Toggle sort order and reset advanced filters from sheet
-        composeRule.onNodeWithTag(SearchFilterTestTags.SORT_CHIP).performClick()
+        composeRule.onNodeWithTag(SearchFilterTestTags.SORT_CHIP)
+            .performScrollTo()
+            .performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(SearchFilterTestTags.SORT_CHIP).assertIsSelected()
 
-        composeRule.onNodeWithTag(SearchFilterTestTags.MORE_CHIP).performClick()
-        composeRule.waitForIdle()
+        openMoreFiltersSheet()
         composeRule.onNodeWithTag(SearchFilterTestTags.subTypeChip(SearchSubTypes.TV)).performClick()
         composeRule.onNodeWithTag(SearchFilterTestTags.APPLY_BUTTON).performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag(SearchFilterTestTags.MORE_CHIP).performClick()
-        composeRule.waitForIdle()
+        openMoreFiltersSheet()
         composeRule.onNodeWithTag(SearchFilterTestTags.RESET_BUTTON).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(SearchFilterTestTags.MORE_BADGE).assertDoesNotExist()
+    }
+
+    private fun openMoreFiltersSheet() {
+        composeRule.onNodeWithTag(SearchFilterTestTags.MORE_CHIP)
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = SHEET_WAIT_TIMEOUT_MS) {
+            runCatching {
+                composeRule.onNodeWithTag(SearchFilterTestTags.SHEET).assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag(SearchFilterTestTags.SHEET).assertIsDisplayed()
     }
 
     @Test
@@ -478,5 +493,9 @@ class SearchScreenTest {
         override suspend fun clearAll() {
             list.clear()
         }
+    }
+
+    companion object {
+        private const val SHEET_WAIT_TIMEOUT_MS = 5_000L
     }
 }
