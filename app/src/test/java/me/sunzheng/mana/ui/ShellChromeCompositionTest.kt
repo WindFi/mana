@@ -1,5 +1,7 @@
 package me.sunzheng.mana.ui
 
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -224,5 +226,79 @@ class ShellChromeCompositionTest {
                 tabRoutes = tabRoutes,
             ),
         )
+    }
+
+    @Test
+    fun computeShellTabInsetsUsesFallbackAndIgnoresStartOnNarrowScreen() {
+        val insets = computeShellTabInsets(
+            isWide = false,
+            topInset = 0.dp,
+            bottomInset = 0.dp,
+            startInset = 88.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+        )
+
+        assertEquals(0.dp, insets.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, insets.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(96.dp, insets.calculateTopPadding())
+        assertEquals(104.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsUsesMeasuredTopAndBottomOnNarrowScreen() {
+        val insets = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 92.dp,
+            startInset = 88.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+        )
+
+        assertEquals(0.dp, insets.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, insets.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(72.dp, insets.calculateTopPadding())
+        assertEquals(92.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsUsesExpandedStartFallbackOnWideFirstFrame() {
+        val insets = computeShellTabInsets(
+            isWide = true,
+            topInset = 0.dp,
+            bottomInset = 92.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 84.dp,
+        )
+
+        assertEquals(84.dp, insets.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(84.dp, insets.calculateRightPadding(LayoutDirection.Rtl))
+        assertEquals(0.dp, insets.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(96.dp, insets.calculateTopPadding())
+        assertEquals(0.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsUsesMeasuredStartAndDropsBottomOnWideScreen() {
+        val insets = computeShellTabInsets(
+            isWide = true,
+            topInset = 68.dp,
+            bottomInset = 92.dp,
+            startInset = 88.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 84.dp,
+        )
+
+        assertEquals(88.dp, insets.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(88.dp, insets.calculateRightPadding(LayoutDirection.Rtl))
+        assertEquals(0.dp, insets.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(68.dp, insets.calculateTopPadding())
+        assertEquals(0.dp, insets.calculateBottomPadding())
     }
 }
