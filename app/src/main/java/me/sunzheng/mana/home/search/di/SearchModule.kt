@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
+import me.sunzheng.mana.core.net.v2.database.BangumiFtsDao
 import me.sunzheng.mana.core.net.v2.di.RetrofitHolder
 import me.sunzheng.mana.home.search.data.BangumiSearchRepository
 import me.sunzheng.mana.home.search.data.DefaultBangumiSearchRepository
@@ -21,8 +22,10 @@ import me.sunzheng.mana.home.search.data.SearchHistoryStore
 import me.sunzheng.mana.home.search.data.SearchRemoteDataSource
 import me.sunzheng.mana.home.search.data.SearchTelemetry
 import me.sunzheng.mana.home.search.data.local.AndroidLegacySearchSuggestionsBridge
+import me.sunzheng.mana.home.search.data.local.FtsLocalSearchIndexImpl
 import me.sunzheng.mana.home.search.data.local.LikeLocalSearchIndex
 import me.sunzheng.mana.home.search.data.local.SearchHistoryStoreImpl
+import me.sunzheng.mana.home.search.data.local.SearchIndexBackfillCoordinator
 import me.sunzheng.mana.home.search.data.remote.BangumiSearchApiFactory
 import me.sunzheng.mana.home.search.data.remote.FallbackSearchRemoteDataSource
 import me.sunzheng.mana.home.search.data.remote.LogcatSearchTelemetry
@@ -33,7 +36,7 @@ import javax.inject.Named
 import javax.inject.Singleton
 
 /**
- * Search 模块独立 Hilt 装配(T1 绑定 [LikeLocalSearchIndex], T2 可无侵入升级为 FTS4 实现).
+ * Search 模块独立 Hilt 装配(T2 升级绑定 [FtsLocalSearchIndexImpl], 保留 [LikeLocalSearchIndex] 供降级与软回滚).
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -93,8 +96,38 @@ object SearchModule {
 
     @Provides
     @Singleton
+    fun provideSearchIndexBackfillCoordinator(
+        ftsDao: BangumiFtsDao,
+        telemetry: SearchTelemetry,
+        @Named("searchIo") ioDispatcher: CoroutineDispatcher,
+    ): SearchIndexBackfillCoordinator = SearchIndexBackfillCoordinator(
+        bangumiFtsDao = ftsDao,
+        telemetry = telemetry,
+        ioDispatcher = ioDispatcher,
+    )
+
+    @Provides
+    @Singleton
+    fun provideFtsLocalSearchIndexImpl(
+        database: AppDatabase,
+        ftsDao: BangumiFtsDao,
+        likeFallback: LikeLocalSearchIndex,
+        backfillCoordinator: SearchIndexBackfillCoordinator,
+        telemetry: SearchTelemetry,
+        @Named("searchIo") ioDispatcher: CoroutineDispatcher,
+    ): FtsLocalSearchIndexImpl = FtsLocalSearchIndexImpl(
+        bangumiDao = database.bangumiDao(),
+        bangumiFtsDao = ftsDao,
+        likeFallback = likeFallback,
+        backfillCoordinator = backfillCoordinator,
+        telemetry = telemetry,
+        ioDispatcher = ioDispatcher,
+    )
+
+    @Provides
+    @Singleton
     fun provideLocalSearchIndex(
-        impl: LikeLocalSearchIndex,
+        impl: FtsLocalSearchIndexImpl,
     ): LocalSearchIndex = impl
 
     @Provides
