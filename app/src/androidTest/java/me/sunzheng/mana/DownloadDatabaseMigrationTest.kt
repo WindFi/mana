@@ -10,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.di.MIGRATION_7_8
 import me.sunzheng.mana.core.net.v2.di.MIGRATION_8_9
+import me.sunzheng.mana.core.net.v2.di.MIGRATION_9_10
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
 import org.junit.After
@@ -115,13 +116,13 @@ class DownloadDatabaseMigrationTest {
     fun migration7To8To9KeepsExistingDataAndMatchesRoomSchema() {
         createV7Database(DB_NAME_V7)
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V7)
-            .addMigrations(MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
-            // 打开即执行 v7 -> v8 -> v9 迁移 + Room 全量 schema 校验.
+            // 打开即执行 v7 -> v8 -> v9 -> v10 迁移 + Room 全量 schema 校验.
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(9, sqlite.version)
+            assertEquals(10, sqlite.version)
 
             // 1. 既有 6 张表数据零丢失
             assertEquals("existing-bangumi", queryString(sqlite, "SELECT name FROM bangumi WHERE id = 'b1'"))
@@ -191,12 +192,12 @@ class DownloadDatabaseMigrationTest {
         )
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V8)
-            .addMigrations(MIGRATION_8_9)
+            .addMigrations(MIGRATION_8_9, MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(9, sqlite.version)
+            assertEquals(10, sqlite.version)
 
             val dao = database.downloadDao()
             val migrated = dao.queryByEpisodeId(existingEpisodeId)
