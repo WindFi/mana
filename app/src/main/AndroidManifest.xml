@@ -131,8 +131,9 @@
 
         <activity
             android:name=".FeedbackActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
             android:label="@string/title_activity_feedback"
-            android:theme="@style/AppTheme.FeedbackActivity"
+            android:theme="@style/AppTheme.NoActionBar"
             android:windowSoftInputMode="adjustResize" />
 
         <service

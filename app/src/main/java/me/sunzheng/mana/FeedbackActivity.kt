@@ -2,12 +2,18 @@ package me.sunzheng.mana
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.core.net.Status
@@ -19,14 +25,15 @@ import me.sunzheng.mana.ui.theme.ThemeModeController
 import javax.inject.Inject
 
 /**
- * 反馈页宿主（T5）。
+ * Feedback Activity host (MANA-66 / T4).
  *
- * 本单仍由独立 Activity 承载（架构 12 / 拆解 T5 第 4 条）：路由并入 `ManaNavHost` 是 T4 的事，
- * 本单**不修改** `ManaNavHost.kt`。页面结构、提交契约、错误预填与 Snackbar 行为均与迁移前一致，
- * 只是渲染层从 `activity_feedback` 的 XML 布局换成了 [FeedbackScreen]。
+ * Uses [ComponentActivity] + [enableEdgeToEdge] + `@style/AppTheme.NoActionBar` to avoid
+ * `AppCompatDelegate.MODE_NIGHT_NO` overriding `Configuration.uiMode` (which triggers
+ * Android 17 Expanded Dark Theme algorithmic inversion) and to keep status bar edge-to-edge
+ * consistent with [MainActivity] on Android 12+.
  */
 @AndroidEntryPoint
-class FeedbackActivity @Inject constructor() : AppCompatActivity() {
+class FeedbackActivity @Inject constructor() : ComponentActivity() {
 
     var episodeId: String? = null
     var videoFileId: String? = null
@@ -38,8 +45,10 @@ class FeedbackActivity @Inject constructor() : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 旧壳依赖主题里的 ActionBar；Compose 版自带顶栏，隐藏系统 ActionBar 避免双栏。
-        supportActionBar?.hide()
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.decorView.isForceDarkAllowed = false
+        }
         val bundle = savedInstanceState ?: intent.extras ?: Bundle()
         episodeId = bundle.getString(ARGS_EPISODE_ID_STR)
         videoFileId = bundle.getString(ARGS_VIDEOFILE_ID_STR)
@@ -60,6 +69,10 @@ class FeedbackActivity @Inject constructor() : AppCompatActivity() {
 
         setContent {
             ManaTheme(controller = themeModeController) {
+                val bgArgb = MaterialTheme.colorScheme.background.toArgb()
+                LaunchedEffect(bgArgb) {
+                    window.setBackgroundDrawable(ColorDrawable(bgArgb))
+                }
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 FeedbackScreen(
                     state = state,
