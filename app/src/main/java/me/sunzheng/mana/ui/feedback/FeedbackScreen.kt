@@ -4,6 +4,7 @@ import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -42,20 +44,31 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import me.sunzheng.mana.R
 import me.sunzheng.mana.feedback.FeedbackReason
 import me.sunzheng.mana.feedback.FeedbackUiState
+import me.sunzheng.mana.ui.components.ManaBrandStatusBarScrim
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.player.PlayerBackIcon
 
@@ -100,6 +113,12 @@ fun FeedbackScreen(
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    var scrollTopInWindow by remember { mutableIntStateOf(0) }
+    var inputTopInWindow by remember { mutableIntStateOf(0) }
+    var inputHeight by remember { mutableIntStateOf(0) }
+    var contentFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
         val message = state.message ?: return@LaunchedEffect
@@ -109,154 +128,207 @@ fun FeedbackScreen(
     LaunchedEffect(state.submitted) {
         if (state.submitted) onSubmitted()
     }
+    LaunchedEffect(contentFocused, scrollState.viewportSize, inputHeight) {
+        if (!contentFocused || inputHeight <= 0 || scrollState.viewportSize <= 0) {
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        val viewportHeight = scrollState.viewportSize
+        val marginPx = with(density) { 8.dp.roundToPx() }
+        val topInViewport = inputTopInWindow - scrollTopInWindow
+        val bottomInViewport = topInViewport + inputHeight
+        if (topInViewport >= marginPx && bottomInViewport <= viewportHeight - marginPx) {
+            return@LaunchedEffect
+        }
+        val target = if (inputHeight + marginPx * 2 <= viewportHeight) {
+            if (bottomInViewport > viewportHeight - marginPx) {
+                scrollState.value + (bottomInViewport - (viewportHeight - marginPx))
+            } else {
+                scrollState.value + (topInViewport - marginPx)
+            }
+        } else {
+            scrollState.value + (bottomInViewport - (viewportHeight - marginPx))
+        }.coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(target)
+    }
 
-    Scaffold(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .testTag(FeedbackScreenTestTags.ROOT),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            Box(modifier = Modifier.testTag(FeedbackScreenTestTags.TOP_BAR)) {
-                ManaBrandTopAppBar(
-                    title = stringResource(R.string.title_activity_feedback),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag(FeedbackScreenTestTags.BACK_BUTTON),
-                        ) {
-                            Icon(
-                                imageVector = PlayerBackIcon,
-                                contentDescription = stringResource(R.string.compose_player_back),
+    ) {
+        val isCompactHeight = maxHeight < 480.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            contentWindowInsets = WindowInsets.systemBars,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            // Keep status bar scrim fixed while topBar scrolls with content on compact landscape + IME.
+            topBar = { ManaBrandStatusBarScrim() },
+            floatingActionButton = {
+                if (state.canSubmit) {
+                    FloatingActionButton(
+                        onClick = onSubmit,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout
+                                    .exclude(WindowInsets.navigationBars)
+                                    .only(WindowInsetsSides.Horizontal),
                             )
-                        }
-                    },
-                )
-            }
-        },
-        floatingActionButton = {
-            if (state.canSubmit) {
-                FloatingActionButton(
-                    onClick = onSubmit,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            .windowInsetsPadding(
+                                WindowInsets.ime.exclude(WindowInsets.navigationBars),
+                            )
+                            .testTag(FeedbackScreenTestTags.SUBMIT_FAB),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_menu_send_24dp),
+                            contentDescription = stringResource(R.string.title_send_fabpref),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                Column(
                     modifier = Modifier
-                        .windowInsetsPadding(
-                            WindowInsets.displayCutout
-                                .exclude(WindowInsets.navigationBars)
-                                .only(WindowInsetsSides.Horizontal),
+                        .fillMaxSize()
+                        // Consume only Horizontal + Top from Scaffold innerPadding so navigationBars
+                        // remains unconsumed for ime.exclude(navigationBars) below.
+                        .consumeWindowInsets(
+                            WindowInsets.systemBars.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
+                            ),
                         )
                         .windowInsetsPadding(
                             WindowInsets.ime.exclude(WindowInsets.navigationBars),
                         )
-                        .testTag(FeedbackScreenTestTags.SUBMIT_FAB),
+                        .onGloballyPositioned {
+                            scrollTopInWindow = it.positionInWindow().y.roundToInt()
+                        }
+                        .verticalScroll(scrollState),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_menu_send_24dp),
-                        contentDescription = stringResource(R.string.title_send_fabpref),
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .consumeWindowInsets(padding)
-                    .windowInsetsPadding(
-                        WindowInsets.displayCutout
-                            .exclude(WindowInsets.navigationBars)
-                            .only(WindowInsetsSides.Horizontal),
-                    )
-                    .windowInsetsPadding(
-                        WindowInsets.ime.exclude(WindowInsets.navigationBars),
-                    )
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .padding(bottom = 88.dp),
-            ) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(FeedbackScreenTestTags.REASON_CARD),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                    ),
-                ) {
+                    Box(modifier = Modifier.testTag(FeedbackScreenTestTags.TOP_BAR)) {
+                        ManaBrandTopAppBar(
+                            title = stringResource(R.string.title_activity_feedback),
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag(FeedbackScreenTestTags.BACK_BUTTON),
+                                ) {
+                                    Icon(
+                                        imageVector = PlayerBackIcon,
+                                        contentDescription = stringResource(R.string.compose_player_back),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .selectableGroup()
-                            .padding(vertical = 4.dp),
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout
+                                    .exclude(WindowInsets.navigationBars)
+                                    .only(WindowInsetsSides.Horizontal),
+                            )
+                            .padding(
+                                start = 16.dp,
+                                top = 12.dp,
+                                end = if (isCompactHeight) 88.dp else 16.dp,
+                                bottom = if (isCompactHeight) 16.dp else 88.dp,
+                            ),
                     ) {
-                        FeedbackReason.entries.forEach { reason ->
-                            FeedbackReasonRow(
-                                reason = reason,
-                                selected = state.reason == reason,
-                                enabled = !state.isSubmitting,
-                                onSelect = { onReasonSelected(reason) },
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(FeedbackScreenTestTags.REASON_CARD),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .selectableGroup()
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                FeedbackReason.entries.forEach { reason ->
+                                    FeedbackReasonRow(
+                                        reason = reason,
+                                        selected = state.reason == reason,
+                                        enabled = !state.isSubmitting,
+                                        onSelect = { onReasonSelected(reason) },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        InterceptPlatformTextInput(
+                            interceptor = { request, nextHandler ->
+                                val noExtractRequest = PlatformTextInputMethodRequest { outAttributes ->
+                                    val inputConnection = request.createInputConnection(outAttributes)
+                                    outAttributes.imeOptions =
+                                        applyNoExtractUiImeOptions(outAttributes.imeOptions)
+                                    inputConnection
+                                }
+                                nextHandler.startInputMethod(noExtractRequest)
+                            },
+                        ) {
+                            OutlinedTextField(
+                                value = state.content,
+                                onValueChange = onContentChanged,
+                                enabled = state.reason == FeedbackReason.OTHER && !state.isSubmitting,
+                                placeholder = {
+                                    Text(stringResource(R.string.hint_want_to_say_something_edittext))
+                                },
+                                minLines = 1,
+                                maxLines = 4,
+                                shape = MaterialTheme.shapes.medium,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    cursorColor = MaterialTheme.colorScheme.primary,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned {
+                                        inputTopInWindow = it.positionInWindow().y.roundToInt()
+                                        inputHeight = it.size.height
+                                    }
+                                    .onFocusChanged { contentFocused = it.isFocused }
+                                    .testTag(FeedbackScreenTestTags.CONTENT_INPUT),
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                InterceptPlatformTextInput(
-                    interceptor = { request, nextHandler ->
-                        val noExtractRequest = PlatformTextInputMethodRequest { outAttributes ->
-                            val inputConnection = request.createInputConnection(outAttributes)
-                            outAttributes.imeOptions =
-                                applyNoExtractUiImeOptions(outAttributes.imeOptions)
-                            inputConnection
-                        }
-                        nextHandler.startInputMethod(noExtractRequest)
-                    },
-                ) {
-                    OutlinedTextField(
-                        value = state.content,
-                        onValueChange = onContentChanged,
-                        enabled = state.reason == FeedbackReason.OTHER && !state.isSubmitting,
-                        placeholder = {
-                            Text(stringResource(R.string.hint_want_to_say_something_edittext))
-                        },
-                        minLines = 1,
-                        maxLines = 4,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            cursorColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(FeedbackScreenTestTags.CONTENT_INPUT),
-                    )
-                }
-            }
 
-            if (state.isSubmitting) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-                        .testTag(FeedbackScreenTestTags.SUBMITTING_OVERLAY),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(40.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                if (state.isSubmitting) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                            .testTag(FeedbackScreenTestTags.SUBMITTING_OVERLAY),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(40.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }

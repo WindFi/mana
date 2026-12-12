@@ -53,18 +53,22 @@ class FeedbackActivity @Inject constructor() : ComponentActivity() {
         episodeId = bundle.getString(ARGS_EPISODE_ID_STR)
         videoFileId = bundle.getString(ARGS_VIDEOFILE_ID_STR)
 
-        // 播放错误进入时预填「其他」+ 完整错误信息（含堆栈），与迁移前一致。
-        val errorMessage = bundle.getString("error_message")
-        val stackTrace = bundle.getString("error_stack_trace")
-        if (!TextUtils.isEmpty(errorMessage)) {
-            val completeErrorMessage = buildString {
-                append(errorMessage)
-                if (!TextUtils.isEmpty(stackTrace)) {
-                    append("\n\n堆栈跟踪:\n")
-                    append(stackTrace)
+        if (savedInstanceState != null) {
+            restoreDraftStateIfFresh(savedInstanceState)
+        } else {
+            // 播放错误进入时预填「其他」+ 完整错误信息（含堆栈），与迁移前一致。
+            val errorMessage = bundle.getString("error_message")
+            val stackTrace = bundle.getString("error_stack_trace")
+            if (!TextUtils.isEmpty(errorMessage)) {
+                val completeErrorMessage = buildString {
+                    append(errorMessage)
+                    if (!TextUtils.isEmpty(stackTrace)) {
+                        append("\n\n堆栈跟踪:\n")
+                        append(stackTrace)
+                    }
                 }
+                viewModel.prefillError(completeErrorMessage)
             }
-            viewModel.prefillError(completeErrorMessage)
         }
 
         setContent {
@@ -126,15 +130,43 @@ class FeedbackActivity @Inject constructor() : ComponentActivity() {
             }
         )
 
+    internal fun restoreDraftStateIfFresh(savedInstanceState: Bundle) {
+        val current = viewModel.uiState.value
+        if (current.reason != null || current.content.isNotEmpty()) {
+            return
+        }
+        val savedReason = savedInstanceState.getString(STATE_REASON)
+            ?.let { raw -> runCatching { FeedbackReason.valueOf(raw) }.getOrNull() }
+            ?: return
+        val savedContent = savedInstanceState.getString(STATE_CONTENT).orEmpty()
+        if (savedReason == FeedbackReason.OTHER) {
+            if (savedContent.length > FeedbackViewModel.MAX_CONTENT_LENGTH && savedContent.isNotBlank()) {
+                viewModel.prefillError(savedContent)
+            } else {
+                viewModel.selectReason(FeedbackReason.OTHER)
+                if (savedContent.isNotEmpty()) {
+                    viewModel.onContentChanged(savedContent)
+                }
+            }
+        } else {
+            viewModel.selectReason(savedReason)
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(ARGS_EPISODE_ID_STR, episodeId)
         outState.putString(ARGS_VIDEOFILE_ID_STR, videoFileId)
+        val current = viewModel.uiState.value
+        outState.putString(STATE_REASON, current.reason?.name)
+        outState.putString(STATE_CONTENT, current.content)
         super.onSaveInstanceState(outState)
     }
 
     companion object {
         private const val ARGS_EPISODE_ID_STR = "episodeId"
         private const val ARGS_VIDEOFILE_ID_STR = "videoFileId"
+        internal const val STATE_REASON = "feedback_state_reason"
+        internal const val STATE_CONTENT = "feedback_state_content"
 
         @JvmStatic
         fun newInstance(context: Context?, episodeId: String?, videoFileId: String?): Intent {

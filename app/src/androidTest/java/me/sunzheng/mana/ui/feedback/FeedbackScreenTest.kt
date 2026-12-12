@@ -2,15 +2,19 @@ package me.sunzheng.mana.ui.feedback
 
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
@@ -23,6 +27,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -59,7 +64,9 @@ import kotlin.math.min
  * 3. Outer [InterceptPlatformTextInput] spy asserting [EditorInfo.IME_FLAG_NO_EXTRACT_UI] and
  *    [EditorInfo.IME_FLAG_NO_FULLSCREEN] when focusing [FeedbackScreenTestTags.CONTENT_INPUT];
  * 4. [FeedbackActivity] host contract: [ComponentActivity] subclass (not [AppCompatActivity]) and
- *    `window.decorView.isForceDarkAllowed == false` on API 29+.
+ *    `window.decorView.isForceDarkAllowed == false` on API 29+;
+ * 5. Compact landscape viewport scrolling keeping 2-line input fully visible without FAB overlap;
+ * 6. [FeedbackActivity] saving and restoring draft reason/content across recreation and fresh state.
  */
 @RunWith(AndroidJUnit4::class)
 class FeedbackScreenTest {
@@ -324,6 +331,130 @@ class FeedbackScreenTest {
                             activity.window.decorView.isForceDarkAllowed,
                         )
                     }
+                }
+            }
+        } finally {
+            val editor = globalPrefs.edit()
+            if (hadHost) {
+                editor.putString(PreferenceManager.Global.STR_KEY_HOST, previousHost)
+            } else {
+                editor.remove(PreferenceManager.Global.STR_KEY_HOST)
+            }
+            editor.commit()
+        }
+    }
+
+    @Test
+    fun compactLandscapeScrollsTwoLineInputIntoViewWithoutFabOverlap() {
+        var state by mutableStateOf(FeedbackUiState())
+
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                Box(modifier = Modifier.size(width = 720.dp, height = 160.dp)) {
+                    FeedbackScreen(
+                        state = state,
+                        onReasonSelected = { reason ->
+                            state = state.copy(
+                                reason = reason,
+                                content = if (reason == FeedbackReason.OTHER) state.content else "",
+                            )
+                        },
+                        onContentChanged = { content ->
+                            state = state.copy(content = content)
+                        },
+                        onSubmit = {},
+                        onBack = {},
+                        onMessageConsumed = {},
+                        onSubmitted = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(FeedbackScreenTestTags.reasonRow(FeedbackReason.OTHER))
+            .performClick()
+        composeRule.onNodeWithTag(FeedbackScreenTestTags.CONTENT_INPUT)
+            .performClick()
+            .performTextInput("line1\nline2")
+        composeRule.waitForIdle()
+
+        assertEquals("line1\nline2", state.content)
+        val rootBounds = composeRule.onNodeWithTag(FeedbackScreenTestTags.ROOT)
+            .fetchSemanticsNode().boundsInRoot
+        val inputBounds = composeRule.onNodeWithTag(FeedbackScreenTestTags.CONTENT_INPUT)
+            .fetchSemanticsNode().boundsInRoot
+        val fabBounds = composeRule.onNodeWithTag(FeedbackScreenTestTags.SUBMIT_FAB)
+            .fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Expected input top (${inputBounds.top}) >= root top (${rootBounds.top})",
+            inputBounds.top >= rootBounds.top - 1f,
+        )
+        assertTrue(
+            "Expected 2-line input bottom (${inputBounds.bottom}) <= viewport bottom (${rootBounds.bottom})",
+            inputBounds.bottom <= rootBounds.bottom + 1f,
+        )
+        assertTrue(
+            "Expected FAB left (${fabBounds.left}) >= input right (${inputBounds.right}) to avoid overlap",
+            fabBounds.left >= inputBounds.right - 1f,
+        )
+    }
+
+    @Test
+    fun feedbackActivitySavesAndRestoresDraftStateAcrossRecreation() {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val globalPrefs = appContext.getSharedPreferences(
+            PreferenceManager.Global.STR_SP_NAME,
+            Context.MODE_PRIVATE,
+        )
+        val hadHost = globalPrefs.contains(PreferenceManager.Global.STR_KEY_HOST)
+        val previousHost = globalPrefs.getString(PreferenceManager.Global.STR_KEY_HOST, null)
+        if (previousHost.isNullOrBlank()) {
+            globalPrefs.edit()
+                .putString(PreferenceManager.Global.STR_KEY_HOST, "https://example.invalid/")
+                .commit()
+        }
+
+        try {
+            val savedBundle = Bundle()
+            val intent = FeedbackActivity.newInstance(
+                context = appContext,
+                episodeId = "ep-1",
+                videoFileId = "vf-1",
+            )
+            ActivityScenario.launch<FeedbackActivity>(intent).use { scenario ->
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { activity ->
+                    activity.viewModel.selectReason(FeedbackReason.OTHER)
+                    activity.viewModel.onContentChanged("draftTC033")
+                    InstrumentationRegistry.getInstrumentation()
+                        .callActivityOnSaveInstanceState(activity, savedBundle)
+                }
+                assertEquals(
+                    FeedbackReason.OTHER.name,
+                    savedBundle.getString(FeedbackActivity.STATE_REASON),
+                )
+                assertEquals(
+                    "draftTC033",
+                    savedBundle.getString(FeedbackActivity.STATE_CONTENT),
+                )
+
+                scenario.recreate()
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { recreated ->
+                    assertEquals(FeedbackReason.OTHER, recreated.viewModel.uiState.value.reason)
+                    assertEquals("draftTC033", recreated.viewModel.uiState.value.content)
+                }
+            }
+
+            // Simulate process-kill recovery into a fresh ViewModel via restoreDraftStateIfFresh.
+            ActivityScenario.launch<FeedbackActivity>(intent).use { freshScenario ->
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                freshScenario.onActivity { freshActivity ->
+                    freshActivity.restoreDraftStateIfFresh(savedBundle)
+                    assertEquals(FeedbackReason.OTHER, freshActivity.viewModel.uiState.value.reason)
+                    assertEquals("draftTC033", freshActivity.viewModel.uiState.value.content)
                 }
             }
         } finally {
