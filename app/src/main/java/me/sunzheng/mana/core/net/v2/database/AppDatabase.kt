@@ -13,8 +13,18 @@ import java.util.Date
 import java.util.UUID
 
 @Database(
-    entities = [BangumiEntity::class, FavriouteEntity::class, WatchProgressEntity::class, EpisodeEntity::class, VideoFileEntity::class, RelationOnAir::class, DownloadTaskEntity::class],
-    version = 9,
+    entities = [
+        BangumiEntity::class,
+        FavriouteEntity::class,
+        WatchProgressEntity::class,
+        EpisodeEntity::class,
+        VideoFileEntity::class,
+        RelationOnAir::class,
+        DownloadTaskEntity::class,
+        BangumiFtsEntity::class,
+        BangumiSearchMetaEntity::class,
+    ],
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(UUIDTypeConvert::class, CovertImageConvert::class)
@@ -26,6 +36,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun onAirDao(): OnAirDao
     abstract fun videoFileDao(): VideoFileDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun bangumiFtsDao(): BangumiFtsDao
 }
 
 

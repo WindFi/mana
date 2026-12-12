@@ -178,13 +178,19 @@ object SingletionProvider {
                     it.execSQL("ALTER TABLE `favorite` ADD COLUMN `favorite_update_time` INTEGER NOT NULL DEFAULT 0")
                 },
                 MIGRATION_7_8,
-                MIGRATION_8_9
+                MIGRATION_8_9,
+                MIGRATION_9_10
             )
             // 保留兜底仅用于更老的历史版本(< 7)缺少迁移链时的开发/测试场景;
-            // v7 -> v8 -> v9 由 MIGRATION_7_8 与 MIGRATION_8_9 无损迁移, 仪器测试对迁移后数据完整性有断言.
+            // v7 -> v8 -> v9 -> v10 由 MIGRATION_7_8 / MIGRATION_8_9 / MIGRATION_9_10 无损迁移, 仪器测试对迁移后数据完整性有断言.
             .fallbackToDestructiveMigration()
             .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
             .build()
+    }
+
+    @Provides
+    fun provideBangumiFtsDao(database: AppDatabase): BangumiFtsDao {
+        return database.bangumiFtsDao()
     }
 
     /**
@@ -300,6 +306,35 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
         database.execSQL("ALTER TABLE `download_task` ADD COLUMN `storageRootUri` TEXT")
         database.execSQL(
             "ALTER TABLE `download_task` ADD COLUMN `fileLastModified` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+/**
+ * v9 -> v10 无损迁移(MANA-25 / T2): 仅新增派生索引表 `bangumi_fts` 与 `bangumi_search_meta`,
+ * 严禁触碰既有 7 张业务表, 且禁止在迁移回调中执行同步存量回填.
+ */
+internal val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        database.execSQL(
+            """CREATE VIRTUAL TABLE IF NOT EXISTS `bangumi_fts` USING FTS4(
+                `bangumiId` TEXT NOT NULL,
+                `nameTokens` TEXT NOT NULL,
+                `nameCnTokens` TEXT NOT NULL,
+                `summaryTokens` TEXT NOT NULL
+            )"""
+        )
+        database.execSQL(
+            """CREATE TABLE IF NOT EXISTS `bangumi_search_meta` (
+                `bangumiId` TEXT NOT NULL,
+                `contentHash` INTEGER NOT NULL,
+                `indexedAt` INTEGER NOT NULL,
+                `indexVersion` INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(`bangumiId`)
+            )"""
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_bangumi_search_meta_indexVersion` ON `bangumi_search_meta` (`indexVersion`)"
         )
     }
 }
