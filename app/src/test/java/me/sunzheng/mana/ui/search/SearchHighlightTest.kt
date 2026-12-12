@@ -54,7 +54,7 @@ class SearchHighlightTest {
         val snippet = extractCenteredSnippet(summary, "芙莉莲")
 
         assertNotNull(snippet)
-        val nonNull = snippet!!
+        val nonNull = checkNotNull(snippet)
         assertTrue(nonNull.text.startsWith("..."))
         assertTrue(nonNull.text.endsWith("..."))
         val coreLength = nonNull.text.removePrefix("...").removeSuffix("...").length
@@ -73,7 +73,7 @@ class SearchHighlightTest {
         val snippet = extractCenteredSnippet(summary, "mana")
 
         assertNotNull(snippet)
-        val nonNull = snippet!!
+        val nonNull = checkNotNull(snippet)
         assertEquals("Mana", nonNull.text.substring(nonNull.matchStart, nonNull.matchEndExclusive))
         // Ensure no unpaired UTF-16 surrogates remain at boundary
         for (i in nonNull.text.indices) {
