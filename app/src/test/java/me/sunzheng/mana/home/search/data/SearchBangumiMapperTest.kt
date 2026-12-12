@@ -58,9 +58,25 @@ class SearchBangumiMapperTest {
     }
 
     @Test
-    fun `toDomain skips malformed uuid and maps all type variants`() {
+    fun `toDomain falls back deterministically when id is missing and skips completely empty dto`() {
         assertNull(SearchBangumiMapper.toDomain(BangumiSummaryDto(id = "not-a-uuid")))
         assertNull(SearchBangumiMapper.toDomain(BangumiSummaryDto(id = null)))
+
+        val itemUuid = UUID.randomUUID()
+        val viaItemId = SearchBangumiMapper.toDomain(
+            BangumiSummaryDto(id = null, itemId = itemUuid.toString(), name = "FallbackItem"),
+        )
+        assertNotNull(viaItemId)
+        assertEquals(itemUuid, viaItemId!!.id)
+
+        val viaBgmIdA = SearchBangumiMapper.toDomain(
+            BangumiSummaryDto(id = "invalid-uuid", bgmId = 400602, name = "Frieren"),
+        )
+        val viaBgmIdB = SearchBangumiMapper.toDomain(
+            BangumiSummaryDto(id = null, bgmId = 400602, name = "Frieren"),
+        )
+        assertNotNull(viaBgmIdA)
+        assertEquals(viaBgmIdA!!.id, viaBgmIdB!!.id)
 
         val expected = mapOf(
             "anime" to SearchItemType.ANIME,
@@ -115,6 +131,42 @@ class SearchBangumiMapperTest {
         assertEquals(SearchItemType.REAL, restored.type)
         assertEquals("https://cdn.example.com/a.jpg", restored.coverUrl)
         assertEquals("#112233", restored.coverColor)
+        assertNull(restored.airWeekday)
+    }
+
+    @Test
+    fun `airWeekday null and Room default 0 roundtrip never misrenders as Sunday`() {
+        val nullWeekdayDto = BangumiSummaryDto(
+            id = UUID.randomUUID().toString(),
+            bgmId = 1,
+            name = "NoWeekday",
+            airWeekday = null,
+        )
+        val fromNullDto = SearchBangumiMapper.toDomain(nullWeekdayDto)!!
+        assertNull(fromNullDto.airWeekday)
+        val entityFromNull = SearchBangumiMapper.toEntity(fromNullDto)
+        assertEquals(0L, entityFromNull.airWeekday)
+        assertNull(SearchBangumiMapper.fromEntity(entityFromNull).airWeekday)
+
+        val legacyDefaultZero = BangumiModel(id = UUID.randomUUID(), name = "LegacyZero", airWeekday = 0L)
+        assertNull(SearchBangumiMapper.fromLegacyModel(legacyDefaultZero).airWeekday)
+
+        val apiSundayDto = BangumiSummaryDto(
+            id = UUID.randomUUID().toString(),
+            bgmId = 2,
+            name = "ApiSunday",
+            airWeekday = 0,
+        )
+        assertEquals(0, SearchBangumiMapper.toDomain(apiSundayDto)!!.airWeekday)
+
+        val validWeekdayDto = BangumiSummaryDto(
+            id = UUID.randomUUID().toString(),
+            bgmId = 3,
+            name = "FridayShow",
+            airWeekday = 5,
+        )
+        val fridayEntity = SearchBangumiMapper.toEntity(SearchBangumiMapper.toDomain(validWeekdayDto)!!)
+        assertEquals(5, SearchBangumiMapper.fromEntity(fridayEntity).airWeekday)
     }
 
     @Test

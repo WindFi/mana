@@ -116,15 +116,21 @@ class SearchSecondaryMatcherTest {
     }
 
     @Test
-    fun `multi term query matches across title and rejects local bigram false positive`() {
+    fun `multi term query matches across title and rejects local bigram cross boundary false positive`() {
         val multiHit = item(name = "Sousou no Frieren", nameCn = "葬送的芙莉莲")
-        val falsePositiveLocal = item(name = "芙宁娜", nameCn = "莉亚", summary = "不相干简介")
+        // Query "芙莉莲" tokenizes to bi-grams "芙莉" + "莉莲":
+        // "魔法芙莉与红莉莲" contains both "芙莉" and "莉莲" across boundaries without containing "芙莉莲".
+        val crossBoundaryFalsePositive = item(
+            name = "芙莉和莉莲",
+            nameCn = "魔法芙莉与红莉莲",
+            summary = "包含芙莉以及莉莲但不连续",
+        )
 
         val hitInfo = matcher.classify(multiHit, "葬送 芙莉莲", jaFirst = false, fromRemote = false)
         assertNotNull(hitInfo)
         assertEquals(SearchMatchTier.TITLE_CONTAINS, hitInfo!!.tier)
 
-        val rejected = matcher.classify(falsePositiveLocal, "芙莉莲", jaFirst = false, fromRemote = false)
+        val rejected = matcher.classify(crossBoundaryFalsePositive, "芙莉莲", jaFirst = false, fromRemote = false)
         assertNull(rejected)
     }
 
@@ -182,6 +188,24 @@ class SearchSecondaryMatcherTest {
         assertTrue(snippet.text.endsWith("..."))
         assertEquals(
             "芙莉莲",
+            snippet.text.substring(snippet.matchStart, snippet.matchEndExclusive),
+        )
+    }
+
+    @Test
+    fun `fullwidth summary snippet preserves original characters and maps highlight range accurately`() {
+        val rawFullwidth = "\uFF26\uFF41\uFF54\uFF45/\uFF33\uFF54\uFF41\uFF59"
+        val target = item(nameCn = "其他作品", summary = "关于${rawFullwidth}的故事")
+
+        val info = matcher.classify(target, "fate", jaFirst = false, fromRemote = false)
+
+        assertNotNull(info)
+        assertEquals(SearchMatchTier.SUMMARY_ONLY, info!!.tier)
+        val snippet = info.summarySnippet
+        assertNotNull(snippet)
+        assertTrue(snippet!!.text.contains(rawFullwidth))
+        assertEquals(
+            "\uFF26\uFF41\uFF54\uFF45",
             snippet.text.substring(snippet.matchStart, snippet.matchEndExclusive),
         )
     }

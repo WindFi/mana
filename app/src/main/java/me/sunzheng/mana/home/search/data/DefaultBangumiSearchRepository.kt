@@ -1,5 +1,6 @@
 package me.sunzheng.mana.home.search.data
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,8 +21,8 @@ import me.sunzheng.mana.home.search.domain.SearchSecondaryMatcher
 import java.util.UUID
 
 /**
- * 默认搜索仓储实现(架构设计 v2.1 §3.2.2 / §4.1): 
- * - 首屏并行触发远端分页与本地存量检索;
+ * 默认搜索仓储实现(架构设计 v2.1 §3.2.2 / §4.1):
+ * - 首屏并行触发远端分页与本地存量检索, 远端端点解析与偏好读取统一下沉至 IO 调度器;
  * - 严格按远端原始返回条数推进 `remoteOffset`;
  * - 返回前完成二次匹配与分页防跳动排序, 渲染后异步安全 Upsert `bangumi` 表(严禁触碰 `FavirouteDao`);
  * - 远端失败时若有本地有效命中则降级返回离线本地结果.
@@ -35,6 +36,7 @@ class DefaultBangumiSearchRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val persistenceScope: CoroutineScope,
+    private val warnLogSink: (tag: String, message: String) -> Unit = ::defaultWarnLog,
 ) : BangumiSearchRepository {
 
     override suspend fun searchPage(
@@ -44,26 +46,34 @@ class DefaultBangumiSearchRepository(
         existingSupplement: List<SearchRankedItem>,
     ): SearchPageOutcome {
         val safeOffset = remoteOffset.coerceAtLeast(0)
-        val jaFirst = jaFirstProvider()
 
-        val (remoteResult, localHits) = coroutineScope {
-            val remoteDeferred = async {
+        val (jaFirst, remoteResult, localHits) = coroutineScope {
+            val jaFirstDeferred = async(ioDispatcher) { jaFirstProvider() }
+            val remoteDeferred = async(ioDispatcher) {
                 remoteDataSource.search(params = params, offset = safeOffset)
             }
             val localDeferred = if (safeOffset == 0) {
-                async<List<SearchBangumiItem>> {
+                async<List<SearchBangumiItem>>(ioDispatcher) {
                     try {
                         localSearchIndex.query(params = params, cap = DEFAULT_LOCAL_SEARCH_CAP)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        warnLogSink(
+                            LOG_TAG,
+                            "event=search_local_query_failed errorKind=${e::class.java.simpleName}",
+                        )
                         emptyList()
                     }
                 }
             } else {
                 null
             }
-            remoteDeferred.await() to (localDeferred?.await().orEmpty())
+            Triple(
+                jaFirstDeferred.await(),
+                remoteDeferred.await(),
+                localDeferred?.await().orEmpty(),
+            )
         }
 
         return when (remoteResult) {
@@ -129,27 +139,44 @@ class DefaultBangumiSearchRepository(
     ): List<SearchBangumiItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
-        return try {
-            localSearchIndex.suggest(keyword = trimmed, limit = limit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
+        return withContext(ioDispatcher) {
+            try {
+                localSearchIndex.suggest(keyword = trimmed, limit = limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                warnLogSink(
+                    LOG_TAG,
+                    "event=search_local_suggest_failed errorKind=${e::class.java.simpleName}",
+                )
+                emptyList()
+            }
         }
     }
 
+    /**
+     * 触发本地索引异步预热.
+     * 预热失败有意忽略(仅记录脱敏 `errorKind`), 避免影响主搜索链路并支持后续检索按需回退.
+     */
     override fun warmupLocalIndex() {
         persistenceScope.launch(ioDispatcher) {
             try {
                 localSearchIndex.ensureWarmedUp()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // 索引预热失败不影响主搜索链路
+            } catch (e: Exception) {
+                warnLogSink(
+                    LOG_TAG,
+                    "event=search_index_warmup_failed errorKind=${e::class.java.simpleName}",
+                )
             }
         }
     }
 
+    /**
+     * 渲染后异步安全落库与增量建索引.
+     * 落库失败有意忽略(仅记录脱敏 `errorKind`), 保证不阻断已展示的搜索结果.
+     */
     private fun scheduleAsyncCachePersist(items: List<SearchBangumiItem>) {
         if (items.isEmpty()) return
         persistenceScope.launch(ioDispatcher) {
@@ -159,8 +186,23 @@ class DefaultBangumiSearchRepository(
                 localSearchIndex.indexIncremental(items)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // 异步缓存落库失败不阻断已展示结果
+            } catch (e: Exception) {
+                warnLogSink(
+                    LOG_TAG,
+                    "event=search_cache_persist_failed errorKind=${e::class.java.simpleName}",
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val LOG_TAG = "ManaSearch"
+
+        private fun defaultWarnLog(tag: String, message: String) {
+            try {
+                Log.w(tag, message)
+            } catch (_: RuntimeException) {
+                // 纯 JVM 测试未 mock android.util.Log 时静默降级
             }
         }
     }

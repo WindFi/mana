@@ -221,6 +221,36 @@ class MiraSearchRemoteDataSourceTest {
         assertTrue(caughtCancellation)
     }
 
+    @Test(timeout = 10_000)
+    fun `search preserves items missing id via fallback id instead of dropping page`() = runBlocking {
+        val bodyJson = """
+            {
+              "total": 1,
+              "data": [
+                {
+                  "bgmId": 400602,
+                  "name": "Sousou no Frieren",
+                  "nameCn": "葬送的芙莉莲",
+                  "summary": "没有返回顶层 id",
+                  "airDate": "2023-09-29",
+                  "airWeekday": 5,
+                  "type": "anime"
+                }
+              ]
+            }
+        """.trimIndent()
+        val provider = startServer { _, out ->
+            out.writeJson(200, bodyJson)
+        }
+
+        val result = MiraSearchRemoteDataSource(provider).search(SearchQueryParams("frieren"), 0)
+
+        assertTrue(result is SearchRemoteResult.Success)
+        val success = result as SearchRemoteResult.Success
+        assertEquals(1, success.items.size)
+        assertEquals("葬送的芙莉莲", success.items.single().nameCn)
+    }
+
     private class LocalHttpServer(
         private val handler: (String, OutputStream) -> Unit,
     ) : AutoCloseable {

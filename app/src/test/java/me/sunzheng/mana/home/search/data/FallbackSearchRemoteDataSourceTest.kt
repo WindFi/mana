@@ -284,7 +284,39 @@ class FallbackSearchRemoteDataSourceTest {
     }
 
     @Test(timeout = 10_000)
-    fun `cancellation during primary or legacy search is propagated`() = runBlocking {
+    fun `cancellation during primary search is propagated without falling back`() = runBlocking {
+        val requestedPaths = CopyOnWriteArrayList<String>()
+        val (_, provider) = startServer(readTimeoutMs = 5000L) { path, _ ->
+            requestedPaths.add(path)
+            Thread.sleep(3000L)
+        }
+        val fallback = FallbackSearchRemoteDataSource(
+            primary = MiraSearchRemoteDataSource(provider),
+            endpointProvider = provider,
+            telemetry = LogcatSearchTelemetry { _, _, _ -> },
+        )
+
+        var cancelled = false
+        val job = launch(Dispatchers.IO) {
+            try {
+                fallback.search(SearchQueryParams("mana"), 0)
+                fail("Expected CancellationException")
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
+        }
+        delay(150L)
+        job.cancel()
+        job.join()
+
+        assertTrue(cancelled)
+        assertEquals(1, requestedPaths.size)
+        assertTrue(requestedPaths.single().startsWith("/api/bangumi"))
+    }
+
+    @Test(timeout = 10_000)
+    fun `cancellation during legacy fallback search is propagated`() = runBlocking {
         val (_, provider) = startServer(readTimeoutMs = 5000L) { path, out ->
             if (path.startsWith("/api/bangumi")) {
                 out.writeJson(404, "{}")

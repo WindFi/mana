@@ -4,9 +4,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.Executors
 import me.sunzheng.mana.core.CoverImage
 import me.sunzheng.mana.core.net.v2.database.BangumiDao
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
@@ -266,6 +268,101 @@ class DefaultBangumiSearchRepositoryTest {
         persistenceScope.cancel()
     }
 
+    @Test
+    fun `searchPage dispatches remote call and jaFirstProvider onto ioDispatcher`() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "search-io-test-thread")
+        }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val persistenceScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val dao = InMemoryBangumiDao()
+        val callerThread = Thread.currentThread()
+        var jaFirstThread: Thread? = null
+        var remoteThread: Thread? = null
+
+        val repo = DefaultBangumiSearchRepository(
+            remoteDataSource = FakeRemoteDataSource { _, _ ->
+                remoteThread = Thread.currentThread()
+                SearchRemoteResult.Success(emptyList(), 0, 0, false)
+            },
+            localSearchIndex = LikeLocalSearchIndex(dao, ioDispatcher),
+            bangumiDao = dao,
+            matcher = SearchSecondaryMatcher(),
+            jaFirstProvider = {
+                jaFirstThread = Thread.currentThread()
+                false
+            },
+            ioDispatcher = ioDispatcher,
+            defaultDispatcher = Dispatchers.Default,
+            persistenceScope = persistenceScope,
+        )
+
+        try {
+            repo.searchPage(SearchQueryParams("mana"), remoteOffset = 0)
+            assertTrue(jaFirstThread?.name.orEmpty().startsWith("search-io-test-thread"))
+            assertTrue(remoteThread?.name.orEmpty().startsWith("search-io-test-thread"))
+            assertTrue(callerThread !== jaFirstThread)
+            assertTrue(callerThread !== remoteThread)
+        } finally {
+            persistenceScope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `warmup and async cache persist failures log sanitized errorKind without crashing`() = runBlocking {
+        val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val warnLogs = mutableListOf<Pair<String, String>>()
+        val failingDao = object : InMemoryBangumiDao() {
+            override fun upsertSummaryFields(entities: List<BangumiEntity>) {
+                throw IllegalStateException("https://secret.example.com/db-fail")
+            }
+        }
+        val failingIndex = object : LocalSearchIndex {
+            override suspend fun query(params: SearchQueryParams, cap: Int) = emptyList<SearchBangumiItem>()
+            override suspend fun suggest(keyword: String, limit: Int) = emptyList<SearchBangumiItem>()
+            override suspend fun ensureWarmedUp() {
+                throw IllegalStateException("warmup boom")
+            }
+        }
+        val repo = DefaultBangumiSearchRepository(
+            remoteDataSource = FakeRemoteDataSource { _, _ ->
+                SearchRemoteResult.Success(
+                    items = listOf(SearchBangumiItem(id = UUID.randomUUID(), name = "Mana")),
+                    rawCount = 1,
+                    total = 1,
+                    usedLegacyFallback = false,
+                )
+            },
+            localSearchIndex = failingIndex,
+            bangumiDao = failingDao,
+            matcher = SearchSecondaryMatcher(),
+            jaFirstProvider = { false },
+            ioDispatcher = Dispatchers.Unconfined,
+            defaultDispatcher = Dispatchers.Unconfined,
+            persistenceScope = persistenceScope,
+            warnLogSink = { tag, msg -> warnLogs.add(tag to msg) },
+        )
+
+        repo.warmupLocalIndex()
+        val outcome = repo.searchPage(SearchQueryParams("Mana"), remoteOffset = 0)
+        persistenceScope.coroutineContext.job.children.forEach { it.join() }
+
+        assertTrue(outcome is SearchPageOutcome.Success)
+        assertTrue(warnLogs.any { (tag, msg) ->
+            tag == DefaultBangumiSearchRepository.LOG_TAG &&
+                msg.contains("event=search_index_warmup_failed") &&
+                msg.contains("errorKind=IllegalStateException")
+        })
+        assertTrue(warnLogs.any { (tag, msg) ->
+            tag == DefaultBangumiSearchRepository.LOG_TAG &&
+                msg.contains("event=search_cache_persist_failed") &&
+                msg.contains("errorKind=IllegalStateException") &&
+                !msg.contains("secret.example.com")
+        })
+        persistenceScope.cancel()
+    }
+
     private class FakeRemoteDataSource(
         private val block: suspend (SearchQueryParams, Int) -> SearchRemoteResult,
     ) : SearchRemoteDataSource {
@@ -273,7 +370,7 @@ class DefaultBangumiSearchRepositoryTest {
             block(params, offset)
     }
 
-    private class InMemoryBangumiDao : BangumiDao {
+    private open class InMemoryBangumiDao : BangumiDao {
         val rows = LinkedHashMap<UUID, BangumiEntity>()
         var lastSearchByLikeWord: String? = null
         var replaceInsertCalls = 0

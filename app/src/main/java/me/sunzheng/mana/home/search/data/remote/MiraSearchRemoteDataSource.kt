@@ -23,7 +23,8 @@ object SearchBangumiMapper {
     private val coverImageGson = Gson()
 
     fun toDomain(dto: BangumiSummaryDto): SearchBangumiItem? {
-        val id = parseUuidOrNull(dto.id) ?: return null
+        val itemId = parseUuidOrNull(dto.itemId)
+        val id = resolveDomainId(dto, itemId) ?: return null
         val cover = dto.coverImage
         return SearchBangumiItem(
             id = id,
@@ -40,7 +41,7 @@ object SearchBangumiMapper {
             type = SearchItemType.fromApiValue(dto.type),
             subType = dto.subType?.takeIf { it.isNotBlank() },
             eps = null,
-            itemId = parseUuidOrNull(dto.itemId),
+            itemId = itemId,
         )
     }
 
@@ -80,55 +81,39 @@ object SearchBangumiMapper {
         )
     }
 
-    fun fromEntity(entity: BangumiEntity): SearchBangumiItem {
-        val coverUrl = entity.coverImage?.url?.takeIf { it.isNotBlank() }
-            ?: entity.image?.takeIf { it.isNotBlank() }
-            ?: entity.cover?.takeIf { it.isNotBlank() }
-        val coverColor = entity.coverImage?.dominantColor?.takeIf { it.isNotBlank() }
-            ?: entity.cover_color?.takeIf { it.isNotBlank() }
-        return SearchBangumiItem(
+    fun fromEntity(entity: BangumiEntity): SearchBangumiItem =
+        buildStoredItem(
             id = entity.id,
             bgmId = entity.bgmId,
-            name = entity.name.orEmpty(),
-            nameCn = entity.nameCn.orEmpty(),
-            summary = entity.summary.orEmpty(),
-            coverUrl = coverUrl,
-            coverColor = coverColor,
-            coverWidth = entity.coverImage?.width?.takeIf { it > 0 },
-            coverHeight = entity.coverImage?.height?.takeIf { it > 0 },
-            airDate = entity.airDate?.takeIf { it.isNotBlank() },
-            airWeekday = entity.airWeekday.toInt().takeIf { it in 0..6 },
-            type = SearchItemType.fromLegacyCode(entity.type),
-            subType = null,
-            eps = entity.eps.takeIf { it > 0 },
-            itemId = null,
+            name = entity.name,
+            nameCn = entity.nameCn,
+            summary = entity.summary,
+            coverImage = entity.coverImage,
+            image = entity.image,
+            cover = entity.cover,
+            coverColorFallback = entity.cover_color,
+            airDate = entity.airDate,
+            storedWeekday = entity.airWeekday,
+            legacyType = entity.type,
+            eps = entity.eps,
         )
-    }
 
-    fun fromLegacyModel(model: BangumiModel): SearchBangumiItem {
-        val coverUrl = model.coverImage?.url?.takeIf { it.isNotBlank() }
-            ?: model.image?.takeIf { it.isNotBlank() }
-            ?: model.cover?.takeIf { it.isNotBlank() }
-        val coverColor = model.coverImage?.dominantColor?.takeIf { it.isNotBlank() }
-            ?: model.cover_color?.takeIf { it.isNotBlank() }
-        return SearchBangumiItem(
+    fun fromLegacyModel(model: BangumiModel): SearchBangumiItem =
+        buildStoredItem(
             id = model.id,
             bgmId = model.bgmId,
-            name = model.name.orEmpty(),
-            nameCn = model.nameCn.orEmpty(),
-            summary = model.summary.orEmpty(),
-            coverUrl = coverUrl,
-            coverColor = coverColor,
-            coverWidth = model.coverImage?.width?.takeIf { it > 0 },
-            coverHeight = model.coverImage?.height?.takeIf { it > 0 },
-            airDate = model.airDate?.takeIf { it.isNotBlank() },
-            airWeekday = model.airWeekday.toInt().takeIf { it in 0..6 },
-            type = SearchItemType.fromLegacyCode(model.type),
-            subType = null,
-            eps = model.eps.takeIf { it > 0 },
-            itemId = null,
+            name = model.name,
+            nameCn = model.nameCn,
+            summary = model.summary,
+            coverImage = model.coverImage,
+            image = model.image,
+            cover = model.cover,
+            coverColorFallback = model.cover_color,
+            airDate = model.airDate,
+            storedWeekday = model.airWeekday,
+            legacyType = model.type,
+            eps = model.eps,
         )
-    }
 
     /**
      * C1-b 旧接口不原生支持 type / eps 筛选, 回退时在客户端侧做兼容过滤.
@@ -145,6 +130,61 @@ object SearchBangumiMapper {
             val epsOk = expectedEps == null || item.eps == expectedEps
             typeOk && epsOk
         }
+    }
+
+    private fun buildStoredItem(
+        id: UUID,
+        bgmId: Int,
+        name: String?,
+        nameCn: String?,
+        summary: String?,
+        coverImage: CoverImage?,
+        image: String?,
+        cover: String?,
+        coverColorFallback: String?,
+        airDate: String?,
+        storedWeekday: Long,
+        legacyType: Int,
+        eps: Int,
+    ): SearchBangumiItem {
+        val coverUrl = coverImage?.url?.takeIf { it.isNotBlank() }
+            ?: image?.takeIf { it.isNotBlank() }
+            ?: cover?.takeIf { it.isNotBlank() }
+        val coverColor = coverImage?.dominantColor?.takeIf { it.isNotBlank() }
+            ?: coverColorFallback?.takeIf { it.isNotBlank() }
+        return SearchBangumiItem(
+            id = id,
+            bgmId = bgmId,
+            name = name.orEmpty(),
+            nameCn = nameCn.orEmpty(),
+            summary = summary.orEmpty(),
+            coverUrl = coverUrl,
+            coverColor = coverColor,
+            coverWidth = coverImage?.width?.takeIf { it > 0 },
+            coverHeight = coverImage?.height?.takeIf { it > 0 },
+            airDate = airDate?.takeIf { it.isNotBlank() },
+            // Room/旧模型 airWeekday 默认值为 0, 仅 1..6 视为有效星期几, 0 视为无值以防误显星期日
+            airWeekday = storedWeekday.toInt().takeIf { it in 1..6 },
+            type = SearchItemType.fromLegacyCode(legacyType),
+            subType = null,
+            eps = eps.takeIf { it > 0 },
+            itemId = null,
+        )
+    }
+
+    private fun resolveDomainId(dto: BangumiSummaryDto, itemId: UUID?): UUID? {
+        parseUuidOrNull(dto.id)?.let { return it }
+        if (itemId != null) return itemId
+        if (dto.bgmId > 0) {
+            return UUID.nameUUIDFromBytes("bangumi:bgm:${dto.bgmId}".toByteArray(Charsets.UTF_8))
+        }
+        val name = dto.name?.trim().orEmpty()
+        val nameCn = dto.nameCn?.trim().orEmpty()
+        if (name.isNotEmpty() || nameCn.isNotEmpty()) {
+            val seed = "bangumi:name:$name:$nameCn:${dto.airDate.orEmpty()}"
+            return UUID.nameUUIDFromBytes(seed.toByteArray(Charsets.UTF_8))
+        }
+        return null
     }
 
     private fun buildCoverImage(

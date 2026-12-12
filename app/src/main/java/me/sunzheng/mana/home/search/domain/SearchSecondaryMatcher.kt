@@ -239,7 +239,18 @@ class SearchSecondaryMatcher {
         val trimmed = rawSummary.trim()
         if (trimmed.isEmpty()) return null
         val range = findRawMatchRange(trimmed, normQuery, terms)
-            ?: return createFallbackSnippet(trimmed, normQuery, terms, radius)
+            ?: findNfkcMappedRawRange(trimmed, normQuery, terms)
+
+        if (range == null) {
+            // 极端组合字符边界无法映射回原串时, 保留用户原文片段而不替换为 NFKC 改写文本
+            val end = minOf(trimmed.length, (radius * 2).coerceAtLeast(1))
+            val suffix = if (end < trimmed.length) ELLIPSIS else ""
+            return SummarySnippet(
+                text = trimmed.substring(0, end) + suffix,
+                matchStart = 0,
+                matchEndExclusive = 0,
+            )
+        }
 
         val windowStart = (range.first - radius).coerceAtLeast(0)
         val windowEnd = (range.last + 1 + radius).coerceAtMost(trimmed.length)
@@ -255,25 +266,37 @@ class SearchSecondaryMatcher {
         )
     }
 
-    private fun createFallbackSnippet(
+    private fun findNfkcMappedRawRange(
         rawSummary: String,
         normQuery: String,
         terms: List<String>,
-        radius: Int,
-    ): SummarySnippet? {
-        val normSummary = Normalizer.normalize(rawSummary, Normalizer.Form.NFKC)
-        val normLower = normSummary.lowercase(Locale.ROOT)
+    ): IntRange? {
+        val normBuilder = StringBuilder(rawSummary.length)
+        val origStarts = ArrayList<Int>(rawSummary.length)
+        val origEnds = ArrayList<Int>(rawSummary.length)
+        var i = 0
+        while (i < rawSummary.length) {
+            val codePoint = rawSummary.codePointAt(i)
+            val charCount = Character.charCount(codePoint)
+            val nextIdx = i + charCount
+            val normChunk = Normalizer.normalize(
+                rawSummary.substring(i, nextIdx),
+                Normalizer.Form.NFKC,
+            ).lowercase(Locale.ROOT)
+            for (k in 0 until normChunk.length) {
+                normBuilder.append(normChunk[k])
+                origStarts.add(i)
+                origEnds.add(nextIdx)
+            }
+            i = nextIdx
+        }
+        val normLower = normBuilder.toString()
         val hit = findFirstTermRange(normLower, normQuery, terms) ?: return null
-        val windowStart = (hit.first - radius).coerceAtLeast(0)
-        val windowEnd = (hit.last + 1 + radius).coerceAtMost(normSummary.length)
-        val prefix = if (windowStart > 0) ELLIPSIS else ""
-        val suffix = if (windowEnd < normSummary.length) ELLIPSIS else ""
-        val snippetText = prefix + normSummary.substring(windowStart, windowEnd) + suffix
-        return SummarySnippet(
-            text = snippetText,
-            matchStart = prefix.length + (hit.first - windowStart),
-            matchEndExclusive = prefix.length + (hit.last + 1 - windowStart),
-        )
+        if (hit.first !in origStarts.indices || hit.last !in origEnds.indices) return null
+        val rawStart = origStarts[hit.first]
+        val rawEndExclusive = origEnds[hit.last]
+        if (rawStart >= rawEndExclusive) return null
+        return rawStart until rawEndExclusive
     }
 
     private fun findRawMatchRange(
