@@ -3,12 +3,17 @@ package me.sunzheng.mana.ui.download
 import android.content.Context
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -16,15 +21,24 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.download.db.DownloadTaskEntity
@@ -37,6 +51,8 @@ import java.util.UUID
 /** 下载任务行的仪器测试锚点。 */
 object DownloadTaskItemTestTags {
 
+    const val COVER = "mana-download-task-cover"
+    const val PLAY = "mana-download-task-play"
     const val TITLE = "mana-download-task-title"
     const val EPISODE = "mana-download-task-episode"
     const val STATUS = "mana-download-task-status"
@@ -45,6 +61,18 @@ object DownloadTaskItemTestTags {
 
     fun item(episodeId: UUID): String = "mana-download-task-$episodeId"
 }
+
+/** 下载任务行封面与完成态播放按钮规格(封面尺寸与 `EpisodeList` 对齐为 4:3 横图). */
+internal object DownloadTaskCoverSpec {
+    val WIDTH = 128.dp
+    val HEIGHT = 96.dp
+    val PLAY_BUTTON_SIZE = 40.dp
+    val PLAY_ICON_SIZE = 24.dp
+}
+
+/** 完成态渲染独立 Play 按钮; 未完成态复用 [EpisodeDownloadIndicator] 进度环. */
+internal fun isCompletedPlayAction(status: DownloadStatus): Boolean =
+    status == DownloadStatus.COMPLETED
 
 /**
  * 下载任务行的不可变展示模型。
@@ -105,11 +133,11 @@ internal fun resolveDownloadCoverUrl(rawUrl: String?, host: String): String? {
 }
 
 /**
- * 下载任务行（对位旧 `item_download_task.xml`）。
+ * 下载任务行(对位旧 `item_download_task.xml`).
  *
- * 复用 T4 的 [EpisodeDownloadIndicator]（五态图标 + 进度环）与 T1 的 [ManaImage]（Coil 3），
- * 不复制下载按钮的状态机；点击语义与旧 `DownloadTaskAdapter` 一致：
- * 完成态点按播放本地文件，其余状态点按暂停 / 继续 / 重试。
+ * 封面规格对齐详情页 `EpisodeList`(128x96dp, 4:3 圆角); 完成态渲染独立 40dp 圆形 Play 按钮
+ * 触发 [onPlay], 未完成态复用 [EpisodeDownloadIndicator] 触发 [onToggle]; 点击整行卡片均
+ * 触发 [onOpenDetail] 跳转详情页.
  */
 @Composable
 fun DownloadTaskItem(
@@ -117,32 +145,49 @@ fun DownloadTaskItem(
     onToggle: (DownloadTaskRow) -> Unit,
     onDelete: (DownloadTaskRow) -> Unit,
     onPlay: (DownloadTaskRow) -> Unit,
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val completed = row.status == DownloadStatus.COMPLETED
     Card(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(MaterialTheme.shapes.medium)
             .testTag(DownloadTaskItemTestTags.item(row.episodeId))
-            .clickable(enabled = completed) { onPlay(row) },
+            .clickable { onOpenDetail(row) },
+        shape = MaterialTheme.shapes.medium,
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ManaImage(
-                url = row.coverUrl,
-                contentDescription = null,
-                width = 56.dp,
-                height = 76.dp,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .size(
+                        width = DownloadTaskCoverSpec.WIDTH,
+                        height = DownloadTaskCoverSpec.HEIGHT,
+                    )
+                    .clip(MaterialTheme.shapes.medium)
+                    .testTag(DownloadTaskItemTestTags.COVER),
+            ) {
+                ManaImage(
+                    url = row.coverUrl,
+                    contentDescription = null,
+                    width = DownloadTaskCoverSpec.WIDTH,
+                    height = DownloadTaskCoverSpec.HEIGHT,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = DownloadTaskCoverSpec.HEIGHT),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Text(
                     text = row.bangumiName.ifBlank { row.episodeTitle },
                     style = MaterialTheme.typography.titleMedium,
@@ -169,15 +214,21 @@ fun DownloadTaskItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag(DownloadTaskItemTestTags.SIZE),
                 )
             }
-            EpisodeDownloadIndicator(
-                status = row.status,
-                downloadedBytes = row.downloadedBytes,
-                totalBytes = row.totalBytes,
-                onClick = { if (completed) onPlay(row) else onToggle(row) },
-            )
+            Spacer(modifier = Modifier.width(4.dp))
+            if (isCompletedPlayAction(row.status)) {
+                DownloadTaskPlayButton(onClick = { onPlay(row) })
+            } else {
+                EpisodeDownloadIndicator(
+                    status = row.status,
+                    downloadedBytes = row.downloadedBytes,
+                    totalBytes = row.totalBytes,
+                    onClick = { onToggle(row) },
+                )
+            }
             IconButton(
                 onClick = { onDelete(row) },
                 modifier = Modifier.testTag(DownloadTaskItemTestTags.DELETE),
@@ -188,6 +239,45 @@ fun DownloadTaskItem(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/** 完成态专用 40dp 圆形播放按钮(与详情页 `EpisodeDownloadIndicator` 分离, 避免耦合). */
+@Composable
+private fun DownloadTaskPlayButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val description = stringResource(R.string.download_action_play)
+    val baseViewConfiguration = LocalViewConfiguration.current
+    val compactViewConfiguration = remember(baseViewConfiguration) {
+        object : ViewConfiguration by baseViewConfiguration {
+            override val minimumTouchTargetSize: DpSize = DpSize(
+                DownloadTaskCoverSpec.PLAY_BUTTON_SIZE,
+                DownloadTaskCoverSpec.PLAY_BUTTON_SIZE,
+            )
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides compactViewConfiguration) {
+        Box(
+            modifier = modifier
+                .size(DownloadTaskCoverSpec.PLAY_BUTTON_SIZE)
+                .testTag(DownloadTaskItemTestTags.PLAY)
+                .semantics {
+                    contentDescription = description
+                    role = Role.Button
+                }
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_mini_play_24dp),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(DownloadTaskCoverSpec.PLAY_ICON_SIZE),
+            )
         }
     }
 }
@@ -229,7 +319,7 @@ private fun sizeText(context: Context, row: DownloadTaskRow): String {
     return stringResource(R.string.download_size_format, downloaded, total)
 }
 
-private fun percentOf(downloadedBytes: Long, totalBytes: Long): Int {
+internal fun percentOf(downloadedBytes: Long, totalBytes: Long): Int {
     if (totalBytes <= 0L) return 0
     return ((downloadedBytes.coerceAtLeast(0L) * 100L) / totalBytes)
         .toInt()

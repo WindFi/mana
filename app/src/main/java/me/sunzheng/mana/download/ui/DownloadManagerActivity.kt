@@ -5,22 +5,39 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.VideoPlayerActivity
+import me.sunzheng.mana.ui.bangumi.BangumiDetailsRoute
 import me.sunzheng.mana.ui.download.DownloadManagerScreen
 import me.sunzheng.mana.ui.download.DownloadPathGateway
+import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
 import me.sunzheng.mana.ui.theme.ThemeModeController
 import javax.inject.Inject
 
 /**
- * 下载管理页的 Activity 宿主（架构 4.1：下载管理不是 NavHost 路由）。
+ * 下载管理页的 Activity 宿主(架构 4.1: 下载管理不是主壳层 NavHost 路由).
  *
- * 保留 Activity 而不是并入 `MainActivity` 的唯一原因：它同时是下载前台通知
- * `PendingIntent` 的目标，**通知契约不变**。页面内容自 T6 起由 Compose 承载；
- * 顶栏返回、并发菜单、路径 / 权限对话框与任务行都复用 T1–T4 的公共组件。
+ * 保留 Activity 而不是并入 `MainActivity` 的唯一原因: 它同时是下载前台通知
+ * `PendingIntent` 的目标, **通知契约不变**. 内部用双目的地 `NavHost`
+ * (`download_manager` -> `ManaRoutes.DETAIL`)承接点击任务条目跳番剧详情并保留列表滚动位置;
+ * 顶栏返回, 并发菜单, 路径 / 权限对话框与任务行都复用公共组件.
  *
- * 入口：下载前台通知、详情页顶栏、「我的」页「下载管理」行（均为 `startActivity`）。
+ * 入口: 下载前台通知, 详情页顶栏, 我的页下载管理行(均为 `startActivity`).
  */
 @AndroidEntryPoint
 class DownloadManagerActivity : AppCompatActivity() {
@@ -38,22 +55,77 @@ class DownloadManagerActivity : AppCompatActivity() {
         enableEdgeToEdge()
         setContent {
             ManaTheme(controller = themeModeController) {
-                DownloadManagerScreen(
-                    viewModel = viewModel,
-                    downloadPathGateway = downloadPathGateway,
-                    onBack = { onBackPressedDispatcher.onBackPressed() },
-                    onPlay = { row ->
-                        startActivity(
-                            VideoPlayerActivity.newInstance(
-                                context = this,
-                                bangumiId = row.bangumiId,
-                                episodeId = row.episodeId,
-                                position = 0,
+                val navController = rememberNavController()
+                CompositionLocalProvider(
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_DOWNLOAD_MANAGER,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        composable(ROUTE_DOWNLOAD_MANAGER) {
+                            DownloadManagerScreen(
+                                viewModel = viewModel,
+                                downloadPathGateway = downloadPathGateway,
+                                onBack = { onBackPressedDispatcher.onBackPressed() },
+                                onPlay = { row ->
+                                    startActivity(
+                                        VideoPlayerActivity.newInstance(
+                                            context = this@DownloadManagerActivity,
+                                            bangumiId = row.bangumiId,
+                                            episodeId = row.episodeId,
+                                            position = 0,
+                                        )
+                                    )
+                                },
+                                onOpenDetail = { row ->
+                                    if (navController.currentDestination?.route == ROUTE_DOWNLOAD_MANAGER) {
+                                        navController.navigate(
+                                            ManaRoutes.detailRoute(row.bangumiId.toString())
+                                        ) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
                             )
-                        )
-                    },
-                )
+                        }
+                        composable(
+                            route = ManaRoutes.DETAIL,
+                            arguments = listOf(
+                                navArgument(ManaRoutes.ARG_BANGUMI_ID) {
+                                    type = NavType.StringType
+                                },
+                            ),
+                            enterTransition = {
+                                fadeIn(
+                                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                                )
+                            },
+                            popExitTransition = {
+                                fadeOut(
+                                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                                )
+                            },
+                        ) { entry ->
+                            val bangumiId =
+                                entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
+                            BangumiDetailsRoute(
+                                bangumiId = bangumiId,
+                                onBack = {
+                                    if (navController.currentDestination?.route == ManaRoutes.DETAIL) {
+                                        navController.popBackStack()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private companion object {
+        const val ROUTE_DOWNLOAD_MANAGER = "download_manager"
     }
 }

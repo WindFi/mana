@@ -3,13 +3,19 @@ package me.sunzheng.mana.ui.download
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
@@ -20,6 +26,7 @@ import me.sunzheng.mana.download.ui.DownloadManagerUiState
 import me.sunzheng.mana.ui.bangumi.EpisodeDownloadIndicatorTestTags
 import me.sunzheng.mana.ui.theme.ManaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -89,6 +96,7 @@ class DownloadManagerScreenTest {
         onToggle: (DownloadTaskRow) -> Unit = {},
         onDelete: (DownloadTaskRow) -> Unit = {},
         onPlay: (DownloadTaskRow) -> Unit = {},
+        onOpenDetail: (DownloadTaskRow) -> Unit = {},
         onStorageAction: (StorageHealth) -> Unit = {},
         onConcurrencyClick: () -> Unit = {},
         onPathClick: () -> Unit = {},
@@ -103,6 +111,7 @@ class DownloadManagerScreenTest {
                     onToggle = onToggle,
                     onDelete = onDelete,
                     onPlay = onPlay,
+                    onOpenDetail = onOpenDetail,
                     onStorageAction = onStorageAction,
                     onConcurrencyClick = onConcurrencyClick,
                     onPathClick = onPathClick,
@@ -202,9 +211,17 @@ class DownloadManagerScreenTest {
     @Test
     fun completedTaskInvokesPlayFromDownloadButton() {
         var played: DownloadTaskRow? = null
+        var opened: DownloadTaskRow? = null
         val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
-        show(state(rows = listOf(task)), onPlay = { played = it })
+        show(
+            state(rows = listOf(task)),
+            onPlay = { played = it },
+            onOpenDetail = { opened = it },
+        )
 
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule
             .onNodeWithContentDescription(
                 context.getString(R.string.download_action_play),
@@ -212,6 +229,103 @@ class DownloadManagerScreenTest {
             .performClick()
 
         assertEquals(task.episodeId, played?.episodeId)
+        assertNull(opened)
+    }
+
+    @Test
+    fun taskItemCoverMatchesEpisodeList128x96Spec() {
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(state(rows = listOf(task)))
+
+        val coverBounds = composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.COVER, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        assertEquals(128f, coverBounds.width.value, 0.5f)
+        assertEquals(96f, coverBounds.height.value, 0.5f)
+    }
+
+    @Test
+    fun completedTaskShowsPlayButtonWithoutEpisodeIndicator() {
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(state(rows = listOf(task)))
+
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithTag(EpisodeDownloadIndicatorTestTags.INDICATOR, useUnmergedTree = true)
+            .assertDoesNotExist()
+        composeRule
+            .onNodeWithTag(EpisodeDownloadIndicatorTestTags.PROGRESS, useUnmergedTree = true)
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun incompleteTasksKeepIndicatorWithoutStandalonePlayButton() {
+        val rows = listOf(
+            row(status = DownloadStatus.DOWNLOADING, downloadedBytes = 40L, totalBytes = 100L),
+            row(status = DownloadStatus.PAUSED, downloadedBytes = 40L, totalBytes = 100L),
+            row(status = DownloadStatus.FAILED, downloadedBytes = 40L, totalBytes = 100L),
+        )
+        show(state(rows = rows))
+
+        composeRule
+            .onAllNodesWithTag(EpisodeDownloadIndicatorTestTags.INDICATOR, useUnmergedTree = true)
+            .assertCountEquals(rows.size)
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun clickingItemCardAcrossAllStatusesInvokesOpenDetailOnly() {
+        val rows = listOf(
+            row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L),
+            row(status = DownloadStatus.DOWNLOADING, downloadedBytes = 40L),
+            row(status = DownloadStatus.PAUSED, downloadedBytes = 20L),
+            row(status = DownloadStatus.FAILED, errorMessage = "HTTP 500"),
+        )
+        val opened = mutableListOf<UUID>()
+        var playCount = 0
+        var toggleCount = 0
+        show(
+            state(rows = rows),
+            onPlay = { playCount += 1 },
+            onToggle = { toggleCount += 1 },
+            onOpenDetail = { opened += it.episodeId },
+        )
+
+        rows.forEach { task ->
+            composeRule
+                .onNodeWithTag(DownloadTaskItemTestTags.item(task.episodeId))
+                .performScrollTo()
+                .performClick()
+        }
+
+        assertEquals(rows.map { it.episodeId }, opened)
+        assertEquals(0, playCount)
+        assertEquals(0, toggleCount)
+    }
+
+    @Test
+    fun clickingCompletedPlayButtonDoesNotTriggerOpenDetail() {
+        var played: DownloadTaskRow? = null
+        var opened: DownloadTaskRow? = null
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(
+            state(rows = listOf(task)),
+            onPlay = { played = it },
+            onOpenDetail = { opened = it },
+        )
+
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY)
+            .performClick()
+
+        assertEquals(task.episodeId, played?.episodeId)
+        assertNull(opened)
     }
 
     @Test

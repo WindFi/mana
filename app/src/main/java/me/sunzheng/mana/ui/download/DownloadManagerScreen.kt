@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -95,6 +96,7 @@ fun DownloadManagerScreen(
     downloadPathGateway: DownloadPathGateway,
     onBack: () -> Unit,
     onPlay: (DownloadTaskRow) -> Unit,
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadPathController = rememberDownloadPathController(
@@ -136,6 +138,7 @@ fun DownloadManagerScreen(
         onToggle = ::toggleTask,
         onDelete = { row -> pendingDeleteId = row.episodeId.toString() },
         onPlay = onPlay,
+        onOpenDetail = onOpenDetail,
         onStorageAction = { health ->
             when (health) {
                 is StorageHealth.Invalid -> downloadPathController.showRecoveryDialog(health)
@@ -190,6 +193,7 @@ internal fun DownloadManagerContent(
     onToggle: (DownloadTaskRow) -> Unit = {},
     onDelete: (DownloadTaskRow) -> Unit = {},
     onPlay: (DownloadTaskRow) -> Unit = {},
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
     onStorageAction: (StorageHealth) -> Unit = {},
     onConcurrencyClick: () -> Unit = {},
     onPathClick: () -> Unit = {},
@@ -197,6 +201,7 @@ internal fun DownloadManagerContent(
     onPauseAll: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     Scaffold(
         modifier = Modifier.testTag(DownloadManagerTestTags.CONTENT),
@@ -305,6 +310,7 @@ internal fun DownloadManagerContent(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag(DownloadManagerTestTags.TASK_LIST),
@@ -320,6 +326,7 @@ internal fun DownloadManagerContent(
                                 onToggle = onToggle,
                                 onDelete = onDelete,
                                 onPlay = onPlay,
+                                onOpenDetail = onOpenDetail,
                             )
                         }
                     }
