@@ -3,7 +3,7 @@
     android:hint="@string/hint_search"
     android:imeOptions="actionSearch"
     android:label="@string/app_name"
-    android:searchSuggestAuthority="me.sunzheng.mana.historysugestionprovider"
+    android:searchSuggestAuthority="@string/search_suggest_authority"
     android:searchSuggestSelection=" ?">
 
 </searchable>
