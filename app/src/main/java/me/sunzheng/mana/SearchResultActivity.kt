@@ -91,7 +91,7 @@ class SearchResultActivity : AppCompatActivity() {
             key?.run {
                 val searchRecentSuggestions = SearchRecentSuggestions(
                     this@SearchResultActivity,
-                    HistorySuggestionProvider.AUTHORITY,
+                    resolveSuggestionAuthority(packageName),
                     HistorySuggestionProvider.MODE
                 )
                 searchRecentSuggestions.saveRecentQuery(key, null)
@@ -211,5 +211,10 @@ class SearchResultActivity : AppCompatActivity() {
     private fun showEmptyView(active: Boolean) {
         binding.emptyContentTextview.isVisible = active
         binding.recyclerView.isVisible = !active
+    }
+
+    companion object {
+        internal fun resolveSuggestionAuthority(packageName: String?): String =
+            HistorySuggestionProvider.authorityOf(packageName)
     }
 }

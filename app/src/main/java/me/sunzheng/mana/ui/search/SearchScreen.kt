@@ -4,60 +4,43 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
-import me.sunzheng.mana.home.main.OnAirRow
 import me.sunzheng.mana.home.search.SearchUiState
 import me.sunzheng.mana.home.search.SearchViewModel
-import me.sunzheng.mana.ui.bangumi.DetailBackIcon
-import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.home.search.data.remote.SearchBangumiMapper
+import me.sunzheng.mana.home.search.domain.SearchBangumiItem
+import me.sunzheng.mana.home.search.domain.SearchItemType
 import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.home.readJaFirst
-import me.sunzheng.mana.ui.onair.OnAirItem
 
-/** 搜索页 UI 测试锚点。 */
+/** Search screen UI test tags (kept compatible with MANA-13 baseline). */
 object SearchTestTags {
     const val FIELD = "mana-search-field"
     const val RESULTS = "mana-search-results"
@@ -66,13 +49,7 @@ object SearchTestTags {
 }
 
 /**
- * 搜索页（对位 `SearchResultActivity`）：输入框 + 历史建议 + 结果分页 + 空态。
- *
- * 1:1 项：历史建议（复用 [SearchSuggestionStore] / `HistorySuggestionProvider`）、空结果文案
- * （`title_empty_data`）、每页 30 条追加；新增「末页结束态」与「加载更多」进度（TC-065）。
- *
- * 顶栏与一级页共用 [ManaBrandTopAppBar]（容器色 / 前景色 / 高度 / 标题排版一致）；
- * 搜索框放在顶栏下方，提交后收起键盘（TC-066）。
+ * Search route entry integrating V1-B entry, V2-B cards/filters, and V3-B motion.
  */
 @Composable
 fun SearchScreen(
@@ -83,62 +60,129 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
 
-    var query by rememberSaveable { mutableStateOf(initialQuery.orEmpty()) }
-    var history by remember { mutableStateOf<List<String>>(emptyList()) }
     var jaFirst by remember { mutableStateOf(readJaFirst(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         jaFirst = readJaFirst(context)
-    }
-
-    suspend fun reloadHistory() {
-        history = withContext(Dispatchers.IO) {
-            SearchSuggestionStore.recentQueries(context)
-        }
-    }
-
-    fun submit(word: String) {
-        val trimmed = word.trim()
-        if (trimmed.isEmpty()) return
-        query = trimmed
-        keyboardController?.hide()
-        viewModel.submitQuery(trimmed)
-        scope.launch {
-            withContext(Dispatchers.IO) { SearchSuggestionStore.saveQuery(context, trimmed) }
-            reloadHistory()
-        }
+        viewModel.refreshHistory()
     }
 
     LaunchedEffect(Unit) {
-        reloadHistory()
         if (initialQuery.isNullOrBlank()) {
-            // 从「首页顶栏搜索图标」进入时直接聚焦，键盘随焦点弹出（TC-062）。
             focusRequester.requestFocus()
         }
     }
     LaunchedEffect(initialQuery) {
         val seed = initialQuery.orEmpty().trim()
         if (seed.isNotEmpty() && state.query != seed) {
-            submit(seed)
+            keyboardController?.hide()
+            viewModel.submitQuery(seed)
+        }
+    }
+
+    SearchScreenContent(
+        state = state,
+        jaFirst = jaFirst,
+        focusRequester = focusRequester,
+        onBack = {
+            keyboardController?.hide()
+            onBack()
+        },
+        onQueryChange = viewModel::onQueryChange,
+        onSearch = {
+            keyboardController?.hide()
+            viewModel.submitQuery()
+        },
+        onClearQuery = {
+            viewModel.clearQuery()
+            focusRequester.requestFocus()
+        },
+        onHistoryClick = { query ->
+            keyboardController?.hide()
+            viewModel.submitQuery(query)
+        },
+        onDeleteHistory = viewModel::deleteHistory,
+        onClearHistory = viewModel::clearHistory,
+        onQuickCategoryClick = { category ->
+            keyboardController?.hide()
+            viewModel.selectQuickCategory(category.type, category.subType)
+        },
+        onLocalSuggestionClick = { item ->
+            keyboardController?.hide()
+            onBangumiClick(SearchBangumiMapper.toEntity(item))
+        },
+        onSelectType = viewModel::selectType,
+        onToggleSortOrder = viewModel::toggleSortOrder,
+        onApplyAdvancedFilters = viewModel::applyAdvancedFilters,
+        onResetAdvancedFilters = viewModel::resetAdvancedFilters,
+        onClearAllFilters = viewModel::clearAllFiltersAndRetry,
+        onRefresh = viewModel::refresh,
+        onRetry = viewModel::retry,
+        onDismissLegacyBanner = viewModel::dismissLegacyBanner,
+        onConsumeRefreshError = viewModel::consumeRefreshError,
+        onLoadMore = viewModel::loadNextPage,
+        onRetryLoadMore = viewModel::retryLoadMore,
+        onItemClick = { item ->
+            keyboardController?.hide()
+            onBangumiClick(SearchBangumiMapper.toEntity(item))
+        },
+    )
+}
+
+/**
+ * Stateless search screen content for end-to-end rendering and instrumentation testing.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SearchScreenContent(
+    state: SearchUiState,
+    jaFirst: Boolean,
+    focusRequester: FocusRequester,
+    onBack: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClearQuery: () -> Unit,
+    onHistoryClick: (String) -> Unit,
+    onDeleteHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onQuickCategoryClick: (SearchQuickCategory) -> Unit,
+    onLocalSuggestionClick: (SearchBangumiItem) -> Unit,
+    onSelectType: (SearchItemType?) -> Unit,
+    onToggleSortOrder: () -> Unit,
+    onApplyAdvancedFilters: (subType: String?, eps: Int?) -> Unit,
+    onResetAdvancedFilters: () -> Unit,
+    onClearAllFilters: () -> Unit,
+    onRefresh: () -> Unit,
+    onRetry: () -> Unit,
+    onDismissLegacyBanner: () -> Unit,
+    onConsumeRefreshError: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
+    onItemClick: (SearchBangumiItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val refreshError = state.refreshErrorMessage
+    LaunchedEffect(refreshError) {
+        if (refreshError != null) {
+            snackbarHostState.showSnackbar(refreshError)
+            onConsumeRefreshError()
         }
     }
 
     Scaffold(
-        modifier = Modifier.imePadding(),
+        modifier = modifier.imePadding(),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            ManaBrandTopAppBar(
-                title = stringResource(R.string.action_search),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = DetailBackIcon,
-                            contentDescription = stringResource(R.string.compose_search_back),
-                        )
-                    }
-                },
+            SearchPillTopBar(
+                query = state.inputQuery,
+                onQueryChange = onQueryChange,
+                onSearch = onSearch,
+                onClear = onClearQuery,
+                onBack = onBack,
+                focusRequester = focusRequester,
             )
         },
     ) { innerPadding ->
@@ -147,91 +191,101 @@ fun SearchScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { value ->
-                    query = value
-                    if (value.isBlank()) viewModel.clearQuery()
-                },
-                placeholder = { Text(text = stringResource(R.string.hint_search)) },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_menu_search_24dp),
-                        contentDescription = null,
-                    )
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                query = ""
-                                viewModel.clearQuery()
-                                focusRequester.requestFocus()
-                            },
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_mini_close_24dp),
-                                contentDescription = stringResource(R.string.compose_search_clear),
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit(query) }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .focusRequester(focusRequester)
-                    .testTag(SearchTestTags.FIELD),
-            )
-            Box(modifier = Modifier.fillMaxSize()) {
-                SearchBody(
-                    state = state,
-                    query = query,
-                    history = history,
+            if (!state.hasActiveSearch) {
+                SearchEntrySection(
+                    query = state.inputQuery,
+                    history = state.history,
+                    localSuggestions = state.localSuggestions,
                     jaFirst = jaFirst,
-                    onHistorySelected = { submit(it) },
-                    onRetry = viewModel::retry,
-                    onBangumiClick = onBangumiClick,
-                    onLoadMore = viewModel::loadNextPage,
+                    onHistoryClick = onHistoryClick,
+                    onDeleteHistory = onDeleteHistory,
+                    onClearHistory = onClearHistory,
+                    onQuickCategoryClick = onQuickCategoryClick,
+                    onLocalSuggestionClick = onLocalSuggestionClick,
+                    modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                SearchFilterBar(
+                    selectedType = state.selectedType,
+                    selectedSubType = state.selectedSubType,
+                    selectedEps = state.selectedEps,
+                    sortOrder = state.sortOrder,
+                    onSelectType = onSelectType,
+                    onToggleSortOrder = onToggleSortOrder,
+                    onApplyAdvancedFilters = onApplyAdvancedFilters,
+                    onResetAdvancedFilters = onResetAdvancedFilters,
+                )
+                SearchStatusBanner(
+                    usedLegacyFallback = state.showLegacyBanner,
+                    isOfflineFallback = state.isOfflineFallback,
+                    onRetry = onRetry,
+                    onDismissLegacyBanner = onDismissLegacyBanner,
+                )
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing && state.hasResults,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    SearchResultsBody(
+                        state = state,
+                        jaFirst = jaFirst,
+                        onClearAllFilters = onClearAllFilters,
+                        onRetry = onRetry,
+                        onLoadMore = onLoadMore,
+                        onRetryLoadMore = onRetryLoadMore,
+                        onItemClick = onItemClick,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SearchBody(
+private fun SearchResultsBody(
     state: SearchUiState,
-    query: String,
-    history: List<String>,
     jaFirst: Boolean,
-    onHistorySelected: (String) -> Unit,
+    onClearAllFilters: () -> Unit,
     onRetry: () -> Unit,
-    onBangumiClick: (BangumiEntity) -> Unit,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
+    onItemClick: (SearchBangumiItem) -> Unit,
 ) {
     when {
-        state.query.isBlank() || query.isBlank() -> SearchSuggestions(
-            suggestions = history,
-            onSelect = onHistorySelected,
-        )
+        state.isLoading && !state.hasResults -> SearchLoadingSkeleton()
 
-        state.isLoading && state.results.isEmpty() -> ManaStateViews.Loading()
+        state.errorMessage != null && !state.hasResults -> {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item(key = "search-error", contentType = "search-error") {
+                    Box(modifier = Modifier.fillParentMaxSize()) {
+                        ManaStateViews.Error(
+                            message = state.errorMessage,
+                            onRetry = onRetry,
+                        )
+                    }
+                }
+            }
+        }
 
-        state.errorMessage != null && state.results.isEmpty() -> ManaStateViews.Error(
-            message = state.errorMessage.orEmpty(),
-            onRetry = onRetry,
-        )
-
-        state.isEmpty -> ManaStateViews.Empty()
+        state.isEmpty -> {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item(key = "search-empty", contentType = "search-empty") {
+                    Box(modifier = Modifier.fillParentMaxSize()) {
+                        SearchEmptyState(
+                            hasActiveFilters = state.hasFilters,
+                            onClearFilters = onClearAllFilters,
+                        )
+                    }
+                }
+            }
+        }
 
         else -> SearchResultList(
             state = state,
             jaFirst = jaFirst,
-            onBangumiClick = onBangumiClick,
             onLoadMore = onLoadMore,
+            onRetryLoadMore = onRetryLoadMore,
+            onItemClick = onItemClick,
         )
     }
 }
@@ -240,19 +294,21 @@ private fun SearchBody(
 private fun SearchResultList(
     state: SearchUiState,
     jaFirst: Boolean,
-    onBangumiClick: (BangumiEntity) -> Unit,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
+    onItemClick: (SearchBangumiItem) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    // 触底前一屏就预取；`loadNextPage` 内部有 loading / 末页双重防抖（TC-065 / TC-104）。
     LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-            .collect { lastVisible ->
-                val itemCount = listState.layoutInfo.totalItemsCount
-                if (itemCount > 0 && lastVisible >= itemCount - PREFETCH_DISTANCE) {
-                    onLoadMore()
-                }
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, itemCount) ->
+            if (itemCount > 0 && lastVisible >= itemCount - PREFETCH_DISTANCE) {
+                onLoadMore()
             }
+        }
     }
 
     LazyColumn(
@@ -262,44 +318,66 @@ private fun SearchResultList(
             .testTag(SearchTestTags.RESULTS),
         contentPadding = PaddingValues(vertical = 4.dp),
     ) {
-        items(
-            items = state.results,
-            key = { entity -> entity.id.toString() },
-            contentType = { "search-result" },
-        ) { entity ->
-            OnAirItem(
-                row = OnAirRow(entity),
+        item(key = "search-stats", contentType = "search-stats") {
+            SearchResultStatsRow(
+                totalRemote = state.totalRemote,
+                displayedCount = state.displayedCount,
+                isOfflineFallback = state.isOfflineFallback,
+            )
+        }
+
+        itemsIndexed(
+            items = state.primaryItems,
+            key = { _, ranked -> ranked.item.id.toString() },
+            contentType = { _, _ -> "search-result" },
+        ) { index, ranked ->
+            SearchResultCard(
+                rankedItem = ranked,
+                query = state.query,
                 jaFirst = jaFirst,
-                modifier = Modifier.animateItem(),
-                onClick = { onBangumiClick(entity) },
-            )
-        }
-        item(key = "search-footer", contentType = "search-footer") {
-            SearchFooter(state = state)
-        }
-    }
-}
-
-@Composable
-private fun SearchFooter(state: SearchUiState) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            state.isLoadingMore -> CircularProgressIndicator(
                 modifier = Modifier
-                    .testTag(SearchTestTags.LOADING_MORE)
-                    .padding(4.dp),
+                    .animateItem()
+                    .searchStaggeredItemEntrance(
+                        itemKey = ranked.item.id,
+                        index = index,
+                        isFirstPageBatch = state.isFirstPageBatch,
+                    ),
+                onClick = { onItemClick(ranked.item) },
             )
+        }
 
-            state.endReached && state.results.isNotEmpty() -> Text(
-                text = stringResource(R.string.compose_search_end),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag(SearchTestTags.END),
+        if (state.localSummarySupplement.isNotEmpty()) {
+            item(key = "search-summary-header", contentType = "search-summary-header") {
+                SearchSummarySectionHeader()
+            }
+            itemsIndexed(
+                items = state.localSummarySupplement,
+                key = { _, ranked -> ranked.item.id.toString() },
+                contentType = { _, _ -> "search-result" },
+            ) { index, ranked ->
+                SearchResultCard(
+                    rankedItem = ranked,
+                    query = state.query,
+                    jaFirst = jaFirst,
+                    modifier = Modifier
+                        .animateItem()
+                        .searchStaggeredItemEntrance(
+                            itemKey = ranked.item.id,
+                            index = state.primaryItems.size + index,
+                            isFirstPageBatch = state.isFirstPageBatch,
+                        ),
+                    onClick = { onItemClick(ranked.item) },
+                )
+            }
+        }
+
+        item(key = "search-footer", contentType = "search-footer") {
+            SearchPagingFooter(
+                isLoadingMore = state.isLoadingMore,
+                loadMoreError = state.loadMoreError,
+                endReached = !state.hasMoreRemote && state.hasActiveSearch,
+                hasResults = state.hasResults,
+                onRetryLoadMore = onRetryLoadMore,
             )
         }
     }

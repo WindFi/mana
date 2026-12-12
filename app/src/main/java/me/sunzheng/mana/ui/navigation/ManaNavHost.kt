@@ -52,7 +52,9 @@ import me.sunzheng.mana.ui.home.HomeScreen
 import me.sunzheng.mana.ui.host.HostScreen
 import me.sunzheng.mana.ui.login.LoginScreen
 import me.sunzheng.mana.ui.profile.ProfileScreen
+import me.sunzheng.mana.ui.search.SearchMotion
 import me.sunzheng.mana.ui.search.SearchScreen
+import me.sunzheng.mana.ui.search.rememberSearchReduceMotion
 import me.sunzheng.mana.utils.PreferenceManager
 
 /**
@@ -90,6 +92,7 @@ fun ManaNavHost(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val reduceSearchMotion = rememberSearchReduceMotion()
     // Host 页用键盘 Go 进账户页时，由账户页首个输入框接手焦点/键盘，保证两页切换「只换内容」（TC-123）。
     var focusLoginUsername by remember { mutableStateOf(false) }
     SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
@@ -220,8 +223,15 @@ fun ManaNavHost(
                             defaultValue = null
                         },
                     ),
-                    // 其余去向沿用 NavHost 默认的 700ms 淡出；只有去详情时保留来源页到转场结束。
-                    exitTransition = { listExitTransition(fadeOut(animationSpec = tween(700))) },
+                    enterTransition = { SearchMotion.enterTransition(reduceMotion = reduceSearchMotion) },
+                    // Preserve KeepUntilTransitionsFinished when navigating to DETAIL for shared element flight.
+                    exitTransition = {
+                        listExitTransition(
+                            with(SearchMotion) { exitTransition(reduceMotion = reduceSearchMotion) },
+                        )
+                    },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { SearchMotion.popExitTransition(reduceMotion = reduceSearchMotion) },
                 ) { entry ->
                     val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
                     Box(
@@ -232,12 +242,20 @@ fun ManaNavHost(
                         ProvideTransitionScope {
                             SearchScreen(
                                 initialQuery = query,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    if (navController.currentBackStackEntry?.destination?.route == ManaRoutes.SEARCH) {
+                                        navController.popBackStack()
+                                    }
+                                },
                                 onBangumiClick = { entity ->
-                                    BangumiPreviewCache.remember(entity)
-                                    navController.navigate(
-                                        ManaRoutes.detailRoute(entity.id.toString()),
-                                    )
+                                    if (navController.currentBackStackEntry?.destination?.route == ManaRoutes.SEARCH) {
+                                        BangumiPreviewCache.remember(entity)
+                                        navController.navigate(
+                                            ManaRoutes.detailRoute(entity.id.toString()),
+                                        ) {
+                                            launchSingleTop = true
+                                        }
+                                    }
                                 },
                             )
                         }

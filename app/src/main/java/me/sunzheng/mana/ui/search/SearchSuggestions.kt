@@ -5,16 +5,24 @@ import android.content.Context
 import android.net.Uri
 import android.provider.SearchRecentSuggestions
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -23,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.home.search.HistorySuggestionProvider
 
-/** 历史建议的仪器 / UI 测试锚点。 */
+/** Test tags for search history suggestions. */
 object SearchSuggestionTestTags {
     const val LIST = "mana-search-suggestions"
 
@@ -31,23 +39,15 @@ object SearchSuggestionTestTags {
 }
 
 /**
- * 搜索历史（复用基线 [HistorySuggestionProvider] 的 `SearchRecentSuggestions` 数据）。
- *
- * 读取走 `ContentResolver`，因此必须由调用方放到 IO 线程执行（见 [recentQueries]）；
- * 写入复用基线能力，不改数据库结构、不新增持久化。
- *
- * authority 用 `packageName` 组装：Manifest 里声明的是 `${applicationId}.historysugestionprovider`，
- * 而 `HistorySuggestionProvider.AUTHORITY` 是 release 包名常量；debug 包名带 `.debug` 后缀时
- * 只有按包名组装才能命中同一个 provider（release 下两者等价，与基线行为一致）。
+ * Legacy search suggestion bridge aligning runtime authority to [HistorySuggestionProvider.authorityOf].
  */
 object SearchSuggestionStore {
 
     const val MAX_SUGGESTIONS = 10
 
     fun authority(context: Context): String =
-        "${context.packageName}.${HistorySuggestionProvider.AUTHORITY.substringAfterLast('.')}"
+        HistorySuggestionProvider.authorityOf(context.packageName)
 
-    /** 读取最近的搜索词（按时间倒序、去重、截断）；任何 provider 异常都降级为空列表。 */
     fun recentQueries(context: Context, limit: Int = MAX_SUGGESTIONS): List<String> {
         val uri = Uri.parse("content://${authority(context)}/suggestions")
         val pairs = runCatching {
@@ -76,7 +76,6 @@ object SearchSuggestionStore {
             .take(limit)
     }
 
-    /** 记录一次搜索（与基线 `SearchRecentSuggestions.saveRecentQuery` 同源）。 */
     fun saveQuery(context: Context, query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
@@ -85,18 +84,25 @@ object SearchSuggestionStore {
                 .saveRecentQuery(trimmed, null)
         }
     }
+
+    fun clearAll(context: Context) {
+        runCatching {
+            SearchRecentSuggestions(context, authority(context), HistorySuggestionProvider.MODE)
+                .clearHistory()
+        }
+    }
 }
 
 /**
- * 搜索历史建议列表（输入为空 / 刚进入搜索页时展示）。
- *
- * 1:1 还原基线 `SearchView` 的 suggestion 点击行为：点一条即用它发起搜索。
+ * Fallback/standalone search history suggestion list supporting click, single-delete, and clear-all.
  */
 @Composable
 fun SearchSuggestions(
     suggestions: List<String>,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onDelete: ((String) -> Unit)? = null,
+    onClearAll: (() -> Unit)? = null,
 ) {
     if (suggestions.isEmpty()) return
     LazyColumn(
@@ -106,12 +112,27 @@ fun SearchSuggestions(
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
         item(key = "history-title", contentType = "history-title") {
-            Text(
-                text = stringResource(R.string.compose_search_history_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.compose_search_history_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onClearAll != null) {
+                    TextButton(
+                        onClick = onClearAll,
+                        modifier = Modifier.testTag(SearchEntryTestTags.CLEAR_HISTORY),
+                    ) {
+                        Text(text = stringResource(R.string.search_history_clear_all))
+                    }
+                }
+            }
         }
         items(
             items = suggestions,
@@ -125,6 +146,21 @@ fun SearchSuggestions(
                         painter = painterResource(R.drawable.ic_menu_history_24dp),
                         contentDescription = null,
                     )
+                },
+                trailingContent = if (onDelete != null) {
+                    {
+                        IconButton(
+                            onClick = { onDelete(query) },
+                            modifier = Modifier.testTag(SearchEntryTestTags.deleteHistory(query)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.search_history_delete_cd, query),
+                            )
+                        }
+                    }
+                } else {
+                    null
                 },
                 modifier = Modifier
                     .testTag(SearchSuggestionTestTags.item(query))

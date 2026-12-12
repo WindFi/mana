@@ -12,7 +12,6 @@ import me.sunzheng.mana.home.episode.wrapper.EpisodeWrapper
 import me.sunzheng.mana.home.feedback.FeedbackRequestWrapper
 import me.sunzheng.mana.home.main.ResponseWrapper
 import me.sunzheng.mana.home.mybangumi.wrapper.FavoriteWrapper
-import me.sunzheng.mana.home.search.SearchResultWrapper
 import retrofit2.http.*
 
 interface ApiService {
@@ -36,25 +35,6 @@ interface ApiService {
      */
     @GET("${HOME_PATH}/on_air")
     fun listAllAir(@Query("type") type: Int): LiveData<ApiResponse<AirWrapper>>
-
-    /**
-     * List all bangumi base on the given query criteria.
-     *
-     * @param page  the page number start from 1. Default: 1.
-     * @param count count per page, by provide count = -1, client can obtain all data. Default: 10.
-     * @param field the field name used for sort by. Default: air_date.
-     * @param order the sort order which can be only two value: desc and asc. Default: desc.
-     * @param name  the search term for filtering result. this string will be matched by name_cn, name and summary.
-     * @return
-     */
-    @GET("${HOME_PATH}/bangumi")
-    fun listAllBangumi(
-        @Query("page") page: Int = 0,
-        @Query("count") count: Int = 30,
-        @Query("sort_field") field: String? = null,
-        @Query("sort_order") order: String? = null,
-        @Query("name") name: String
-    ): LiveData<ApiResponse<SearchResultWrapper>>?
 
     /**
      * Get the episode by specific id
