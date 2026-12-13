@@ -9,7 +9,9 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import me.sunzheng.mana.R
 import me.sunzheng.mana.SearchResultActivity
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
@@ -427,6 +430,26 @@ class SearchScreenTest {
         )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(ManaStateTestTags.EMPTY).assertIsDisplayed()
+    }
+
+    @Test
+    fun brandTopAppBarRendersAndHandlesBackInBothEntryAndResultStates() {
+        var backClicks = 0
+        val vm = createViewModel()
+        showScreen(
+            viewModel = vm,
+            initialQuery = "芙莉莲",
+            onBack = { backClicks++ },
+        )
+
+        val title = composeRule.activity.getString(R.string.action_search)
+        val backCd = composeRule.activity.getString(R.string.compose_search_back)
+        composeRule.onNodeWithText(title).assertIsDisplayed()
+        composeRule.onNodeWithTag(SearchEntryTestTags.PILL_BAR).assertIsDisplayed()
+        composeRule.onNodeWithTag(SearchTestTags.FIELD).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(backCd).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, backClicks)
     }
 
     @Test

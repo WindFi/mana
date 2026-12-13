@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -26,17 +28,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.search.SearchUiState
 import me.sunzheng.mana.home.search.SearchViewModel
 import me.sunzheng.mana.home.search.data.remote.SearchBangumiMapper
 import me.sunzheng.mana.home.search.domain.SearchBangumiItem
 import me.sunzheng.mana.home.search.domain.SearchItemType
+import me.sunzheng.mana.ui.bangumi.DetailBackIcon
+import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.home.readJaFirst
 
@@ -176,13 +182,16 @@ internal fun SearchScreenContent(
         modifier = modifier.imePadding(),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            SearchPillTopBar(
-                query = state.inputQuery,
-                onQueryChange = onQueryChange,
-                onSearch = onSearch,
-                onClear = onClearQuery,
-                onBack = onBack,
-                focusRequester = focusRequester,
+            ManaBrandTopAppBar(
+                title = stringResource(R.string.action_search),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = DetailBackIcon,
+                            contentDescription = stringResource(R.string.compose_search_back),
+                        )
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -191,6 +200,13 @@ internal fun SearchScreenContent(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            SearchPillTopBar(
+                query = state.inputQuery,
+                onQueryChange = onQueryChange,
+                onSearch = onSearch,
+                onClear = onClearQuery,
+                focusRequester = focusRequester,
+            )
             if (!state.hasActiveSearch) {
                 SearchEntrySection(
                     query = state.inputQuery,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -93,8 +94,9 @@ enum class SearchQuickCategory(
 }
 
 /**
- * Single-row Material 3 pill search top bar (`Surface(CircleShape, surfaceContainerHigh)`).
- * Preserves [SearchTestTags.FIELD] on the input field for UI test compatibility.
+ * Single-row Material 3 pill search input bar (`Surface(CircleShape, surfaceContainerHigh)`).
+ * Placed beneath [me.sunzheng.mana.ui.components.ManaBrandTopAppBar] so the top app bar and
+ * status bar match the app-wide brand theme while preserving [SearchTestTags.FIELD].
  */
 @Composable
 fun SearchPillTopBar(
@@ -102,15 +104,16 @@ fun SearchPillTopBar(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
-    onBack: () -> Unit,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+    applyStatusBarsPadding: Boolean = false,
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Surface(
@@ -128,12 +131,16 @@ fun SearchPillTopBar(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = DetailBackIcon,
-                        contentDescription = stringResource(R.string.compose_search_back),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = DetailBackIcon,
+                            contentDescription = stringResource(R.string.compose_search_back),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(12.dp))
                 }
                 Box(
                     modifier = Modifier
