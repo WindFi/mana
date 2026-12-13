@@ -216,7 +216,7 @@ object SearchBangumiMapper {
 }
 
 /**
- * 新版 `GET /api/bangumi` 主远端数据源.
+ * 新版 `GET /api/v2/bangumi` 主远端数据源.
  */
 class MiraSearchRemoteDataSource(
     private val endpointProvider: SearchApiEndpointProvider,

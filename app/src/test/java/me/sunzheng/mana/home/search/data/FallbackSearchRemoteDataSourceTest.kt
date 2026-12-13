@@ -81,7 +81,7 @@ class FallbackSearchRemoteDataSourceTest {
         val (srv, provider) = startServer { path, out ->
             requestedPaths.add(path)
             when {
-                path.startsWith("/api/bangumi") -> {
+                path.startsWith("/api/v2/bangumi") -> {
                     if (primaryStatus == 200) {
                         out.writeJson(
                             200,
@@ -115,21 +115,21 @@ class FallbackSearchRemoteDataSourceTest {
             clockMillis = clock::get,
         )
 
-        // First call: hits /api/bangumi -> 404 -> transparently falls back to /api/home/bangumi
+        // First call: hits /api/v2/bangumi -> 404 -> transparently falls back to /api/home/bangumi
         val first = fallback.search(SearchQueryParams("mana"), offset = 15)
         assertTrue(first is SearchRemoteResult.Success)
         val firstSuccess = first as SearchRemoteResult.Success
         assertTrue(firstSuccess.usedLegacyFallback)
         assertEquals(legacyId, firstSuccess.items.single().id.toString())
         assertEquals(2, requestedPaths.size)
-        assertTrue(requestedPaths[0].startsWith("/api/bangumi"))
+        assertEquals("/api/v2/bangumi", requestedPaths[0].substringBefore("?"))
         assertTrue(requestedPaths[1].startsWith("/api/home/bangumi"))
         assertTrue(requestedPaths[1].contains("page=2"))
         assertTrue(requestedPaths[1].contains("count=15"))
         assertTrue(requestedPaths[1].contains("order_by=air_date"))
         assertTrue(requestedPaths[1].contains("name=mana"))
 
-        // Second call within 30m TTL: goes directly to legacy without hitting /api/bangumi
+        // Second call within 30m TTL: goes directly to legacy without hitting /api/v2/bangumi
         requestedPaths.clear()
         clock.addAndGet(10 * 60 * 1000L)
         val second = fallback.search(SearchQueryParams("mana"), offset = 0)
@@ -138,7 +138,7 @@ class FallbackSearchRemoteDataSourceTest {
         assertEquals(1, requestedPaths.size)
         assertTrue(requestedPaths.single().startsWith("/api/home/bangumi"))
 
-        // After 30m TTL expires: re-probes /api/bangumi and recovers when server upgraded to 200
+        // After 30m TTL expires: re-probes /api/v2/bangumi and recovers when server upgraded to 200
         requestedPaths.clear()
         primaryStatus = 200
         clock.addAndGet(21 * 60 * 1000L)
@@ -148,7 +148,7 @@ class FallbackSearchRemoteDataSourceTest {
         assertFalse(thirdSuccess.usedLegacyFallback)
         assertEquals(primaryId, thirdSuccess.items.single().id.toString())
         assertEquals(1, requestedPaths.size)
-        assertTrue(requestedPaths.single().startsWith("/api/bangumi"))
+        assertEquals("/api/v2/bangumi", requestedPaths.single().substringBefore("?"))
 
         // Verify telemetry logs: contains expected events, 8-char hostHash, and ZERO plaintext host/port/url
         val expectedHash = SearchHostTelemetryHasher.hashHost("http://127.0.0.1:${srv.port}")
@@ -167,7 +167,7 @@ class FallbackSearchRemoteDataSourceTest {
         val anime12 = UUID.randomUUID().toString()
         val real24 = UUID.randomUUID().toString()
         val (_, provider) = startServer { path, out ->
-            if (path.startsWith("/api/bangumi")) {
+            if (path.startsWith("/api/v2/bangumi")) {
                 out.writeJson(405, """{"error":"method not allowed"}""")
             } else {
                 out.writeJson(
@@ -227,7 +227,7 @@ class FallbackSearchRemoteDataSourceTest {
             assertTrue(res is SearchRemoteResult.Failure)
             assertEquals(code, ((res as SearchRemoteResult.Failure).error as SearchError.Http).code)
             assertEquals(1, requestedPaths.size)
-            assertTrue(requestedPaths.single().startsWith("/api/bangumi"))
+            assertEquals("/api/v2/bangumi", requestedPaths.single().substringBefore("?"))
         }
 
         requestedPaths.clear()
@@ -236,7 +236,7 @@ class FallbackSearchRemoteDataSourceTest {
         assertTrue(netRes is SearchRemoteResult.Failure)
         assertTrue((netRes as SearchRemoteResult.Failure).error is SearchError.Network)
         assertEquals(1, requestedPaths.size)
-        assertTrue(requestedPaths.single().startsWith("/api/bangumi"))
+        assertEquals("/api/v2/bangumi", requestedPaths.single().substringBefore("?"))
     }
 
     @Test(timeout = 10_000)
@@ -251,7 +251,7 @@ class FallbackSearchRemoteDataSourceTest {
         val pathsB = CopyOnWriteArrayList<String>()
         val (_, providerA) = startServer { path, out ->
             pathsA.add(path)
-            if (path.startsWith("/api/bangumi")) {
+            if (path.startsWith("/api/v2/bangumi")) {
                 out.writeJson(404, "{}")
             } else {
                 out.writeJson(200, """{"total":0,"data":[]}""")
@@ -280,7 +280,7 @@ class FallbackSearchRemoteDataSourceTest {
         assertTrue(resB is SearchRemoteResult.Success)
         assertFalse((resB as SearchRemoteResult.Success).usedLegacyFallback)
         assertEquals(1, pathsB.size)
-        assertTrue(pathsB.single().startsWith("/api/bangumi"))
+        assertEquals("/api/v2/bangumi", pathsB.single().substringBefore("?"))
     }
 
     @Test(timeout = 10_000)
@@ -312,13 +312,13 @@ class FallbackSearchRemoteDataSourceTest {
 
         assertTrue(cancelled)
         assertEquals(1, requestedPaths.size)
-        assertTrue(requestedPaths.single().startsWith("/api/bangumi"))
+        assertEquals("/api/v2/bangumi", requestedPaths.single().substringBefore("?"))
     }
 
     @Test(timeout = 10_000)
     fun `cancellation during legacy fallback search is propagated`() = runBlocking {
         val (_, provider) = startServer(readTimeoutMs = 5000L) { path, out ->
-            if (path.startsWith("/api/bangumi")) {
+            if (path.startsWith("/api/v2/bangumi")) {
                 out.writeJson(404, "{}")
             } else {
                 Thread.sleep(3000L)

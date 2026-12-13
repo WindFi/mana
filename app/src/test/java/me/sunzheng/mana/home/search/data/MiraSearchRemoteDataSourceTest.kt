@@ -118,7 +118,7 @@ class MiraSearchRemoteDataSourceTest {
         assertEquals(UUID.fromString(id), success.items.single().id)
 
         val path = capturedRequestPath.get()
-        assertTrue(path.startsWith("/api/bangumi?"))
+        assertTrue(path.startsWith("/api/v2/bangumi?"))
         assertTrue(path.contains("keyword=frieren"))
         assertTrue(path.contains("offset=0"))
         assertTrue(path.contains("limit=15"))
@@ -149,7 +149,7 @@ class MiraSearchRemoteDataSourceTest {
         )
 
         val path = capturedRequestPath.get()
-        assertTrue(path.startsWith("/api/bangumi?"))
+        assertTrue(path.startsWith("/api/v2/bangumi?"))
         assertTrue(path.contains("keyword=eva"))
         assertTrue(path.contains("offset=30"))
         assertTrue(path.contains("limit=15"))
@@ -249,6 +249,25 @@ class MiraSearchRemoteDataSourceTest {
         val success = result as SearchRemoteResult.Success
         assertEquals(1, success.items.size)
         assertEquals("葬送的芙莉莲", success.items.single().nameCn)
+    }
+
+    @Test(timeout = 10_000)
+    fun `search endpoint path is locked to v2 bangumi to prevent regression`() = runBlocking {
+        assertEquals("/api/v2/bangumi", BangumiSearchApi.PATH_SEARCH_V2)
+
+        val capturedRequestPath = AtomicReference<String>()
+        val provider = startServer { path, out ->
+            capturedRequestPath.set(path)
+            out.writeJson(200, """{"total":0,"data":[]}""")
+        }
+
+        val result = MiraSearchRemoteDataSource(provider).search(SearchQueryParams("mana"), 0)
+
+        assertTrue(result is SearchRemoteResult.Success)
+        val requestPath = capturedRequestPath.get().substringBefore("?")
+        assertEquals("/api/v2/bangumi", requestPath)
+        assertFalse(requestPath.equals("/api/bangumi", ignoreCase = true))
+        assertFalse(requestPath.equals("/api/home/bangumi", ignoreCase = true))
     }
 
     private class LocalHttpServer(

@@ -105,7 +105,7 @@ data class SearchUiState(
 }
 
 /**
- * Search ViewModel (T4): orchestrates `GET /api/bangumi` + C1-b fallback, local FTS4/LIKE
+ * Search ViewModel (T4): orchestrates `GET /api/v2/bangumi` + C1-b fallback, local FTS4/LIKE
  * secondary matching, `limit=15` cursor pagination, filter/sort cancellation & reset,
  * 200ms debounced local suggestions, and history persistence.
  *

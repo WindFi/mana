@@ -15,11 +15,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 搜索 Retrofit 端点契约: 包含新版 `GET /api/bangumi` 与 C1-b 兼容回退端点 `GET /api/home/bangumi`.
+ * 搜索 Retrofit 端点契约: 包含新版 `GET /api/v2/bangumi` 与 C1-b 兼容回退端点 `GET /api/home/bangumi`.
  */
 interface BangumiSearchApi {
 
-    @GET("/api/bangumi")
+    @GET(PATH_SEARCH_V2)
     suspend fun listBangumi(
         @Query("keyword") keyword: String?,
         @Query("offset") offset: Int,
@@ -38,6 +38,10 @@ interface BangumiSearchApi {
         @Query("order_by") orderBy: String = "air_date",
         @Query("name") name: String,
     ): Response<SearchResult>
+
+    companion object {
+        const val PATH_SEARCH_V2 = "/api/v2/bangumi"
+    }
 }
 
 data class PaginatedBangumiDto(
