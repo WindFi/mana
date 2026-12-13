@@ -145,8 +145,8 @@ fun DownloadTaskItem(
     onToggle: (DownloadTaskRow) -> Unit,
     onDelete: (DownloadTaskRow) -> Unit,
     onPlay: (DownloadTaskRow) -> Unit,
-    onOpenDetail: (DownloadTaskRow) -> Unit = {},
     modifier: Modifier = Modifier,
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
 ) {
     val context = LocalContext.current
     Card(

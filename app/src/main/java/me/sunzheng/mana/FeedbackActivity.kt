@@ -2,7 +2,6 @@ package me.sunzheng.mana
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
@@ -14,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.core.net.Status
@@ -75,7 +75,7 @@ class FeedbackActivity @Inject constructor() : ComponentActivity() {
             ManaTheme(controller = themeModeController) {
                 val bgArgb = MaterialTheme.colorScheme.background.toArgb()
                 LaunchedEffect(bgArgb) {
-                    window.setBackgroundDrawable(ColorDrawable(bgArgb))
+                    window.setBackgroundDrawable(bgArgb.toDrawable())
                 }
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 FeedbackScreen(
