@@ -176,7 +176,7 @@ fun FeedbackScreen(
                         modifier = Modifier
                             .windowInsetsPadding(
                                 WindowInsets.displayCutout
-                                    .exclude(WindowInsets.navigationBars)
+                                    .exclude(WindowInsets.systemBars)
                                     .only(WindowInsetsSides.Horizontal),
                             )
                             .windowInsetsPadding(
@@ -218,6 +218,11 @@ fun FeedbackScreen(
                     Box(modifier = Modifier.testTag(FeedbackScreenTestTags.TOP_BAR)) {
                         ManaBrandTopAppBar(
                             title = stringResource(R.string.title_activity_feedback),
+                            modifier = Modifier.windowInsetsPadding(
+                                WindowInsets.displayCutout
+                                    .exclude(WindowInsets.systemBars)
+                                    .only(WindowInsetsSides.Horizontal),
+                            ),
                             navigationIcon = {
                                 IconButton(
                                     onClick = onBack,
@@ -236,7 +241,7 @@ fun FeedbackScreen(
                             .fillMaxWidth()
                             .windowInsetsPadding(
                                 WindowInsets.displayCutout
-                                    .exclude(WindowInsets.navigationBars)
+                                    .exclude(WindowInsets.systemBars)
                                     .only(WindowInsetsSides.Horizontal),
                             )
                             .padding(

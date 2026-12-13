@@ -7,7 +7,11 @@ import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
@@ -26,6 +30,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -350,7 +355,12 @@ class FeedbackScreenTest {
 
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
-                Box(modifier = Modifier.size(width = 720.dp, height = 160.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 720.dp, height = 160.dp)
+                        .consumeWindowInsets(WindowInsets.systemBars)
+                        .consumeWindowInsets(WindowInsets.ime),
+                ) {
                     FeedbackScreen(
                         state = state,
                         onReasonSelected = { reason ->
@@ -373,8 +383,11 @@ class FeedbackScreenTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag(FeedbackScreenTestTags.reasonRow(FeedbackReason.OTHER))
+            .performScrollTo()
             .performClick()
+            .assertIsSelected()
         composeRule.onNodeWithTag(FeedbackScreenTestTags.CONTENT_INPUT)
+            .performScrollTo()
             .performClick()
             .performTextInput("line1\nline2")
         composeRule.waitForIdle()
@@ -455,6 +468,26 @@ class FeedbackScreenTest {
                     freshActivity.restoreDraftStateIfFresh(savedBundle)
                     assertEquals(FeedbackReason.OTHER, freshActivity.viewModel.uiState.value.reason)
                     assertEquals("draftTC033", freshActivity.viewModel.uiState.value.content)
+                }
+            }
+
+            // Verify >40-char error stacktrace prefill also survives process-kill recreation untruncated.
+            val longStackTrace = "Playback error: 2001\n\n堆栈跟踪:\n" + "at me.sunzheng.mana.Player(Line:42)\n".repeat(3)
+            val prefillBundle = Bundle()
+            ActivityScenario.launch<FeedbackActivity>(intent).use { prefillScenario ->
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                prefillScenario.onActivity { activity ->
+                    activity.viewModel.prefillError(longStackTrace)
+                    InstrumentationRegistry.getInstrumentation()
+                        .callActivityOnSaveInstanceState(activity, prefillBundle)
+                }
+            }
+            ActivityScenario.launch<FeedbackActivity>(intent).use { restoredScenario ->
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                restoredScenario.onActivity { freshActivity ->
+                    freshActivity.restoreDraftStateIfFresh(prefillBundle)
+                    assertEquals(FeedbackReason.OTHER, freshActivity.viewModel.uiState.value.reason)
+                    assertEquals(longStackTrace, freshActivity.viewModel.uiState.value.content)
                 }
             }
         } finally {
