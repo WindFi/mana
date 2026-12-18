@@ -26,7 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -307,8 +309,14 @@ private fun ThemeSection(
 }
 
 /**
- * 最大同时下载数滑块：范围沿用下载模块的 [DownloadPreferences.MIN_CONCURRENCY]..[MAX_CONCURRENCY]。
- * 拖动时只更新本地显示，松手后写回；避免每一帧都触发 SharedPreferences 写入。
+ * Returns true when a slider movement crosses onto a different discrete concurrency step.
+ */
+internal fun shouldTriggerConcurrencyHaptic(previousValue: Float, nextValue: Float): Boolean =
+    nextValue.roundToInt() != previousValue.roundToInt()
+
+/**
+ * 最大同时下载数滑块: 范围沿用下载模块的 [DownloadPreferences.MIN_CONCURRENCY]..[MAX_CONCURRENCY].
+ * 拖动时只更新本地显示, 跨档位时触发触觉反馈, 松手后写回; 避免每一帧都触发 SharedPreferences 写入.
  */
 @Composable
 private fun ConcurrencySliderRow(
@@ -317,6 +325,7 @@ private fun ConcurrencySliderRow(
     value: Int,
     onChange: (Int) -> Unit,
 ) {
+    val hapticFeedback = LocalHapticFeedback.current
     var sliderValue by remember(value) { mutableFloatStateOf(value.toFloat()) }
     Column(modifier = Modifier.testTag(tag)) {
         ListItem(
@@ -333,7 +342,12 @@ private fun ConcurrencySliderRow(
         )
         Slider(
             value = sliderValue,
-            onValueChange = { sliderValue = it },
+            onValueChange = { nextValue ->
+                if (shouldTriggerConcurrencyHaptic(sliderValue, nextValue)) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
+                sliderValue = nextValue
+            },
             onValueChangeFinished = { onChange(sliderValue.roundToInt()) },
             valueRange = DownloadPreferences.MIN_CONCURRENCY.toFloat()..
                 DownloadPreferences.MAX_CONCURRENCY.toFloat(),

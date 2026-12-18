@@ -1,15 +1,27 @@
 package me.sunzheng.mana.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -31,9 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
@@ -72,7 +86,11 @@ class MainScaffoldTest {
     private val profileLabel: String
         get() = composeRule.activity.getString(R.string.compose_shell_tab_profile)
 
-    private fun setShell(wideWindow: Boolean = false) {
+    private fun setShell(
+        wideWindow: Boolean = false,
+        onHomeItemClick: (() -> Unit)? = null,
+        onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    ) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
                 val shell: @Composable () -> Unit = {
@@ -83,14 +101,54 @@ class MainScaffoldTest {
                             navController = navHostController,
                             startDestination = ManaRoutes.HOME,
                         ) {
-                            composable(ManaRoutes.HOME) {
-                                TabPage(ManaRoutes.HOME) { FakeHomePage() }
+                            composable(
+                                route = ManaRoutes.HOME,
+                                exitTransition = {
+                                    if (targetState.destination.route == ManaRoutes.DETAIL) {
+                                        ExitTransition.KeepUntilTransitionsFinished
+                                    } else {
+                                        ExitTransition.None
+                                    }
+                                },
+                            ) {
+                                TabPage(ManaRoutes.HOME) {
+                                    FakeHomePage(
+                                        onItemClick = onHomeItemClick,
+                                        onListPositioned = onHomeListPositioned,
+                                    )
+                                }
                             }
                             composable(ManaRoutes.FAVORITES) {
                                 TabPage(ManaRoutes.FAVORITES) { FakeFavoritesPage() }
                             }
                             composable(ManaRoutes.PROFILE) {
                                 TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
+                            }
+                            composable(
+                                route = ManaRoutes.DETAIL,
+                                arguments = listOf(
+                                    navArgument(ManaRoutes.ARG_BANGUMI_ID) {
+                                        type = NavType.StringType
+                                    },
+                                ),
+                                enterTransition = {
+                                    fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing))
+                                },
+                                popExitTransition = {
+                                    fadeOut(animationSpec = tween(300, easing = FastOutSlowInEasing))
+                                },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .testTag(FakeDetailScreenTag),
+                                ) {
+                                    Text(
+                                        text = "detail",
+                                        modifier = Modifier.padding(top = 64.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -340,6 +398,83 @@ class MainScaffoldTest {
         selectTab(ManaRoutes.HOME)
         composeRule.onNodeWithTag(FakeHomeListTag).assertIsDisplayed()
     }
+
+    @Test
+    fun wideWindowKeepsNavigationRailAndHomeLeftStableDuringDetailTransition() {
+        var homeListCoordinates: LayoutCoordinates? = null
+        val recordedLefts = mutableListOf<Float>()
+        setShell(
+            wideWindow = true,
+            onHomeItemClick = { navController.navigate(ManaRoutes.detailRoute("1")) },
+            onHomeListPositioned = { coords ->
+                homeListCoordinates = coords
+                recordedLefts.add(coords.boundsInRoot().left)
+            },
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+        val railBounds = composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getUnclippedBoundsInRoot()
+        val homeBoundsBefore = composeRule.onNodeWithTag(FakeHomeListTag).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Home content must start after NavigationRail",
+            homeBoundsBefore.left >= railBounds.right - 0.5.dp,
+        )
+        val homeLeftBeforePx = requireNotNull(homeListCoordinates).boundsInRoot().left
+
+        recordedLefts.clear()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithTag("fake-item-0").performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+
+            composeRule.runOnIdle {
+                assertEquals(ManaRoutes.DETAIL, navController.currentDestination?.route)
+            }
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).assertIsDisplayed()
+
+            val coords = requireNotNull(homeListCoordinates)
+            assertTrue("HOME should stay attached during detail enter transition", coords.isAttached)
+            assertEquals(homeLeftBeforePx, coords.boundsInRoot().left, 0.5f)
+            recordedLefts.forEach { leftPx ->
+                assertEquals(homeLeftBeforePx, leftPx, 0.5f)
+            }
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(FakeDetailScreenTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertDoesNotExist()
+        composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).assertDoesNotExist()
+
+        recordedLefts.clear()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.runOnUiThread {
+                navController.popBackStack()
+            }
+            composeRule.mainClock.advanceTimeBy(100L)
+
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).assertIsDisplayed()
+            val homeLeftDuringPop =
+                composeRule.onNodeWithTag(FakeHomeListTag).getUnclippedBoundsInRoot().left
+            assertEquals(homeBoundsBefore.left.value, homeLeftDuringPop.value, 0.5f)
+            recordedLefts.forEach { leftPx ->
+                assertEquals(homeLeftBeforePx, leftPx, 0.5f)
+            }
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+        composeRule.onNodeWithTag(FakeHomeListTag).assertIsDisplayed()
+        val homeBoundsAfter = composeRule.onNodeWithTag(FakeHomeListTag).getUnclippedBoundsInRoot()
+        assertEquals(homeBoundsBefore.left.value, homeBoundsAfter.left.value, 0.5f)
+    }
 }
 
 /** 等待系统退场动画把 Activity 带到 finish / DESTROYED 的上限。 */
@@ -350,12 +485,23 @@ private const val NANOS_PER_MILLI = 1_000_000L
 private const val FakeHomeListTag = "fake-home-list"
 private const val FakeFavoritesListTag = "fake-favorites-list"
 private const val FakeProfileListTag = "fake-profile-list"
+private const val FakeDetailScreenTag = "fake-detail-screen"
 
 @Composable
-private fun FakeHomePage() {
+private fun FakeHomePage(
+    onItemClick: (() -> Unit)? = null,
+    onListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .then(
+                if (onListPositioned != null) {
+                    Modifier.onGloballyPositioned(onListPositioned)
+                } else {
+                    Modifier
+                },
+            )
             .testTag(FakeHomeListTag),
     ) {
         items((0 until 60).toList(), key = { it }) { index ->
@@ -363,6 +509,13 @@ private fun FakeHomePage() {
                 text = "item-$index",
                 modifier = Modifier
                     .height(48.dp)
+                    .then(
+                        if (onItemClick != null && index == 0) {
+                            Modifier.clickable(onClick = onItemClick)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .testTag("fake-item-$index"),
             )
         }

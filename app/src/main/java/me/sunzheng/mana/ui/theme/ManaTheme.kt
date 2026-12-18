@@ -156,6 +156,7 @@ fun ManaTheme(
     // TC-009：浅色主色必须恒为基线红 `#E62117`，不随壁纸取色改变色相。动态取色关闭是默认值，
     // 仅预览 / 测试可显式打开。
     dynamicColor: Boolean = false,
+    applySystemBars: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -188,7 +189,7 @@ fun ManaTheme(
     // 系统栏图标与整页同步换相：进度跨过 0.5 才翻转，避免图标先变。
     val useDarkSystemBars = progress >= 0.5f
     val view = LocalView.current
-    if (!view.isInEditMode) {
+    if (applySystemBars && !view.isInEditMode) {
         SideEffect {
             val activity = view.context.findActivity() ?: return@SideEffect
             WindowCompat.getInsetsController(activity.window, view).apply {
@@ -224,10 +225,16 @@ fun ManaTheme(
 fun ManaTheme(
     controller: ThemeModeController,
     dynamicColor: Boolean = false,
+    applySystemBars: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val themeMode by controller.themeMode.collectAsStateWithLifecycle()
-    ManaTheme(themeMode = themeMode, dynamicColor = dynamicColor, content = content)
+    ManaTheme(
+        themeMode = themeMode,
+        dynamicColor = dynamicColor,
+        applySystemBars = applySystemBars,
+        content = content,
+    )
 }
 
 private fun Context.findActivity(): Activity? {

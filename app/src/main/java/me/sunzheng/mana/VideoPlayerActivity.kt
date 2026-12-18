@@ -94,6 +94,8 @@ import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager.Global
 import me.sunzheng.mana.videoplayer.GestureActionListener
 import me.sunzheng.mana.videoplayer.GestureHandler
+import me.sunzheng.mana.videoplayer.ImmersiveSystemBarsPolicy
+import me.sunzheng.mana.videoplayer.ImmersiveSystemBarsStrategy
 import me.sunzheng.mana.videoplayer.MediaDescriptionAdapter2
 import me.sunzheng.mana.videoplayer.MediaSessionManager
 import me.sunzheng.mana.videoplayer.NodeAdapter
@@ -210,6 +212,13 @@ class VideoPlayerActivity @Inject constructor() :
 
     /** Compose 提供的视频表面；只在 [onSurfaceAttached] 之后非空。 */
     private var playerView: PlayerView? = null
+
+    /** Stored so [onDestroy] can unregister it from `window.decorView` on API 24-29. */
+    @Suppress("DEPRECATION")
+    private var legacySystemUiVisibilityListener: View.OnSystemUiVisibilityChangeListener? = null
+
+    /** Deferred reapplication task posted to `window.decorView`; cancelled in [onDestroy]. */
+    private val reapplyImmersiveRunnable = Runnable { applyImmersiveSystemBarsIfActive() }
 
     /** 选集数据源：保留既有 `MediaDescriptionAdapter2` 的排序 / 去重语义，不再渲染 ListView。 */
     private var episodeAdapter: MediaDescriptionAdapter2? = null
@@ -437,9 +446,10 @@ class VideoPlayerActivity @Inject constructor() :
         if (Build.VERSION.SDK_INT >= 26 && resources.configuration.isScreenWideColorGamut) {
             window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         playerViewModel.actions = this
         setContent {
-            ManaTheme(controller = themeModeController) {
+            ManaTheme(controller = themeModeController, applySystemBars = false) {
                 PlayerRoute(
                     viewModel = playerViewModel,
                     surfaceHost = this@VideoPlayerActivity,
@@ -459,11 +469,20 @@ class VideoPlayerActivity @Inject constructor() :
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        reapplyImmersiveSystemBars()
     }
 
     override fun onResume() {
         super.onResume()
         loadConfig()
+        reapplyImmersiveSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            reapplyImmersiveSystemBars()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -513,6 +532,7 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     override fun onDestroy() {
+        releaseImmersiveSystemBarsListeners()
         releasePlayerSession()
         if (!isChangingConfigurations) {
             AppBackgroundTracker.requestPlayerSessionRelease()
@@ -538,9 +558,7 @@ class VideoPlayerActivity @Inject constructor() :
                 view.player = controller
             }
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            view.systemUiVisibility = immersiveLegacyFlags()
-        }
+        reapplyImmersiveSystemBars()
     }
 
     override fun onSurfaceReleased(view: PlayerView) {
@@ -633,34 +651,121 @@ class VideoPlayerActivity @Inject constructor() :
             PlaybackSessionSnapshot.isValidUuid(episodeId)
     }
 
-    /** 旧播放页的沉浸式系统栏逻辑（API 30+ 走 insets controller，24–29 走 legacy flags）。 */
+    /** Configures immersive system bars and registers re-hide listeners for the active SDK level. */
     private fun enterImmersiveMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, windowInsets ->
-                if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars()) ||
-                    windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
-                ) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
+        when (ImmersiveSystemBarsPolicy.strategyForSdk(Build.VERSION.SDK_INT)) {
+            ImmersiveSystemBarsStrategy.WINDOW_INSETS_CONTROLLER -> {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, windowInsets ->
+                    if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars()) ||
+                        windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
+                    ) {
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                    WindowInsetsCompat.toWindowInsetsCompat(
+                        view.onApplyWindowInsets(windowInsets.toWindowInsets())
+                    )
                 }
-                WindowInsetsCompat.toWindowInsetsCompat(
-                    view.onApplyWindowInsets(windowInsets.toWindowInsets())
+            }
+
+            ImmersiveSystemBarsStrategy.LEGACY_SYSTEM_UI_FLAGS -> {
+                installLegacySystemUiVisibilityListener()
+            }
+        }
+        applyImmersiveSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installLegacySystemUiVisibilityListener() {
+        if (legacySystemUiVisibilityListener != null) {
+            return
+        }
+        val decorView = window.decorView
+        val listener = View.OnSystemUiVisibilityChangeListener { visibility ->
+            if (ImmersiveSystemBarsPolicy.needsLegacyReapply(
+                    systemUiVisibility = visibility,
+                    hasWindowFocus = hasWindowFocus(),
+                    isFinishing = isFinishing,
+                    isDestroyed = isDestroyed,
                 )
+            ) {
+                decorView.removeCallbacks(reapplyImmersiveRunnable)
+                decorView.post(reapplyImmersiveRunnable)
+            }
+        }
+        legacySystemUiVisibilityListener = listener
+        decorView.setOnSystemUiVisibilityChangeListener(listener)
+    }
+
+    private fun releaseImmersiveSystemBarsListeners() {
+        val decorView = window?.decorView ?: return
+        decorView.removeCallbacks(reapplyImmersiveRunnable)
+        if (ImmersiveSystemBarsPolicy.usesWindowInsetsController(Build.VERSION.SDK_INT)) {
+            ViewCompat.setOnApplyWindowInsetsListener(decorView, null)
+        } else {
+            @Suppress("DEPRECATION")
+            decorView.setOnSystemUiVisibilityChangeListener(null)
+            legacySystemUiVisibilityListener = null
+        }
+    }
+
+    /** Reapplies immersive bars immediately and schedules a post-frame pass for focus handoff. */
+    private fun reapplyImmersiveSystemBars() {
+        if (!ImmersiveSystemBarsPolicy.isWindowAlive(
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        applyImmersiveSystemBars()
+        val decorView = window.decorView
+        decorView.removeCallbacks(reapplyImmersiveRunnable)
+        decorView.post(reapplyImmersiveRunnable)
+    }
+
+    private fun applyImmersiveSystemBarsIfActive() {
+        if (!ImmersiveSystemBarsPolicy.shouldApplyImmersive(
+                hasWindowFocus = hasWindowFocus(),
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        applyImmersiveSystemBars()
+    }
+
+    private fun applyImmersiveSystemBars() {
+        if (!ImmersiveSystemBarsPolicy.isWindowAlive(
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        when (ImmersiveSystemBarsPolicy.strategyForSdk(Build.VERSION.SDK_INT)) {
+            ImmersiveSystemBarsStrategy.WINDOW_INSETS_CONTROLLER -> {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+
+            ImmersiveSystemBarsStrategy.LEGACY_SYSTEM_UI_FLAGS -> {
+                val flags = immersiveLegacyFlags()
+                @Suppress("DEPRECATION")
+                run {
+                    window.decorView.systemUiVisibility = flags
+                    playerView?.systemUiVisibility = flags
+                }
             }
         }
     }
 
-    private fun immersiveLegacyFlags(): Int {
-        var flag = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        flag = flag or View.SYSTEM_UI_FLAG_FULLSCREEN
-        flag = flag or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        return flag
-    }
+    private fun immersiveLegacyFlags(): Int = ImmersiveSystemBarsPolicy.immersiveLegacyFlags()
 
     /** 与迁移前一致：每 200ms 采样一次播放进度，交给 UiState 做二次节流。 */
     private fun startProgressTicker() {

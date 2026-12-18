@@ -106,6 +106,7 @@
              因此不声明 parentActivityName. -->
         <activity
             android:name=".download.ui.DownloadManagerActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
             android:exported="false"
             android:theme="@style/AppTheme.NoActionBar" />
         <activity
@@ -131,8 +132,9 @@
 
         <activity
             android:name=".FeedbackActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale|uiMode"
             android:label="@string/title_activity_feedback"
-            android:theme="@style/AppTheme.FeedbackActivity"
+            android:theme="@style/AppTheme.NoActionBar"
             android:windowSoftInputMode="adjustResize" />
 
         <service

@@ -1,30 +1,54 @@
 package me.sunzheng.mana.ui.download
 
+import android.os.Build
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.storage.StorageIssueReason
+import me.sunzheng.mana.download.ui.DownloadManagerActivity
 import me.sunzheng.mana.download.ui.DownloadManagerUiState
 import me.sunzheng.mana.ui.bangumi.EpisodeDownloadIndicatorTestTags
+import me.sunzheng.mana.ui.theme.LocalManaBrandContainerColor
+import me.sunzheng.mana.ui.theme.LocalManaBrandContentColor
+import me.sunzheng.mana.ui.theme.ManaLightColorScheme
 import me.sunzheng.mana.ui.theme.ManaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
+import kotlin.math.abs
 
 /**
  * T6 仪器测试：下载管理页的列表 / 状态条 / 顶栏菜单 / 对话框契约。
@@ -89,6 +113,7 @@ class DownloadManagerScreenTest {
         onToggle: (DownloadTaskRow) -> Unit = {},
         onDelete: (DownloadTaskRow) -> Unit = {},
         onPlay: (DownloadTaskRow) -> Unit = {},
+        onOpenDetail: (DownloadTaskRow) -> Unit = {},
         onStorageAction: (StorageHealth) -> Unit = {},
         onConcurrencyClick: () -> Unit = {},
         onPathClick: () -> Unit = {},
@@ -103,6 +128,7 @@ class DownloadManagerScreenTest {
                     onToggle = onToggle,
                     onDelete = onDelete,
                     onPlay = onPlay,
+                    onOpenDetail = onOpenDetail,
                     onStorageAction = onStorageAction,
                     onConcurrencyClick = onConcurrencyClick,
                     onPathClick = onPathClick,
@@ -202,9 +228,17 @@ class DownloadManagerScreenTest {
     @Test
     fun completedTaskInvokesPlayFromDownloadButton() {
         var played: DownloadTaskRow? = null
+        var opened: DownloadTaskRow? = null
         val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
-        show(state(rows = listOf(task)), onPlay = { played = it })
+        show(
+            state(rows = listOf(task)),
+            onPlay = { played = it },
+            onOpenDetail = { opened = it },
+        )
 
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule
             .onNodeWithContentDescription(
                 context.getString(R.string.download_action_play),
@@ -212,6 +246,103 @@ class DownloadManagerScreenTest {
             .performClick()
 
         assertEquals(task.episodeId, played?.episodeId)
+        assertNull(opened)
+    }
+
+    @Test
+    fun taskItemCoverMatchesEpisodeList128x96Spec() {
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(state(rows = listOf(task)))
+
+        val coverBounds = composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.COVER, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        assertEquals(128f, coverBounds.width.value, 0.5f)
+        assertEquals(96f, coverBounds.height.value, 0.5f)
+    }
+
+    @Test
+    fun completedTaskShowsPlayButtonWithoutEpisodeIndicator() {
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(state(rows = listOf(task)))
+
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithTag(EpisodeDownloadIndicatorTestTags.INDICATOR, useUnmergedTree = true)
+            .assertDoesNotExist()
+        composeRule
+            .onNodeWithTag(EpisodeDownloadIndicatorTestTags.PROGRESS, useUnmergedTree = true)
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun incompleteTasksKeepIndicatorWithoutStandalonePlayButton() {
+        val rows = listOf(
+            row(status = DownloadStatus.DOWNLOADING, downloadedBytes = 40L, totalBytes = 100L),
+            row(status = DownloadStatus.PAUSED, downloadedBytes = 40L, totalBytes = 100L),
+            row(status = DownloadStatus.FAILED, downloadedBytes = 40L, totalBytes = 100L),
+        )
+        show(state(rows = rows))
+
+        composeRule
+            .onAllNodesWithTag(EpisodeDownloadIndicatorTestTags.INDICATOR, useUnmergedTree = true)
+            .assertCountEquals(rows.size)
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY, useUnmergedTree = true)
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun clickingItemCardAcrossAllStatusesInvokesOpenDetailOnly() {
+        val rows = listOf(
+            row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L),
+            row(status = DownloadStatus.DOWNLOADING, downloadedBytes = 40L),
+            row(status = DownloadStatus.PAUSED, downloadedBytes = 20L),
+            row(status = DownloadStatus.FAILED, errorMessage = "HTTP 500"),
+        )
+        val opened = mutableListOf<UUID>()
+        var playCount = 0
+        var toggleCount = 0
+        show(
+            state(rows = rows),
+            onPlay = { playCount += 1 },
+            onToggle = { toggleCount += 1 },
+            onOpenDetail = { opened += it.episodeId },
+        )
+
+        rows.forEach { task ->
+            composeRule
+                .onNodeWithTag(DownloadTaskItemTestTags.item(task.episodeId))
+                .performScrollTo()
+                .performClick()
+        }
+
+        assertEquals(rows.map { it.episodeId }, opened)
+        assertEquals(0, playCount)
+        assertEquals(0, toggleCount)
+    }
+
+    @Test
+    fun clickingCompletedPlayButtonDoesNotTriggerOpenDetail() {
+        var played: DownloadTaskRow? = null
+        var opened: DownloadTaskRow? = null
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        show(
+            state(rows = listOf(task)),
+            onPlay = { played = it },
+            onOpenDetail = { opened = it },
+        )
+
+        composeRule
+            .onNodeWithTag(DownloadTaskItemTestTags.PLAY)
+            .performClick()
+
+        assertEquals(task.episodeId, played?.episodeId)
+        assertNull(opened)
     }
 
     @Test
@@ -347,5 +478,78 @@ class DownloadManagerScreenTest {
         composeRule.onNodeWithTag(DownloadManagerTestTags.DELETE_CONFIRM).performClick()
 
         assertTrue(confirmed)
+    }
+
+    // ---------------------------------------------------------------- 浅色主题 / 宿主契约
+
+    @Test
+    fun lightThemeAlignsBackgroundBrandTopBarAndTaskCardContainer() {
+        val task = row(status = DownloadStatus.COMPLETED, downloadedBytes = 100L)
+        var capturedScheme: ColorScheme? = null
+        var brandContainer: Color? = null
+        var brandContent: Color? = null
+
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                capturedScheme = MaterialTheme.colorScheme
+                brandContainer = LocalManaBrandContainerColor.current
+                brandContent = LocalManaBrandContentColor.current
+                DownloadManagerContent(state = state(rows = listOf(task)))
+            }
+        }
+        composeRule.waitForIdle()
+
+        val scheme = requireNotNull(capturedScheme)
+        assertEquals(ManaLightColorScheme.background, scheme.background)
+        assertEquals(ManaLightColorScheme.primary, brandContainer)
+        assertEquals(ManaLightColorScheme.onPrimary, brandContent)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val contentPixels: PixelMap = composeRule.onNodeWithTag(DownloadManagerTestTags.CONTENT)
+                .captureToImage()
+                .toPixelMap()
+            val bgSample = contentPixels[8, contentPixels.height - 12]
+            assertColorClose(ManaLightColorScheme.background, bgSample)
+
+            val cardPixels: PixelMap = composeRule
+                .onNodeWithTag(DownloadTaskItemTestTags.item(task.episodeId))
+                .captureToImage()
+                .toPixelMap()
+            val cardSample = cardPixels[cardPixels.width / 2, cardPixels.height - 4]
+            assertColorClose(ManaLightColorScheme.surfaceContainer, cardSample)
+        }
+    }
+
+    @Test
+    fun downloadManagerActivityIsComponentActivityAndDisablesForceDark() {
+        ActivityScenario.launch(DownloadManagerActivity::class.java).use { scenario ->
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity { activity ->
+                assertNotNull(activity)
+                assertTrue(
+                    "DownloadManagerActivity must extend ComponentActivity",
+                    ComponentActivity::class.java.isAssignableFrom(activity.javaClass),
+                )
+                assertFalse(
+                    "DownloadManagerActivity must not extend AppCompatActivity",
+                    AppCompatActivity::class.java.isInstance(activity),
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    assertFalse(
+                        "isForceDarkAllowed must be false on API 29+",
+                        activity.window.decorView.isForceDarkAllowed,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun assertColorClose(expected: Color, actual: Color, tolerance: Float = 0.05f) {
+        assertTrue(
+            "Expected color $expected but got $actual",
+            abs(expected.red - actual.red) <= tolerance &&
+                abs(expected.green - actual.green) <= tolerance &&
+                abs(expected.blue - actual.blue) <= tolerance,
+        )
     }
 }
