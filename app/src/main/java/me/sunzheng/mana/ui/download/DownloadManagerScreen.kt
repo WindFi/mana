@@ -204,7 +204,11 @@ internal fun DownloadManagerContent(
     val listState = rememberLazyListState()
 
     Scaffold(
-        modifier = Modifier.testTag(DownloadManagerTestTags.CONTENT),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(DownloadManagerTestTags.CONTENT),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             ManaBrandTopAppBar(
                 title = stringResource(R.string.title_download_manager),
