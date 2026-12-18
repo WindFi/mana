@@ -17,10 +17,12 @@ on:
       - master
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
-# 同一 ref 的旧 run 自动取消；分支与 tag 是不同 ref，互不影响
+# 同一 ref 的旧 run 自动取消；分支与 tag 是不同 ref，互不影响。
+# tag 发布 run 不自动取消：Release 里的 APK 是唯一永久存档，不能被同 tag 的新 run 挤掉。
+# （分支编译校验仍保持自动取消。）
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build:
@@ -246,21 +248,48 @@ jobs:
             gradle assembleDebug --stacktrace
           fi
       
+      # 6.5. 为 release APK 生成 SHA-256 校验文件（随 APK 进 Release，供永久存档日后校验）
+      - name: Prepare archive checksum
+        if: steps.guard.outputs.skip != 'true' && github.ref_type == 'tag'
+        run: |
+          set -eu
+          shopt -s nullglob
+          APK_DIR=app/build/outputs/apk/release
+          APKS=("$APK_DIR"/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "::error::未找到 release APK，无法建立永久存档"
+            exit 1
+          fi
+          for f in "${APKS[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::APK 为空：$f"
+              exit 1
+            fi
+          done
+          (cd "$APK_DIR" && sha256sum -- *.apk > SHA256SUMS)
+          cat "$APK_DIR/SHA256SUMS"
+
       # 7. 上传构建产物（只有发布构建才有产物；分支校验不产出可用包）
+      #    注意：Actions artifact 保留 30 天，只是副本；永久存档在 Release。
       - name: Upload APK artifact
         if: steps.guard.outputs.skip != 'true' && github.ref_type == 'tag'
         uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS
           retention-days: 30
 
       # 8. 创建 GitHub Release（仅在推送 tag 时；名称/版本号都来自 tag）
+      #    Release 资产不会随 Actions 过期，是 tag 产物的永久存档位。
       - name: Create Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3.0.6
         with:
-          files: app/build/outputs/apk/release/*.apk
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.version.outputs.apk_name }}
           draft: false
@@ -268,6 +297,31 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 8.1. 校验永久存档：Release 下必须真的有非空 APK 资产，否则本 run 判失败。
+      #      背景：曾出现 Release 已创建但 APK 资产缺失（构建 run 被取消/上传环节未执行）。
+      - name: Verify release archive
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          TAG="$GITHUB_REF_NAME"
+          ASSETS=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.assets[]? | "\(.name) \(.size)"')
+          echo "$ASSETS"
+          if ! echo "$ASSETS" | grep -qE '\.apk [1-9][0-9]*$'; then
+            echo "::error::Release ${TAG} 中没有可用的 APK 资产，永久存档未建立"
+            exit 1
+          fi
+          {
+            echo "### ✅ 永久存档已建立"
+            echo ""
+            echo "Release：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+            echo ""
+            echo '```'
+            echo "$ASSETS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       
       # 8.5. 把 tag 推导出的版本号提交回 master（仅推送 tag 时；放在构建+发布之后）
       #      回写失败只告警、不让 run 失败：版本号由 tag 推导，回写不成功也不会导致重号。
@@ -315,6 +369,7 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             echo "✅ 发布构建成功！"
             echo "🎉 GitHub Release 已创建：${{ steps.version.outputs.apk_name }}（tag ${{ github.ref_name }}）"
+            echo "🔐 永久存档：Release 里的 APK + SHA256SUMS（已校验 APK 资产存在）"
             ls -lh app/build/outputs/apk/release/
           else
             echo "✅ 分支编译校验通过（assembleDebug）。"
