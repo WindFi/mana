@@ -68,7 +68,7 @@ class AppFunctionLaunchPolicyTest {
             startActivity = { throw SecurityException("BAL denied") },
         )
 
-        assertTrue(result is ActivityLaunchResult.Blocked)
+        assertEquals(ActivityLaunchResult.Blocked("BAL denied: SecurityException"), result)
         assertTrue(unregistered)
     }
 

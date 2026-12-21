@@ -165,13 +165,13 @@ internal class DefaultAppFunctionBangumiRepository @Inject constructor(
         onFallback: suspend () -> Domain?,
         handleNotFound: Boolean,
     ): CachedResult<Domain> = withContext(ioDispatcher) {
-        try {
+        val fallbackReason = try {
             val response = call()
             when {
                 response.isSuccessful -> {
                     val body = response.body()
                         ?: throw IOException("Empty response body for $operationName")
-                    CachedResult(data = onSuccess(body), fromCache = false)
+                    return@withContext CachedResult(data = onSuccess(body), fromCache = false)
                 }
 
                 response.code() == 401 || response.code() == 403 -> {
@@ -188,9 +188,7 @@ internal class DefaultAppFunctionBangumiRepository @Inject constructor(
                     )
                 }
 
-                else -> {
-                    fallbackOrThrow(operationName, "HTTP ${response.code()}", onFallback)
-                }
+                else -> "HTTP ${response.code()}"
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -200,9 +198,9 @@ internal class DefaultAppFunctionBangumiRepository @Inject constructor(
             throw e
         } catch (e: Exception) {
             // Never leak server host, URL, or raw exception messages containing endpoints.
-            val reason = e::class.java.simpleName.ifEmpty { "NetworkError" }
-            fallbackOrThrow(operationName, reason, onFallback)
+            e::class.java.simpleName.ifEmpty { "NetworkError" }
         }
+        fallbackOrThrow(operationName, fallbackReason, onFallback)
     }
 
     private suspend fun <Domain> fallbackOrThrow(

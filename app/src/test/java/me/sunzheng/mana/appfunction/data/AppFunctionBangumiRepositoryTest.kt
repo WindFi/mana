@@ -91,6 +91,24 @@ class AppFunctionBangumiRepositoryTest {
     }
 
     @Test
+    fun searchBangumi_http500WithoutCache_queriesCacheOnceAndPreservesHttpReason() = runBlocking {
+        val fakeLocal = FakeLocalDataSource()
+        val repo = DefaultAppFunctionBangumiRepository(
+            apiProvider = { FakeApi(searchHandler = { errorResponse(500) }) },
+            localDataSource = fakeLocal,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val error = runCatching {
+            repo.searchBangumi(query = "Test", page = 1, count = 20, userName = "alice")
+        }.exceptionOrNull()
+        assertTrue(error is AppFunctionAppUnknownException)
+        assertEquals(1, fakeLocal.searchCacheQueryCount)
+        assertTrue(error?.message.orEmpty().contains("HTTP 500"))
+        assertFalse(error?.message.orEmpty().contains("AppFunctionAppUnknownException"))
+    }
+
+    @Test
     fun getOnAirList_networkFailureWithoutCache_throwsAppUnknownWithoutLeakingHost() = runBlocking {
         val fakeLocal = FakeLocalDataSource()
         val repo = DefaultAppFunctionBangumiRepository(
@@ -143,7 +161,9 @@ class AppFunctionBangumiRepositoryTest {
         private val favoritesCache: List<BangumiRecord> = emptyList(),
     ) : AppFunctionLocalDataSource {
         var searchSaved = false
-        var searchCacheQueried = false
+        var searchCacheQueryCount = 0
+        val searchCacheQueried: Boolean
+            get() = searchCacheQueryCount > 0
 
         override suspend fun saveAndMapSearchResult(result: SearchResult, userName: String): BangumiSearchData {
             searchSaved = true
@@ -151,7 +171,7 @@ class AppFunctionBangumiRepositoryTest {
         }
 
         override suspend fun querySearchCache(query: String, page: Int, count: Int, userName: String): BangumiSearchData {
-            searchCacheQueried = true
+            searchCacheQueryCount++
             return searchCache
         }
 

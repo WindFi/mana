@@ -38,12 +38,16 @@ internal class LaunchConfirmationCoordinator(
             resumed.complete(Unit)
         }
         return try {
-            withContext(mainDispatcher) {
+            val startResult = withContext(mainDispatcher) {
                 try {
                     startActivity()
+                    null
                 } catch (se: SecurityException) {
-                    return@withContext ActivityLaunchResult.Blocked("BAL denied: SecurityException")
+                    ActivityLaunchResult.Blocked("BAL denied: SecurityException")
                 }
+            }
+            if (startResult != null) {
+                return startResult
             }
             val confirmed = withTimeoutOrNull(timeoutMs) {
                 resumed.await()
