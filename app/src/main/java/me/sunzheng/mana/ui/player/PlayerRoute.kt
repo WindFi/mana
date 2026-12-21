@@ -20,6 +20,7 @@ fun PlayerRoute(
     surfaceHost: PlayerSurfaceHost,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    keepScreenOn: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     PlayerScreen(
@@ -28,5 +29,6 @@ fun PlayerRoute(
         surfaceHost = surfaceHost,
         onBack = onBack,
         modifier = modifier,
+        keepScreenOn = keepScreenOn,
     )
 }
