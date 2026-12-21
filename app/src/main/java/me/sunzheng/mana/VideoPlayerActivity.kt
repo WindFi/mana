@@ -115,6 +115,7 @@ import me.sunzheng.mana.videoplayer.VideoPlayerVideoModel
 import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
 import me.sunzheng.mana.videoplayer.floating.AppBackgroundTracker
 import me.sunzheng.mana.videoplayer.floating.DefaultFloatingWindowPreferences
+import me.sunzheng.mana.videoplayer.floating.FloatingWindowConfig
 import me.sunzheng.mana.videoplayer.floating.FloatingWindowPreferences
 import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
 import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
@@ -481,9 +482,46 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        reapplyImmersiveSystemBars()
-        updateKeepScreenOn()
+        val isRestoreFromFloating =
+            intent.getBooleanExtra(FloatingWindowConfig.EXTRA_RESTORE_FROM_FLOATING, false)
+        val incomingBangumiId = intent.getStringExtra(KEY_BANGUMI_ID_STR)
+        val incomingEpisodeId = intent.getStringExtra(KEY_EPISODE_ID_STR)
+        val currentBangumiId = viewModel.bangumiId.ifBlank {
+            this.intent?.getStringExtra(KEY_BANGUMI_ID_STR)
+        }
+        val currentEpisodeIdStr = currentEpisodeId()?.toString()
+            ?: this.intent?.getStringExtra(KEY_EPISODE_ID_STR)
+        val matchedIndex = episodeAdapter?.list?.indexOfFirst { desc ->
+            episodeIdOf(desc)?.toString().equals(incomingEpisodeId, ignoreCase = true)
+        }?.takeIf { it >= 0 }
+        when (
+            val action = resolvePlayerNewIntentAction(
+                isRestoreFromFloating = isRestoreFromFloating,
+                currentBangumiId = currentBangumiId,
+                currentEpisodeId = currentEpisodeIdStr,
+                incomingBangumiId = incomingBangumiId,
+                incomingEpisodeId = incomingEpisodeId,
+                matchedEpisodeIndex = matchedIndex,
+            )
+        ) {
+            PlayerNewIntentAction.Ignore -> {
+                setIntent(intent)
+                reapplyImmersiveSystemBars()
+                updateKeepScreenOn()
+            }
+
+            is PlayerNewIntentAction.SwitchEpisodeInPlace -> {
+                setIntent(intent)
+                playEpisode(action.index)
+                reapplyImmersiveSystemBars()
+                updateKeepScreenOn()
+            }
+
+            PlayerNewIntentAction.RecreateWithNewIntent -> {
+                setIntent(intent)
+                recreate()
+            }
+        }
     }
 
     override fun onResume() {
@@ -2851,4 +2889,40 @@ internal fun resolveNextAutoPlayPosition(
     if (episodeCount <= 1) return null
     if (currentPosition !in 1 until episodeCount) return null
     return currentPosition - 1
+}
+
+/**
+ * Pure decision for how `VideoPlayerActivity.onNewIntent` handles an incoming Intent.
+ *
+ * 决定 `singleTask` 播放页收到新 Intent 时应忽略（含悬浮小窗恢复）、原地切集还是重建会话。
+ */
+internal sealed interface PlayerNewIntentAction {
+    data object Ignore : PlayerNewIntentAction
+    data class SwitchEpisodeInPlace(val index: Int) : PlayerNewIntentAction
+    data object RecreateWithNewIntent : PlayerNewIntentAction
+}
+
+internal fun resolvePlayerNewIntentAction(
+    isRestoreFromFloating: Boolean,
+    currentBangumiId: String?,
+    currentEpisodeId: String?,
+    incomingBangumiId: String?,
+    incomingEpisodeId: String?,
+    matchedEpisodeIndex: Int?,
+): PlayerNewIntentAction {
+    if (isRestoreFromFloating) return PlayerNewIntentAction.Ignore
+    if (!PlaybackSessionSnapshot.isValidUuid(incomingBangumiId) ||
+        !PlaybackSessionSnapshot.isValidUuid(incomingEpisodeId)
+    ) {
+        return PlayerNewIntentAction.Ignore
+    }
+    val sameBangumi = incomingBangumiId.equals(currentBangumiId, ignoreCase = true)
+    val sameEpisode = incomingEpisodeId.equals(currentEpisodeId, ignoreCase = true)
+    if (sameBangumi && sameEpisode) {
+        return PlayerNewIntentAction.Ignore
+    }
+    if (sameBangumi && matchedEpisodeIndex != null && matchedEpisodeIndex >= 0) {
+        return PlayerNewIntentAction.SwitchEpisodeInPlace(matchedEpisodeIndex)
+    }
+    return PlayerNewIntentAction.RecreateWithNewIntent
 }

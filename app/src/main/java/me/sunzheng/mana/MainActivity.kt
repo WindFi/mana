@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import me.sunzheng.mana.ui.MainScaffold
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
 import me.sunzheng.mana.ui.theme.ThemeModeController
+import java.util.UUID
 import javax.inject.Inject
 
 /**
@@ -60,6 +62,9 @@ class MainActivity @Inject constructor() : ComponentActivity() {
      */
     private var startRoute by mutableStateOf<String?>(null)
 
+    /** Optional validated deep-link route consumed only after reaching [ManaRoutes.HOME]. */
+    private var pendingTargetRoute by mutableStateOf<String?>(null)
+
     /**
      * 当前 `NavHost` 的控制器；用于回答「壳是不是已经停在登录门控页」。
      *
@@ -76,6 +81,7 @@ class MainActivity @Inject constructor() : ComponentActivity() {
         SessionExitCoordinator.install(application, sessionState)
 
         startRoute = resolveStartRouteFromIntent()
+        pendingTargetRoute = parseAllowedTargetRoute(intent)
         setContent {
             ManaTheme(controller = themeModeController) {
                 val route = startRoute
@@ -90,6 +96,15 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                     SharedTransitionLayout {
                         val controller = rememberNavController()
                         SideEffect { navController = controller }
+                        val targetRoute = pendingTargetRoute
+                        LaunchedEffect(targetRoute, route) {
+                            if (targetRoute != null && route == ManaRoutes.HOME) {
+                                controller.navigate(targetRoute) {
+                                    launchSingleTop = true
+                                }
+                                pendingTargetRoute = null
+                            }
+                        }
                         MainScaffold(
                             navController = controller,
                             startRoute = route,
@@ -108,6 +123,12 @@ class MainActivity @Inject constructor() : ComponentActivity() {
             }
             accountViewModel.checkIsLogin(this)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseAllowedTargetRoute(intent)?.let { pendingTargetRoute = it }
     }
 
     /**
@@ -156,6 +177,9 @@ class MainActivity @Inject constructor() : ComponentActivity() {
         /** 兼容只转交会话结果的调用方；[EXTRA_START_ROUTE] 优先。 */
         const val EXTRA_LOGGED_IN = "me.sunzheng.mana.extra.LOGGED_IN"
 
+        /** Optional validated detail route consumed after session gate resolves to `home`. */
+        const val EXTRA_TARGET_ROUTE = "me.sunzheng.mana.extra.TARGET_ROUTE"
+
         /** 构造进入本宿主的 Intent；[loggedIn] 决定落在 `home` 还是登录前的 `host` 门控路由。 */
         @JvmStatic
         fun intentFor(context: Context, loggedIn: Boolean): Intent =
@@ -165,5 +189,35 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                     EXTRA_START_ROUTE,
                     if (loggedIn) ManaRoutes.HOME else ManaRoutes.HOST,
                 )
+
+        /** Construct an Intent targeting a specific bangumi detail route while preserving home gating. */
+        @JvmStatic
+        fun intentForDetail(context: Context, bangumiId: String): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_TARGET_ROUTE, ManaRoutes.detailRoute(bangumiId))
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
     }
 }
+
+/**
+ * Pure allow-list parser for external target routes delivered to [MainActivity].
+ *
+ * Only `detail/<valid UUID>` is accepted so arbitrary or login-gate routes cannot be injected.
+ */
+internal fun parseAllowedTargetRoute(route: String?): String? {
+    val trimmed = route?.trim().orEmpty()
+    if (!trimmed.startsWith("detail/")) return null
+    val rawId = trimmed.removePrefix("detail/")
+    if (rawId.isEmpty() || rawId.contains('/') || rawId.contains('?') || rawId.contains('#')) {
+        return null
+    }
+    val uuid = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return null
+    return ManaRoutes.detailRoute(uuid.toString())
+}
+
+internal fun parseAllowedTargetRoute(intent: Intent?): String? =
+    parseAllowedTargetRoute(intent?.getStringExtra(MainActivity.EXTRA_TARGET_ROUTE))

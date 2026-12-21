@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:instructions="Mana is a personal anime and Japanese drama tracker and player client. Use searchBangumi, getOnAirList, getMyFavorites, getBangumiDetail, and getDownloadTasks to query catalog, watch progress, and offline download status. Always query bangumiId via search/list functions before calling getBangumiDetail, openBangumiDetail, or playBangumiEpisode. Write operations (favorites mutation, download control, login, host setup) are intentionally excluded. / Mana 是个人番剧与日剧追番播放客户端。可使用 searchBangumi、getOnAirList、getMyFavorites、getBangumiDetail、getDownloadTasks 查询番剧、观看进度与离线下载状态；调用详情或播放前请先通过搜索/列表获取 bangumiId。写操作（收藏修改、下载控制、登录与服务器配置）不在本能力范围内。"
+    app:displayDescription="@string/app_function_display_description" />

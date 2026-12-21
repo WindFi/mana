@@ -235,4 +235,5 @@
     <string name="password_hide">隐藏密码</string>
     <string name="logout_confirm_message">确认退出当前账号？</string>
     <string name="clear_text">清除</string>
+    <string name="app_function_display_description">在 Mana 中搜索番剧与日剧、查看观看进度与离线下载状态、打开详情页以及播放或续播剧集。</string>
 </resources>
