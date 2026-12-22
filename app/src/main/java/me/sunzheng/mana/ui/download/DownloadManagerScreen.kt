@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -104,6 +105,7 @@ fun DownloadManagerScreen(
     onOpenDetail: (DownloadTaskRow) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadPathController = rememberDownloadPathController(
         gateway = downloadPathGateway,
@@ -124,44 +126,44 @@ fun DownloadManagerScreen(
                     feedback.failedCount > 0 &&
                         feedback.recoveredCount == 0 &&
                         feedback.skippedWithoutMetaCount == 0 ->
-                        context.getString(
+                        resources.getString(
                             R.string.download_recover_result_write_failed,
                             feedback.failedCount,
                         )
 
                     feedback.failedCount > 0 ->
-                        context.getString(
+                        resources.getString(
                             R.string.download_recover_result_partial_failed,
                             feedback.recoveredCount,
                             feedback.failedCount,
                         )
 
                     feedback.recoveredCount > 0 && feedback.skippedWithoutMetaCount > 0 ->
-                        context.getString(
+                        resources.getString(
                             R.string.download_recover_result_partial,
                             feedback.recoveredCount,
                             feedback.skippedWithoutMetaCount,
                         )
 
                     feedback.recoveredCount > 0 ->
-                        context.getString(
+                        resources.getString(
                             R.string.download_recover_result_recovered,
                             feedback.recoveredCount,
                         )
 
                     feedback.skippedWithoutMetaCount > 0 ->
-                        context.getString(
+                        resources.getString(
                             R.string.download_recover_result_skipped_only,
                             feedback.skippedWithoutMetaCount,
                         )
 
-                    else -> context.getString(R.string.download_recover_result_none)
+                    else -> resources.getString(R.string.download_recover_result_none)
                 }
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
 
             is DownloadRecoveryFeedback.Failed -> {
-                val message = context.getString(
+                val message = resources.getString(
                     R.string.download_recover_result_failed,
                     feedback.message.orEmpty(),
                 )
