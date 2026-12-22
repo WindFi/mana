@@ -9,7 +9,10 @@ import me.sunzheng.mana.PlayerNewIntentAction
 import me.sunzheng.mana.appfunction.domain.ActivityLaunchResult
 import me.sunzheng.mana.parseAllowedTargetRoute
 import me.sunzheng.mana.resolvePlayerNewIntentAction
+import me.sunzheng.mana.shouldConsumePendingTargetRoute
+import me.sunzheng.mana.ui.navigation.ManaRoutes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,5 +139,19 @@ class AppFunctionLaunchPolicyTest {
             PlayerNewIntentAction.RecreateWithNewIntent,
             resolvePlayerNewIntentAction(false, b1, e1, b2, e2, 0),
         )
+    }
+
+    @Test
+    fun shouldConsumePendingTargetRoute_allowsNonGateActiveDestinationAndBlocksLoginGate() {
+        val target = ManaRoutes.detailRoute(UUID.randomUUID().toString())
+        assertTrue(shouldConsumePendingTargetRoute(target, ManaRoutes.HOME))
+        assertTrue(shouldConsumePendingTargetRoute(target, ManaRoutes.FAVORITES))
+        assertTrue(shouldConsumePendingTargetRoute(target, ManaRoutes.DETAIL))
+        assertFalse(shouldConsumePendingTargetRoute(target, ManaRoutes.HOST))
+        assertFalse(shouldConsumePendingTargetRoute(target, ManaRoutes.LOGIN))
+        assertFalse(shouldConsumePendingTargetRoute(target, null))
+        assertFalse(shouldConsumePendingTargetRoute(target, ""))
+        assertFalse(shouldConsumePendingTargetRoute(null, ManaRoutes.HOME))
+        assertFalse(shouldConsumePendingTargetRoute("", ManaRoutes.HOME))
     }
 }

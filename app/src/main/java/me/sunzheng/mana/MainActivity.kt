@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import me.sunzheng.mana.account.AccountViewModel
@@ -62,7 +63,7 @@ class MainActivity @Inject constructor() : ComponentActivity() {
      */
     private var startRoute by mutableStateOf<String?>(null)
 
-    /** Optional validated deep-link route consumed only after reaching [ManaRoutes.HOME]. */
+    /** Optional validated deep-link route consumed only after leaving login gate routes. */
     private var pendingTargetRoute by mutableStateOf<String?>(null)
 
     /**
@@ -96,9 +97,13 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                     SharedTransitionLayout {
                         val controller = rememberNavController()
                         SideEffect { navController = controller }
+                        val currentBackStackEntry by controller.currentBackStackEntryAsState()
+                        val currentDestinationRoute = currentBackStackEntry?.destination?.route
                         val targetRoute = pendingTargetRoute
-                        LaunchedEffect(targetRoute, route) {
-                            if (targetRoute != null && route == ManaRoutes.HOME) {
+                        LaunchedEffect(targetRoute, currentDestinationRoute) {
+                            if (targetRoute != null &&
+                                shouldConsumePendingTargetRoute(targetRoute, currentDestinationRoute)
+                            ) {
                                 controller.navigate(targetRoute) {
                                     launchSingleTop = true
                                 }
@@ -221,3 +226,17 @@ internal fun parseAllowedTargetRoute(route: String?): String? {
 
 internal fun parseAllowedTargetRoute(intent: Intent?): String? =
     parseAllowedTargetRoute(intent?.getStringExtra(MainActivity.EXTRA_TARGET_ROUTE))
+
+/**
+ * Determines whether a validated external target route can be navigated right now.
+ *
+ * Uses the active NavHost destination rather than the initial `startRoute`, because logging in
+ * navigates from `host`/`login` to `home` without recreating [MainActivity].
+ */
+internal fun shouldConsumePendingTargetRoute(
+    targetRoute: String?,
+    currentDestinationRoute: String?,
+): Boolean =
+    !targetRoute.isNullOrBlank() &&
+        !currentDestinationRoute.isNullOrBlank() &&
+        !isLoginGateRoute(currentDestinationRoute)
