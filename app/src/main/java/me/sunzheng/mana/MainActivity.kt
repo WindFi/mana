@@ -195,16 +195,17 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                     if (loggedIn) ManaRoutes.HOME else ManaRoutes.HOST,
                 )
 
+        internal const val DETAIL_LAUNCH_FLAGS =
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+
         /** Construct an Intent targeting a specific bangumi detail route while preserving home gating. */
         @JvmStatic
         fun intentForDetail(context: Context, bangumiId: String): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_TARGET_ROUTE, ManaRoutes.detailRoute(bangumiId))
-                .addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
-                )
+                .addFlags(DETAIL_LAUNCH_FLAGS)
     }
 }
 

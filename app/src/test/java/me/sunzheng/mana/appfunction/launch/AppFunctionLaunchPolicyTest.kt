@@ -1,10 +1,12 @@
 package me.sunzheng.mana.appfunction.launch
 
+import android.content.Intent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import me.sunzheng.mana.MainActivity
 import me.sunzheng.mana.PlayerNewIntentAction
 import me.sunzheng.mana.appfunction.domain.ActivityLaunchResult
 import me.sunzheng.mana.parseAllowedTargetRoute
@@ -153,5 +155,13 @@ class AppFunctionLaunchPolicyTest {
         assertFalse(shouldConsumePendingTargetRoute(target, ""))
         assertFalse(shouldConsumePendingTargetRoute(null, ManaRoutes.HOME))
         assertFalse(shouldConsumePendingTargetRoute("", ManaRoutes.HOME))
+    }
+
+    @Test
+    fun detailLaunchFlags_enforcesNewTaskSingleTopAndClearTop() {
+        val flags = MainActivity.DETAIL_LAUNCH_FLAGS
+        assertTrue((flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertTrue((flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
+        assertTrue((flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
     }
 }
