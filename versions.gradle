@@ -30,6 +30,7 @@ versions.compose_activity = '1.11.0'
 versions.compose_navigation = '2.9.6'
 versions.compose_lifecycle = '2.9.4'
 versions.coil = '3.2.0'
+versions.work = '2.9.1'
 
 ext.versions = versions
 def deps = [:]
@@ -119,6 +120,8 @@ def coil = [:]
 coil.compose = "io.coil-kt.coil3:coil-compose:$versions.coil"
 coil.network_okhttp = "io.coil-kt.coil3:coil-network-okhttp:$versions.coil"
 deps.coil = coil
+
+deps.work_runtime_ktx = "androidx.work:work-runtime-ktx:$versions.work"
 
 ext.deps = deps
 

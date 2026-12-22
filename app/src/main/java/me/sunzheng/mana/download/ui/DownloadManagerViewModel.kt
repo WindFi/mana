@@ -28,6 +28,7 @@ import me.sunzheng.mana.download.config.DownloadPreferences
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.engine.DownloadRepository
 import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.download.storage.DownloadRecoveryResult
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.ui.download.DownloadTaskRow
 import me.sunzheng.mana.ui.download.toDownloadTaskRow
@@ -69,6 +70,8 @@ interface DownloadTasksGateway {
     fun resumeAll()
 
     fun updateMaxConcurrency(limit: Int)
+
+    suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult
 }
 
 /** 生产实现：只做 `LiveData → Flow` 适配，判定与调度语义仍归下载模块。 */
@@ -101,6 +104,9 @@ class AndroidDownloadTasksGateway @Inject constructor(
     override fun resumeAll() = repository.resumeAll()
 
     override fun updateMaxConcurrency(limit: Int) = repository.updateMaxConcurrency(limit)
+
+    override suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult =
+        repository.recoverAllDownloadedFromCurrentStorage()
 }
 
 /**
@@ -146,6 +152,23 @@ fun interface DownloadTimeSource {
 }
 
 /**
+ * One-shot feedback event produced by [DownloadManagerViewModel.recoverFromStorage].
+ */
+@Immutable
+sealed interface DownloadRecoveryFeedback {
+    data class Success(
+        val recoveredCount: Int,
+        val alreadyPresentCount: Int,
+        val skippedWithoutMetaCount: Int,
+        val failedCount: Int = 0,
+    ) : DownloadRecoveryFeedback
+
+    data class StorageUnavailable(val health: StorageHealth.Invalid) : DownloadRecoveryFeedback
+
+    data class Failed(val message: String?) : DownloadRecoveryFeedback
+}
+
+/**
  * 下载管理页不可变 UiState（架构 13.1）。
  *
  * [rows] 是已投影成展示字段的列表：只含 `@Immutable` 的 String / 枚举 / 基础类型，
@@ -159,6 +182,8 @@ data class DownloadManagerUiState(
     val jaFirst: Boolean = false,
     val coverHost: String = "",
     val hasLoaded: Boolean = false,
+    val isRecovering: Boolean = false,
+    val recoveryFeedback: DownloadRecoveryFeedback? = null,
 )
 
 /**
@@ -197,6 +222,7 @@ class DownloadManagerViewModel @Inject constructor(
     private var lastProgressEmittedAt: Long? = null
 
     private var storageHealthJob: Job? = null
+    private var recoveryJob: Job? = null
 
     init {
         gateway.ensureInitialized()
@@ -218,6 +244,8 @@ class DownloadManagerViewModel @Inject constructor(
     override fun onCleared() {
         storageHealthJob?.cancel()
         storageHealthJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
         super.onCleared()
     }
 
@@ -323,6 +351,45 @@ class DownloadManagerViewModel @Inject constructor(
         val clamped = limit.coerceIn(CONCURRENCY_MIN, CONCURRENCY_MAX)
         gateway.updateMaxConcurrency(clamped)
         _uiState.update { it.copy(maxConcurrency = clamped) }
+    }
+
+    /**
+     * Triggers a one-tap full scan and recovery from the current storage directory (OQ-1B).
+     * Guards against re-entry while a scan is already running.
+     */
+    fun recoverFromStorage() {
+        if (_uiState.value.isRecovering) return
+        _uiState.update { it.copy(isRecovering = true) }
+        recoveryJob?.cancel()
+        recoveryJob = viewModelScope.launch(mainDispatcher) {
+            val feedback = try {
+                when (val result = gateway.recoverAllDownloadedFromCurrentStorage()) {
+                    is DownloadRecoveryResult.Success -> DownloadRecoveryFeedback.Success(
+                        recoveredCount = result.recoveredCount,
+                        alreadyPresentCount = result.alreadyPresentCount,
+                        skippedWithoutMetaCount = result.skippedWithoutMetaCount,
+                        failedCount = result.failedCount,
+                    )
+
+                    is DownloadRecoveryResult.StorageUnavailable ->
+                        DownloadRecoveryFeedback.StorageUnavailable(result.health)
+
+                    is DownloadRecoveryResult.Failed ->
+                        DownloadRecoveryFeedback.Failed(result.message)
+                }
+            } catch (cancellation: CancellationException) {
+                _uiState.update { it.copy(isRecovering = false) }
+                throw cancellation
+            } catch (e: Exception) {
+                DownloadRecoveryFeedback.Failed(e.message)
+            }
+            _uiState.update { it.copy(isRecovering = false, recoveryFeedback = feedback) }
+        }
+    }
+
+    /** Clears the one-shot recovery feedback after the UI has displayed or acted on it. */
+    fun consumeRecoveryFeedback() {
+        _uiState.update { it.copy(recoveryFeedback = null) }
     }
 
     private val DownloadStatus.isResumable: Boolean

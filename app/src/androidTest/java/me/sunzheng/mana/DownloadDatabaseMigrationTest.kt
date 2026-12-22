@@ -10,10 +10,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.di.MIGRATION_7_8
 import me.sunzheng.mana.core.net.v2.di.MIGRATION_8_9
+import me.sunzheng.mana.core.net.v2.di.MIGRATION_9_10
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.watchprogress.db.PendingWatchProgressEntity
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,8 +39,9 @@ import java.util.UUID
 class DownloadDatabaseMigrationTest {
 
     private companion object {
-        const val DB_NAME_V7 = "mana-migration-7-9-test.db"
-        const val DB_NAME_V8 = "mana-migration-8-9-test.db"
+        const val DB_NAME_V7 = "mana-migration-7-10-test.db"
+        const val DB_NAME_V8 = "mana-migration-8-10-test.db"
+        const val DB_NAME_V9 = "mana-migration-9-10-test.db"
 
         /** 真实 v7 建表 SQL(v7 -> v8 只新增 `download_task`, 既有表结构未变). */
         val V7_SCHEMA = listOf(
@@ -94,6 +98,36 @@ class DownloadDatabaseMigrationTest {
             "CREATE INDEX IF NOT EXISTS `index_download_task_bangumiId` ON `download_task` (`bangumiId`)",
             "CREATE INDEX IF NOT EXISTS `index_download_task_status` ON `download_task` (`status`)",
         )
+        /** Real v9 `download_task` schema (includes `storageRootUri` / `fileLastModified`). */
+        val V9_DOWNLOAD_SCHEMA = listOf(
+            """CREATE TABLE IF NOT EXISTS `download_task` (
+                `episodeId` TEXT NOT NULL,
+                `bangumiId` TEXT NOT NULL,
+                `videoFileId` TEXT,
+                `bangumiName` TEXT,
+                `bangumiNameCn` TEXT,
+                `episodeNo` INTEGER NOT NULL DEFAULT 0,
+                `episodeName` TEXT,
+                `episodeNameCn` TEXT,
+                `coverUrl` TEXT,
+                `sourceUrl` TEXT,
+                `localFilePath` TEXT,
+                `tempFilePath` TEXT,
+                `downloadedBytes` INTEGER NOT NULL DEFAULT 0,
+                `totalBytes` INTEGER NOT NULL DEFAULT 0,
+                `etag` TEXT,
+                `lastModified` TEXT,
+                `status` INTEGER NOT NULL DEFAULT 1,
+                `errorMessage` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `storageRootUri` TEXT,
+                `fileLastModified` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`episodeId`)
+            )""",
+            "CREATE INDEX IF NOT EXISTS `index_download_task_bangumiId` ON `download_task` (`bangumiId`)",
+            "CREATE INDEX IF NOT EXISTS `index_download_task_status` ON `download_task` (`status`)",
+        )
     }
 
     private lateinit var context: Context
@@ -103,25 +137,26 @@ class DownloadDatabaseMigrationTest {
         context = ApplicationProvider.getApplicationContext()
         context.deleteDatabase(DB_NAME_V7)
         context.deleteDatabase(DB_NAME_V8)
+        context.deleteDatabase(DB_NAME_V9)
     }
 
     @After
     fun tearDown() {
         context.deleteDatabase(DB_NAME_V7)
         context.deleteDatabase(DB_NAME_V8)
+        context.deleteDatabase(DB_NAME_V9)
     }
 
     @Test
-    fun migration7To8To9KeepsExistingDataAndMatchesRoomSchema() {
+    fun migration7To8To9To10KeepsExistingDataAndMatchesRoomSchema() {
         createV7Database(DB_NAME_V7)
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V7)
-            .addMigrations(MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
-            // 打开即执行 v7 -> v8 -> v9 迁移 + Room 全量 schema 校验.
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(9, sqlite.version)
+            assertEquals(10, sqlite.version)
 
             // 1. 既有 6 张表数据零丢失
             assertEquals("existing-bangumi", queryString(sqlite, "SELECT name FROM bangumi WHERE id = 'b1'"))
@@ -173,13 +208,25 @@ class DownloadDatabaseMigrationTest {
             assertEquals(1, dao.queryByBangumiId(bangumiId).size)
             dao.deleteByEpisodeId(episodeId)
             assertNull(dao.queryByEpisodeId(episodeId))
+
+            // 4. Verify pending_watch_progress table and indices exist after full chain
+            assertEquals(
+                "1",
+                queryString(
+                    sqlite,
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_watch_progress'"
+                )
+            )
+            val pendingIndices = queryIndices(sqlite, "pending_watch_progress")
+            assertTrue(pendingIndices.contains("index_pending_watch_progress_user_origin_status"))
+            assertTrue(pendingIndices.contains("index_pending_watch_progress_bangumiId"))
         } finally {
             database.close()
         }
     }
 
     @Test
-    fun migration8To9PreservesLegacyDownloadTasksWithDefaults() {
+    fun migration8To9To10PreservesLegacyDownloadTasksWithDefaults() {
         val existingEpisodeId = UUID.randomUUID()
         val existingBangumiId = UUID.randomUUID()
         val existingVideoFileId = UUID.randomUUID()
@@ -191,12 +238,12 @@ class DownloadDatabaseMigrationTest {
         )
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V8)
-            .addMigrations(MIGRATION_8_9)
+            .addMigrations(MIGRATION_8_9, MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(9, sqlite.version)
+            assertEquals(10, sqlite.version)
 
             val dao = database.downloadDao()
             val migrated = dao.queryByEpisodeId(existingEpisodeId)
@@ -290,6 +337,88 @@ class DownloadDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration9To10AddsPendingWatchProgressTableLosslessly() {
+        val existingEpisodeId = UUID.randomUUID()
+        val existingBangumiId = UUID.randomUUID()
+        val existingVideoFileId = UUID.randomUUID()
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3AMana"
+        createV9Database(
+            dbName = DB_NAME_V9,
+            episodeId = existingEpisodeId,
+            bangumiId = existingBangumiId,
+            videoFileId = existingVideoFileId,
+            storageRootUri = treeUri
+        )
+
+        val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V9)
+            .addMigrations(MIGRATION_9_10)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val sqlite = database.openHelper.writableDatabase
+            assertEquals(10, sqlite.version)
+
+            // Existing v9 tables remain intact.
+            assertEquals("existing-bangumi", queryString(sqlite, "SELECT name FROM bangumi WHERE id = 'b1'"))
+            val legacyTask = database.downloadDao().queryByEpisodeId(existingEpisodeId)
+            assertEquals(treeUri, legacyTask?.storageRootUri)
+            assertEquals(999L, legacyTask?.fileLastModified)
+
+            // New indices exist.
+            val indices = queryIndices(sqlite, "pending_watch_progress")
+            assertTrue(indices.contains("index_pending_watch_progress_user_origin_status"))
+            assertTrue(indices.contains("index_pending_watch_progress_bangumiId"))
+
+            // Foreign-key-free pending_watch_progress read/write and CAS SQL contract.
+            val pendingDao = database.pendingWatchProgressDao()
+            val orphanEpisodeId = UUID.randomUUID()
+            val orphanBangumiId = UUID.randomUUID()
+            val origin = "http://mana.example.test"
+            pendingDao.upsert(
+                PendingWatchProgressEntity(
+                    userName = "tester",
+                    episodeId = orphanEpisodeId,
+                    bangumiId = orphanBangumiId,
+                    hostOrigin = origin,
+                    lastWatchPosition = 123.5f,
+                    percentage = 0.5f,
+                    isFinished = false,
+                    lastWatchTimeMs = 1_798_000_000_123L,
+                    updatedAtMs = 100L
+                )
+            )
+            assertEquals(1, pendingDao.countPending("tester", origin))
+            assertEquals(1, pendingDao.queryDuePending("tester", origin, nowMs = 100L, limit = 20).size)
+
+            // Stale snapshot CAS delete must keep newer row.
+            assertEquals(0, pendingDao.deleteIfNotUpdatedAfter("tester", orphanEpisodeId, snapshotUpdatedAtMs = 99L))
+            assertNotNull(pendingDao.queryByKey("tester", orphanEpisodeId))
+
+            // Retryable failure and backoff reset work.
+            assertEquals(
+                1,
+                pendingDao.recordRetryableFailure(
+                    userName = "tester",
+                    episodeId = orphanEpisodeId,
+                    snapshotUpdatedAtMs = 100L,
+                    retryCount = 1,
+                    nextRetryAtMs = 30_100L,
+                    lastError = "timeout"
+                )
+            )
+            assertTrue(pendingDao.queryDuePending("tester", origin, nowMs = 100L, limit = 20).isEmpty())
+            assertEquals(1, pendingDao.resetRetryBackoff("tester", origin))
+            assertEquals(1, pendingDao.queryDuePending("tester", origin, nowMs = 100L, limit = 20).size)
+
+            // Matching snapshot CAS delete removes row.
+            assertEquals(1, pendingDao.deleteIfNotUpdatedAfter("tester", orphanEpisodeId, snapshotUpdatedAtMs = 100L))
+            assertNull(pendingDao.queryByKey("tester", orphanEpisodeId))
+        } finally {
+            database.close()
+        }
+    }
+
     /** 用真实 v7 建表 SQL 落一个 v7 数据库, 然后立刻关闭, 交给 Room 打开迁移. */
     private fun createV7Database(dbName: String) {
         context.deleteDatabase(dbName)
@@ -352,6 +481,60 @@ class DownloadDatabaseMigrationTest {
                 .build()
         )
         helper.writableDatabase.close()
+    }
+
+    private fun createV9Database(
+        dbName: String,
+        episodeId: UUID,
+        bangumiId: UUID,
+        videoFileId: UUID,
+        storageRootUri: String
+    ) {
+        context.deleteDatabase(dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        V7_SCHEMA.forEach { db.execSQL(it) }
+                        V7_SEED.forEach { db.execSQL(it) }
+                        V9_DOWNLOAD_SCHEMA.forEach { db.execSQL(it) }
+                        db.execSQL(
+                            "INSERT INTO download_task " +
+                                "(episodeId, bangumiId, videoFileId, bangumiName, episodeNo, " +
+                                "localFilePath, downloadedBytes, totalBytes, status, createdAt, updatedAt, " +
+                                "storageRootUri, fileLastModified) " +
+                                "VALUES (?, ?, ?, 'v9-bangumi', 1, '/storage/emulated/0/e1.mp4', 2048, 2048, ?, 10, 100, ?, 999)",
+                            arrayOf<Any>(
+                                episodeId.toString(),
+                                bangumiId.toString(),
+                                videoFileId.toString(),
+                                DownloadStatus.COMPLETED.code,
+                                storageRootUri
+                            )
+                        )
+                    }
+
+                    override fun onUpgrade(
+                        db: SupportSQLiteDatabase,
+                        oldVersion: Int,
+                        newVersion: Int
+                    ) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+    }
+
+    private fun queryIndices(db: SupportSQLiteDatabase, tableName: String): Set<String> {
+        val indices = mutableSetOf<String>()
+        db.query("PRAGMA index_list('$tableName')").use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                indices.add(cursor.getString(nameIndex))
+            }
+        }
+        return indices
     }
 
     private fun queryString(db: SupportSQLiteDatabase, sql: String): String? =

@@ -2,11 +2,14 @@ package me.sunzheng.mana.download.engine
 
 import android.net.Uri
 import androidx.lifecycle.LiveData
+import me.sunzheng.mana.core.net.v2.database.BangumiEntity
+import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.config.DownloadPreferences
 import me.sunzheng.mana.download.db.DownloadDao
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.EpisodeDownloadRequest
+import me.sunzheng.mana.download.storage.DownloadRecoveryResult
 import me.sunzheng.mana.download.storage.StorageHealth
 import java.util.UUID
 import javax.inject.Inject
@@ -64,6 +67,12 @@ class DownloadRepository @Inject constructor(
     fun reconcileAllTasks() = manager.reconcileAllTasksAsync()
 
     fun reconcileBangumiTasks(bangumiId: UUID) = manager.reconcileBangumiTasksAsync(bangumiId)
+
+    fun discoverDownloadedEpisodes(bangumi: BangumiEntity, episodes: List<EpisodeEntity>) =
+        manager.discoverDownloadedEpisodesAsync(bangumi, episodes)
+
+    suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult =
+        manager.recoverAllDownloadedFromCurrentStorage()
 
     fun onLocalFileExternallyInvalidated(episodeId: UUID, deleted: Boolean) =
         manager.onLocalFileExternallyInvalidated(episodeId, deleted)

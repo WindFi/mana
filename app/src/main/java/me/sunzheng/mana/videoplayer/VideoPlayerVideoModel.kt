@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.sunzheng.mana.core.WatchProgress
 import me.sunzheng.mana.core.net.ApiResponse
 import me.sunzheng.mana.core.net.ApiSuccessResponse
 import me.sunzheng.mana.core.net.Resource
@@ -24,6 +25,8 @@ import me.sunzheng.mana.home.episode.wrapper.EpisodeWrapper
 import me.sunzheng.mana.home.main.BangumiRepository
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
+import me.sunzheng.mana.watchprogress.WatchProgressRecorder
+import me.sunzheng.mana.watchprogress.WatchProgressRemoteMerger
 import java.util.*
 import javax.inject.Inject
 import javax.inject.Named
@@ -152,19 +155,104 @@ class VideoPlayerVideoModel @Inject constructor() : ViewModel() {
         lastWatchPosition: Float,
         duration: Float,
         watchprocessEntity: WatchProgressEntity? = null
-    ) = run {
-        var record = watchprocessEntity?.parseRecord() ?: Record()
-        record.apply {
-            this.userName = userName
-            this.bangumiId = bangumiId.toUUID()
-            this.episodeId = episodeEntity.id
-            this.lastWatchPosition = lastWatchPosition
-            this.lastWatchTime = System.currentTimeMillis()
-            this.percentage = lastWatchPosition / duration
-            this.isFinised = lastWatchPosition >= duration * VideoPlayerConfig.EPISODE_FINISHED_THRESHOLD
+    ): LiveData<Resource<WatchProgressEntity?>> {
+        val record = buildWatchProgressRecord(
+            bangumiId = bangumiId,
+            userName = userName,
+            episodeEntity = episodeEntity,
+            lastWatchPosition = lastWatchPosition,
+            duration = duration,
+            watchprocessEntity = watchprocessEntity
+        )
+        if (record == null) {
+            return liveData(repository.loadFromDbDispatcher) {
+                emit(Resource.success(repository.fetchWatchProgress(userName, episodeEntity.id)))
+            }
         }
-        repository.updateWatchProgresss(userName, record)
+        return repository.updateWatchProgresss(userName, record)
     }
+
+    /**
+     * Direct offline-first watch progress save without LiveData observation overhead.
+     * Returns true when the record passed guards and was dispatched to the repository.
+     */
+    fun saveWatchProgressDirect(
+        bangumiId: String,
+        userName: String = this.userName,
+        episodeEntity: EpisodeEntity,
+        lastWatchPosition: Float,
+        duration: Float,
+        watchprocessEntity: WatchProgressEntity? = null,
+        isFinishedOverride: Boolean? = null
+    ): Boolean {
+        val record = buildWatchProgressRecord(
+            bangumiId = bangumiId,
+            userName = userName,
+            episodeEntity = episodeEntity,
+            lastWatchPosition = lastWatchPosition,
+            duration = duration,
+            watchprocessEntity = watchprocessEntity,
+            isFinishedOverride = isFinishedOverride
+        ) ?: return false
+        repository.recordWatchProgressDirect(userName, record)
+        return true
+    }
+
+    internal fun buildWatchProgressRecord(
+        bangumiId: String,
+        userName: String = this.userName,
+        episodeEntity: EpisodeEntity,
+        lastWatchPosition: Float,
+        duration: Float,
+        watchprocessEntity: WatchProgressEntity? = null,
+        isFinishedOverride: Boolean? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Record? {
+        val parsedBangumiId = runCatching { bangumiId.toUUID() }.getOrNull() ?: return null
+        val effectiveFinished = isFinishedOverride
+            ?: (duration > 0f && lastWatchPosition >= duration * VideoPlayerConfig.EPISODE_FINISHED_THRESHOLD)
+        if (!isValidWatchProgressForSave(lastWatchPosition, duration, effectiveFinished)) {
+            return null
+        }
+        val effectivePosition = if (isFinishedOverride == true) {
+            duration
+        } else {
+            lastWatchPosition.coerceIn(0f, duration)
+        }
+        val effectivePercentage = if (isFinishedOverride == true) {
+            1.0f
+        } else {
+            (effectivePosition / duration).coerceIn(0f, 1.0f)
+        }
+        val record = watchprocessEntity?.parseRecord() ?: Record()
+        record.apply {
+            this.id = watchprocessEntity?.id
+            this.userName = userName
+            this.bangumiId = parsedBangumiId
+            this.episodeId = episodeEntity.id
+            this.lastWatchPosition = effectivePosition
+            this.lastWatchTime = nowMs
+            this.percentage = effectivePercentage
+            this.isFinised = effectiveFinished
+        }
+        return record
+    }
+}
+
+internal fun isValidWatchProgressForSave(
+    positionSec: Float,
+    durationSec: Float,
+    isFinished: Boolean
+): Boolean {
+    if (!durationSec.isFinite() || durationSec <= 0f) return false
+    if (!positionSec.isFinite()) return false
+    return isFinished || positionSec > 0f
+}
+
+internal fun isValidWatchProgressRecord(record: Record): Boolean {
+    if (record.episodeId == null || record.bangumiId == null) return false
+    if (!record.lastWatchPosition.isFinite()) return false
+    return record.isFinised || record.lastWatchPosition > 0f
 }
 
 class VideoRepository {
@@ -174,6 +262,10 @@ class VideoRepository {
     lateinit var videoFileDao: VideoFileDao
 
     lateinit var watchProgressDao: WatchProgressDao
+
+    var watchProgressRecorder: WatchProgressRecorder? = null
+
+    var watchProgressRemoteMerger: WatchProgressRemoteMerger? = null
 
     private val localWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val watchProgressWriteLock = Any()
@@ -190,23 +282,25 @@ class VideoRepository {
     fun fetchVideoFiles(episodeId: UUID, userName: String) =
         object : NetworkBoundResource<List<VideoFileEntity>?, EpisodeWrapper>() {
             override fun saveCallResult(item: EpisodeWrapper) {
+                val gson = Gson()
                 item.videoFiles?.map {
-                    Gson().fromJson(
-                        Gson().toJson(it),
+                    gson.fromJson(
+                        gson.toJson(it),
                         VideoFileEntity::class.java
                     )
                 }?.forEach {
                     videoFileDao.insert(it)
                 }
-                item.watchProgress?.runCatching {
-                    val local = watchProgressDao.queryByEpisodeId(episodeId, userName)
-                    val m =
-                        Gson().fromJson(Gson().toJson(this), WatchProgressEntity::class.java)
-                    // 本地没有记录时沿用服务端返回的 id，避免空指针崩溃。
-                    m.id = local?.id ?: m.id
-                    m.userName = userName
-                    watchProgressDao.insert(m)
-                }
+                val resolvedBangumiId = runCatching { item.bangumiId?.let(UUID::fromString) }.getOrNull()
+                    ?: runCatching { item.bangumi?.id?.let(UUID::fromString) }.getOrNull()
+                    ?: episodeId
+                mergeRemoteWatchProgress(
+                    userName = userName,
+                    bangumiId = resolvedBangumiId,
+                    episodeId = episodeId,
+                    rawWatchProgress = item.watchProgress,
+                    gson = gson
+                )
             }
 
             override fun shouldFetch(data: List<VideoFileEntity>?): Boolean = true
@@ -223,11 +317,96 @@ class VideoRepository {
                 apiService.queryEpisode(episodeId.toString())
         }.asLiveData()
 
-    fun fetchWatchProgress(userName: String, episodeId: UUID) =
-        watchProgressDao.queryByEpisodeId(episodeId, userName)
+    /**
+     * Merges episode detail watch progress using the raw Double lastWatchTime value
+     * so IEEE-754 Float truncation does not corrupt LWW decisions.
+     */
+    internal fun mergeRemoteWatchProgress(
+        userName: String,
+        bangumiId: UUID,
+        episodeId: UUID,
+        rawWatchProgress: WatchProgress?,
+        gson: Gson = Gson()
+    ) {
+        val remoteWatchTimeRaw: Double? = rawWatchProgress?.lastWatchTime
+        val remoteEntity: WatchProgressEntity? = rawWatchProgress?.let {
+            runCatching { gson.fromJson(gson.toJson(it), WatchProgressEntity::class.java) }.getOrNull()
+        }
+        val merger = watchProgressRemoteMerger
+        if (merger != null) {
+            val targetBangumiId = remoteEntity?.bangumiId ?: bangumiId
+            merger.mergeRemoteProgress(
+                userName = userName,
+                bangumiId = targetBangumiId,
+                episodeId = episodeId,
+                remoteEntity = remoteEntity,
+                remoteWatchTimeRaw = remoteWatchTimeRaw
+            )
+            return
+        }
+        if (remoteEntity != null) {
+            runCatching {
+                val local = watchProgressDao.queryByEpisodeId(episodeId, userName)
+                remoteEntity.id = local?.id ?: remoteEntity.id
+                remoteEntity.userName = userName
+                watchProgressDao.insert(remoteEntity)
+            }
+        }
+    }
+
+    fun fetchWatchProgress(userName: String, episodeId: UUID): WatchProgressEntity? =
+        watchProgressRecorder?.resolveEffectiveProgress(userName, episodeId)
+            ?: watchProgressDao.queryByEpisodeId(episodeId, userName)
+
+    /**
+     * Writes watch progress directly via [WatchProgressRecorder] without creating a LiveData
+     * observer tied to Activity lifecycle.
+     */
+    fun recordWatchProgressDirect(userName: String, record: Record) {
+        if (!isValidWatchProgressRecord(record)) {
+            return
+        }
+        val snapshot = record.copy()
+        val recorder = watchProgressRecorder
+        if (recorder != null) {
+            recorder.recordLocalProgress(userName, snapshot)
+        } else {
+            localWriteScope.launch {
+                persistWatchProgressLocally(userName, snapshot)
+            }
+        }
+    }
 
     fun updateWatchProgresss(userName: String, record: Record): LiveData<Resource<WatchProgressEntity?>> {
-        // 本地优先落库: 离线或退出页面时无需等待远端同步成功即可持久化观看进度
+        if (!isValidWatchProgressRecord(record)) {
+            return liveData(loadFromDbDispatcher) {
+                val episodeId = record.episodeId
+                emit(
+                    Resource.success(
+                        if (episodeId == null) null else fetchWatchProgress(userName, episodeId)
+                    )
+                )
+            }
+        }
+        val recorder = watchProgressRecorder
+        if (recorder != null) {
+            // Offline-first delegation: writes pending queue, schedules WorkManager, and syncs on app scope.
+            val localSnapshot = record.copy()
+            recorder.recordLocalProgress(userName, localSnapshot)
+            return liveData(loadFromDbDispatcher) {
+                val episodeId = localSnapshot.episodeId
+                emit(
+                    Resource.success(
+                        if (episodeId == null) {
+                            null
+                        } else {
+                            recorder.resolveEffectiveProgress(userName, episodeId)
+                        }
+                    )
+                )
+            }
+        }
+        // Fallback path for isolated callers/tests where WatchProgressRecorder is not wired.
         val localSnapshot = record.copy()
         localWriteScope.launch {
             persistWatchProgressLocally(userName, localSnapshot)

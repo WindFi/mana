@@ -523,16 +523,40 @@ internal class SafDownloadTarget(
 }
 
 /**
+ * SAF child document metadata returned from a single directory listing query.
+ */
+internal data class SafChildEntry(
+    val documentId: String,
+    val displayName: String,
+    val mimeType: String?,
+    val size: Long,
+    val lastModified: Long,
+    val documentUri: Uri
+) {
+    val isDirectory: Boolean
+        get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+}
+
+/**
  * SAF `DocumentsContract` 游标与容量探测内部辅助工具.
  */
 internal object SafDocumentHelper {
 
     private const val TAG = "SafDocumentHelper"
+    private const val TEXT_READ_BUFFER_SIZE = 4 * 1024
 
     private val CHILD_PROJECTION = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE
+    )
+
+    private val CHILD_METADATA_PROJECTION = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+        DocumentsContract.Document.COLUMN_SIZE,
+        DocumentsContract.Document.COLUMN_LAST_MODIFIED
     )
 
     private val SNAPSHOT_PROJECTION = arrayOf(
@@ -755,5 +779,163 @@ internal object SafDocumentHelper {
                 }
             } ?: DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES
         }.getOrDefault(DownloadSpacePolicy.UNKNOWN_AVAILABLE_BYTES)
+    }
+
+    /**
+     * Lists direct child entries (both directories and files) with size and mtime in a single query.
+     * Rethrows [SecurityException] so callers can surface permission loss instead of empty results.
+     */
+    fun listChildEntries(
+        contentResolver: ContentResolver,
+        treeUri: Uri,
+        parentDocUri: Uri
+    ): List<SafChildEntry> {
+        val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val entries = mutableListOf<SafChildEntry>()
+        try {
+            val cursor = contentResolver.query(
+                childrenUri,
+                CHILD_METADATA_PROJECTION,
+                null,
+                null,
+                null
+            ) ?: throw IOException("listChildEntries query returned null: $parentDocUri")
+            cursor.use { c ->
+                val idIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val mtimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext()) {
+                    if (idIndex < 0 || nameIndex < 0) continue
+                    val docId = if (!c.isNull(idIndex)) c.getString(idIndex) else continue
+                    val displayName = if (!c.isNull(nameIndex)) c.getString(nameIndex) else continue
+                    val mimeType = if (mimeIndex >= 0 && !c.isNull(mimeIndex)) c.getString(mimeIndex) else null
+                    val size = if (sizeIndex >= 0 && !c.isNull(sizeIndex)) c.getLong(sizeIndex) else 0L
+                    val lastModified = if (mtimeIndex >= 0 && !c.isNull(mtimeIndex)) c.getLong(mtimeIndex) else 0L
+                    entries.add(
+                        SafChildEntry(
+                            documentId = docId,
+                            displayName = displayName,
+                            mimeType = mimeType,
+                            size = size,
+                            lastModified = lastModified,
+                            documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        )
+                    )
+                }
+            }
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "listChildEntries failed: $parentDocUri", e)
+            throw e
+        }
+        return entries
+    }
+
+    /**
+     * Reads a small UTF-8 text document up to [maxBytes].
+     * Enforces [maxBytes] both via [knownSize] and while streaming in case a provider reports 0.
+     * Rethrows [SecurityException].
+     */
+    fun readSmallTextDocument(
+        contentResolver: ContentResolver,
+        docUri: Uri,
+        knownSize: Long,
+        maxBytes: Long
+    ): String? {
+        if (knownSize > maxBytes) return null
+        return try {
+            contentResolver.openInputStream(docUri)?.use { input ->
+                val buffer = ByteArray(TEXT_READ_BUFFER_SIZE)
+                val output = java.io.ByteArrayOutputStream()
+                var totalRead = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    totalRead += read
+                    if (totalRead > maxBytes) {
+                        Log.w(TAG, "text document exceeds maxBytes=$maxBytes: $docUri")
+                        return@use null
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray().toString(Charsets.UTF_8)
+            }
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "readSmallTextDocument failed: $docUri", e)
+            null
+        }
+    }
+
+    /**
+     * Writes or replaces a small UTF-8 text document under [parentDocUri] without creating
+     * duplicate `(1)` copies. Rethrows [SecurityException].
+     */
+    fun writeOrReplaceTextDocument(
+        contentResolver: ContentResolver,
+        treeUri: Uri,
+        parentDocUri: Uri,
+        displayName: String,
+        mimeType: String,
+        content: String
+    ): Boolean {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val existingUri = try {
+            listChildEntries(contentResolver, treeUri, parentDocUri)
+                .firstOrNull { !it.isDirectory && it.displayName == displayName }
+                ?.documentUri
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "lookup existing SAF text doc failed, abort create: $displayName", e)
+            return false
+        }
+
+        if (existingUri != null) {
+            val overwrote = try {
+                val output = contentResolver.openOutputStream(existingUri, "wt")
+                    ?: throw IOException("openOutputStream returned null for $existingUri")
+                output.use { stream ->
+                    stream.write(bytes)
+                    stream.flush()
+                }
+                true
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "overwrite existing SAF text doc failed, recreating: $displayName", e)
+                runCatching { DocumentsContract.deleteDocument(contentResolver, existingUri) }
+                false
+            }
+            if (overwrote) return true
+        }
+
+        val createdUri = DocumentsContract.createDocument(
+            contentResolver,
+            parentDocUri,
+            mimeType,
+            displayName
+        ) ?: return false
+        return try {
+            val output = contentResolver.openOutputStream(createdUri, "w")
+                ?: throw IOException("openOutputStream returned null for $createdUri")
+            output.use { stream ->
+                stream.write(bytes)
+                stream.flush()
+            }
+            true
+        } catch (e: SecurityException) {
+            runCatching { DocumentsContract.deleteDocument(contentResolver, createdUri) }
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "write new SAF text doc failed: $displayName", e)
+            runCatching { DocumentsContract.deleteDocument(contentResolver, createdUri) }
+            false
+        }
     }
 }

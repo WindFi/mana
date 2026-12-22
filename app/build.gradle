@@ -149,6 +149,9 @@ dependencies {
     kapt deps.room.compiler
     implementation deps.room.ktx
 
+    // Background watch progress sync fallback (MANA-90 / OQ-4B)
+    implementation deps.work_runtime_ktx
+
     androidTestImplementation deps.room.testing
     androidTestImplementation "androidx.arch.core:core-testing:2.2.0"
     // AndroidX Test 3.7.0 / 1.7.0 线：API 36 移除了 InputManager.getInstance()，
