@@ -342,4 +342,23 @@ class BangumiDetailsViewModelTest {
         assertEquals("", episodeTitle(episodeUi(), preferJapanese = true, numberLabelText = "第 1 话"))
         assertEquals("", episodeTitle(episodeUi(), preferJapanese = false, numberLabelText = "第 1 话"))
     }
+
+    // ------------------------------------------------------------ 本地恢复触发去重防抖 (OQ-1A)
+
+    @Test
+    fun `local discovery debounces identical keys and triggers on key change or force`() {
+        val bangumiId = UUID.randomUUID()
+        val epA = UUID.randomUUID()
+        val epB = UUID.randomUUID()
+        val key1 = buildLocalDiscoveryKey(bangumiId, "content://tree/1", listOf(epA, epB))
+        val key1Reordered = buildLocalDiscoveryKey(bangumiId, "content://tree/1", listOf(epB, epA))
+        val keyOtherRoot = buildLocalDiscoveryKey(bangumiId, "content://tree/2", listOf(epA, epB))
+
+        assertEquals(key1, key1Reordered)
+        assertTrue(shouldTriggerLocalDiscovery(null, 0L, key1, nowMs = 1_000L, force = false))
+        assertFalse(shouldTriggerLocalDiscovery(key1, 1_000L, key1, nowMs = 2_000L, force = false))
+        assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, key1, nowMs = 3_000L, force = false))
+        assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, key1, nowMs = 1_500L, force = true))
+        assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, keyOtherRoot, nowMs = 1_100L, force = false))
+    }
 }

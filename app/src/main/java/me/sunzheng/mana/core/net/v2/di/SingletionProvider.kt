@@ -23,6 +23,8 @@ import me.sunzheng.mana.home.search.SearchRepository
 import me.sunzheng.mana.account.auth.PersistentHttpCookieStore
 import me.sunzheng.mana.utils.PreferenceManager
 import me.sunzheng.mana.videoplayer.VideoRepository
+import me.sunzheng.mana.watchprogress.WatchProgressRecorder
+import me.sunzheng.mana.watchprogress.WatchProgressRemoteMerger
 import okhttp3.JavaNetCookieJar
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -117,7 +119,8 @@ object ViewModelModule {
         favriouteDao: FavirouteDao,
         episodeDao: EpisodeDao,
         onAirDao: OnAirDao,
-        watchProgressDao: WatchProgressDao
+        watchProgressDao: WatchProgressDao,
+        watchProgressRemoteMerger: WatchProgressRemoteMerger
     ): BangumiRepository {
         return BangumiRepository().apply {
             this.apiService = apiService
@@ -126,6 +129,7 @@ object ViewModelModule {
             this.episodeDao = episodeDao
             this.onAirDao = onAirDao
             this.watchProgressDao = watchProgressDao
+            this.watchProgressRemoteMerger = watchProgressRemoteMerger
         }
     }
 
@@ -133,12 +137,16 @@ object ViewModelModule {
     fun providerVideoRepository(
         apiService: ApiService,
         videoFileDao: VideoFileDao,
-        watchProgressDao: WatchProgressDao
+        watchProgressDao: WatchProgressDao,
+        watchProgressRecorder: WatchProgressRecorder,
+        watchProgressRemoteMerger: WatchProgressRemoteMerger
     ): VideoRepository {
         return VideoRepository().apply {
             this.apiService = apiService
             this.videoFileDao = videoFileDao
             this.watchProgressDao = watchProgressDao
+            this.watchProgressRecorder = watchProgressRecorder
+            this.watchProgressRemoteMerger = watchProgressRemoteMerger
         }
     }
 
@@ -178,7 +186,8 @@ object SingletionProvider {
                     it.execSQL("ALTER TABLE `favorite` ADD COLUMN `favorite_update_time` INTEGER NOT NULL DEFAULT 0")
                 },
                 MIGRATION_7_8,
-                MIGRATION_8_9
+                MIGRATION_8_9,
+                MIGRATION_9_10
             )
             // 保留兜底仅用于更老的历史版本(< 7)缺少迁移链时的开发/测试场景;
             // v7 -> v8 -> v9 由 MIGRATION_7_8 与 MIGRATION_8_9 无损迁移, 仪器测试对迁移后数据完整性有断言.
@@ -300,6 +309,41 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
         database.execSQL("ALTER TABLE `download_task` ADD COLUMN `storageRootUri` TEXT")
         database.execSQL(
             "ALTER TABLE `download_task` ADD COLUMN `fileLastModified` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+/**
+ * v9 -> v10 lossless migration: create foreign-key-free `pending_watch_progress` table
+ * and its indices for offline-first watch progress sync (MANA-90 section 3.2.2).
+ */
+internal val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        database.execSQL(
+            """CREATE TABLE IF NOT EXISTS `pending_watch_progress` (
+                `userName` TEXT NOT NULL,
+                `episodeId` TEXT NOT NULL,
+                `bangumiId` TEXT NOT NULL,
+                `hostOrigin` TEXT NOT NULL,
+                `lastWatchPosition` REAL NOT NULL,
+                `percentage` REAL NOT NULL,
+                `isFinished` INTEGER NOT NULL DEFAULT 0,
+                `lastWatchTimeMs` INTEGER NOT NULL,
+                `updatedAtMs` INTEGER NOT NULL,
+                `syncStatus` INTEGER NOT NULL DEFAULT 0,
+                `retryCount` INTEGER NOT NULL DEFAULT 0,
+                `nextRetryAtMs` INTEGER NOT NULL DEFAULT 0,
+                `lastError` TEXT,
+                PRIMARY KEY(`userName`, `episodeId`)
+            )"""
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_user_origin_status` " +
+                "ON `pending_watch_progress` (`userName`, `hostOrigin`, `syncStatus`, `nextRetryAtMs`)"
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_bangumiId` " +
+                "ON `pending_watch_progress` (`bangumiId`)"
         )
     }
 }

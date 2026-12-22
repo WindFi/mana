@@ -170,6 +170,18 @@
     <string name="download_recovery_message_missing_dir">自定义下载目录已丢失或存储卡未挂载. 您可以重新选择目录, 或切回应用默认目录并继续.</string>
     <string name="download_recovery_action_reauthorize">重新授权</string>
     <string name="download_recovery_action_use_default">切回默认路径并继续</string>
+
+    <!-- Offline download local recovery (MANA-90 / MANA-91) -->
+    <string name="download_menu_recover_local">扫描恢复本地已下载</string>
+    <string name="download_empty_recover_action">扫描恢复当前目录视频</string>
+    <string name="download_recovering">正在扫描恢复...</string>
+    <string name="download_recover_result_recovered">已恢复 %1$d 个已下载剧集</string>
+    <string name="download_recover_result_partial">已恢复 %1$d 集, 另有 %2$d 集历史视频缺少元数据, 进入对应番剧详情页可自动恢复</string>
+    <string name="download_recover_result_skipped_only">发现 %1$d 集历史视频缺少元数据, 进入对应番剧详情页可自动恢复</string>
+    <string name="download_recover_result_none">当前目录未发现新的可恢复视频</string>
+    <string name="download_recover_result_failed">扫描恢复失败: %1$s</string>
+    <string name="download_recover_result_write_failed">恢复记录写入数据库失败 (%1$d 集)</string>
+    <string name="download_recover_result_partial_failed">已恢复 %1$d 集, 另有 %2$d 集写入数据库失败</string>
     <string name="download_insufficient_space_title">存储空间不足</string>
     <string name="download_insufficient_space_message">至少需要 %1$s 可用空间, 当前仅剩 %2$s. 请清理存储空间或更改下载路径.</string>
     <string name="download_insufficient_space_change_path">更改下载路径</string>

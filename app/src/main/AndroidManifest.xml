@@ -204,6 +204,9 @@
             <meta-data
                 android:name="me.sunzheng.mana.videoplayer.floating.FloatingPlayerInitializer"
                 android:value="androidx.startup" />
+            <meta-data
+                android:name="me.sunzheng.mana.watchprogress.WatchProgressSyncInitializer"
+                android:value="androidx.startup" />
         </provider>
     </application>
 
