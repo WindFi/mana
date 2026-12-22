@@ -364,7 +364,7 @@ class BangumiDetailsViewModel @Inject constructor(
     fun onResume() {
         currentBangumiId?.let { bangumiId ->
             downloadRepository.reconcileBangumiTasks(bangumiId)
-            triggerDiscoveryIfReady(bangumiId, force = true)
+            triggerDiscoveryIfReady(bangumiId, force = false)
         }
     }
 

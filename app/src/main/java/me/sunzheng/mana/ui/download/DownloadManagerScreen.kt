@@ -121,6 +121,21 @@ fun DownloadManagerScreen(
 
             is DownloadRecoveryFeedback.Success -> {
                 val message = when {
+                    feedback.failedCount > 0 &&
+                        feedback.recoveredCount == 0 &&
+                        feedback.skippedWithoutMetaCount == 0 ->
+                        context.getString(
+                            R.string.download_recover_result_write_failed,
+                            feedback.failedCount,
+                        )
+
+                    feedback.failedCount > 0 ->
+                        context.getString(
+                            R.string.download_recover_result_partial_failed,
+                            feedback.recoveredCount,
+                            feedback.failedCount,
+                        )
+
                     feedback.recoveredCount > 0 && feedback.skippedWithoutMetaCount > 0 ->
                         context.getString(
                             R.string.download_recover_result_partial,

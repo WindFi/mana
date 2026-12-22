@@ -794,25 +794,26 @@ internal object SafDocumentHelper {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val entries = mutableListOf<SafChildEntry>()
         try {
-            contentResolver.query(
+            val cursor = contentResolver.query(
                 childrenUri,
                 CHILD_METADATA_PROJECTION,
                 null,
                 null,
                 null
-            )?.use { cursor ->
-                val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val mtimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                while (cursor.moveToNext()) {
+            ) ?: throw IOException("listChildEntries query returned null: $parentDocUri")
+            cursor.use { c ->
+                val idIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val mtimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext()) {
                     if (idIndex < 0 || nameIndex < 0) continue
-                    val docId = if (!cursor.isNull(idIndex)) cursor.getString(idIndex) else continue
-                    val displayName = if (!cursor.isNull(nameIndex)) cursor.getString(nameIndex) else continue
-                    val mimeType = if (mimeIndex >= 0 && !cursor.isNull(mimeIndex)) cursor.getString(mimeIndex) else null
-                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L
-                    val lastModified = if (mtimeIndex >= 0 && !cursor.isNull(mtimeIndex)) cursor.getLong(mtimeIndex) else 0L
+                    val docId = if (!c.isNull(idIndex)) c.getString(idIndex) else continue
+                    val displayName = if (!c.isNull(nameIndex)) c.getString(nameIndex) else continue
+                    val mimeType = if (mimeIndex >= 0 && !c.isNull(mimeIndex)) c.getString(mimeIndex) else null
+                    val size = if (sizeIndex >= 0 && !c.isNull(sizeIndex)) c.getLong(sizeIndex) else 0L
+                    val lastModified = if (mtimeIndex >= 0 && !c.isNull(mtimeIndex)) c.getLong(mtimeIndex) else 0L
                     entries.add(
                         SafChildEntry(
                             documentId = docId,
@@ -829,7 +830,7 @@ internal object SafDocumentHelper {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "listChildEntries failed: $parentDocUri", e)
-            return emptyList()
+            throw e
         }
         return entries
     }
@@ -884,9 +885,16 @@ internal object SafDocumentHelper {
         content: String
     ): Boolean {
         val bytes = content.toByteArray(Charsets.UTF_8)
-        val existingUri = listChildEntries(contentResolver, treeUri, parentDocUri)
-            .firstOrNull { !it.isDirectory && it.displayName == displayName }
-            ?.documentUri
+        val existingUri = try {
+            listChildEntries(contentResolver, treeUri, parentDocUri)
+                .firstOrNull { !it.isDirectory && it.displayName == displayName }
+                ?.documentUri
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "lookup existing SAF text doc failed, abort create: $displayName", e)
+            return false
+        }
 
         if (existingUri != null) {
             val overwrote = try {

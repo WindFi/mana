@@ -318,6 +318,8 @@
     <string name="download_recover_result_skipped_only">Found %1$d legacy video(s) missing metadata, open the bangumi page to detect</string>
     <string name="download_recover_result_none">No new recoverable videos found in current folder</string>
     <string name="download_recover_result_failed">Failed to scan local downloads: %1$s</string>
+    <string name="download_recover_result_write_failed">Failed to save %1$d recovered episode(s) to database</string>
+    <string name="download_recover_result_partial_failed">Restored %1$d episode(s); failed to save %2$d episode(s)</string>
     <string name="download_insufficient_space_title">Insufficient storage space</string>
     <string name="download_insufficient_space_message">At least %1$s is required, but only %2$s is available. Please free up space or change the download path.</string>
     <string name="download_insufficient_space_change_path">Change download path</string>

@@ -160,6 +160,7 @@ sealed interface DownloadRecoveryFeedback {
         val recoveredCount: Int,
         val alreadyPresentCount: Int,
         val skippedWithoutMetaCount: Int,
+        val failedCount: Int = 0,
     ) : DownloadRecoveryFeedback
 
     data class StorageUnavailable(val health: StorageHealth.Invalid) : DownloadRecoveryFeedback
@@ -367,6 +368,7 @@ class DownloadManagerViewModel @Inject constructor(
                         recoveredCount = result.recoveredCount,
                         alreadyPresentCount = result.alreadyPresentCount,
                         skippedWithoutMetaCount = result.skippedWithoutMetaCount,
+                        failedCount = result.failedCount,
                     )
 
                     is DownloadRecoveryResult.StorageUnavailable ->

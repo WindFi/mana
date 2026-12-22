@@ -169,6 +169,7 @@ class EpisodeDownloadManager @Inject constructor(
 
     private val recoveryCoordinator: DownloadRecoveryCoordinator by lazy {
         DownloadRecoveryCoordinator(
+            ioDispatcher = downloadIoDispatcher,
             mutex = mutex,
             isActiveOrRemoving = { episodeId -> jobs.isActive(episodeId) || episodeId in removingIds },
             queryTask = { episodeId ->
@@ -445,9 +446,9 @@ class EpisodeDownloadManager @Inject constructor(
     suspend fun discoverDownloadedEpisodes(
         bangumi: BangumiEntity,
         episodes: List<EpisodeEntity>
-    ): Int {
+    ): Int = withContext(downloadIoDispatcher) {
         ensureInitialized()
-        return recoveryCoordinator.discoverForBangumi(
+        recoveryCoordinator.discoverForBangumi(
             bangumi = bangumi,
             episodes = episodes
         )
@@ -457,17 +458,18 @@ class EpisodeDownloadManager @Inject constructor(
      * 路径 B (OQ-1B): 全量扫描当前有效目录下所有 UUID 子目录, 优先读取 `.mana-meta.json`,
      * 缺失时回落本地 Room 缓存; 仍缺元数据时计入 `skippedWithoutMetaCount`, 绝不写脏行.
      */
-    suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult {
-        ensureInitialized()
-        return try {
-            recoveryCoordinator.recoverAll()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "recoverAllDownloadedFromCurrentStorage failed", e)
-            DownloadRecoveryResult.Failed(e.message)
+    suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult =
+        withContext(downloadIoDispatcher) {
+            ensureInitialized()
+            try {
+                recoveryCoordinator.recoverAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "recoverAllDownloadedFromCurrentStorage failed", e)
+                DownloadRecoveryResult.Failed(e.message)
+            }
         }
-    }
 
     /**
      * 播放器起播前发现本地视频文件已被外部删除/修改时调用:
@@ -712,12 +714,17 @@ class EpisodeDownloadManager @Inject constructor(
             // 锁外探测当前目录是否已存在完整视频文件, 命中则直接转正 COMPLETED 避免重复拉流.
             val existingMedia = if (shouldProbeExisting) {
                 val preferred = collectPreferredVideoFileIds(request.episodeId, request.videoFileId)
-                val scanResult = runCatching {
+                val scanResult = try {
                     storageManager.scanCompletedMediaForEpisodes(
                         episodeIds = setOf(request.episodeId),
                         preferredVideoFileIds = mapOf(request.episodeId to preferred)
                     )
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "enqueueOrToggle scan failed episodeId=${request.episodeId}", e)
+                    null
+                }
                 (scanResult as? StorageScanResult.Ready)?.data?.get(request.episodeId)
             } else {
                 null
@@ -1522,6 +1529,7 @@ internal fun buildMetaFromTask(
  * production recovery logic without Android framework stubs.
  */
 internal class DownloadRecoveryCoordinator(
+    private val ioDispatcher: CoroutineDispatcher,
     private val mutex: Mutex,
     private val isActiveOrRemoving: (UUID) -> Boolean,
     private val queryTask: (UUID) -> DownloadTaskEntity?,
@@ -1538,8 +1546,8 @@ internal class DownloadRecoveryCoordinator(
     suspend fun discoverForBangumi(
         bangumi: BangumiEntity,
         episodes: List<EpisodeEntity>
-    ): Int {
-        if (episodes.isEmpty()) return 0
+    ): Int = withContext(ioDispatcher) {
+        if (episodes.isEmpty()) return@withContext 0
         val episodeById = episodes.associateBy { it.id }
         val candidateIds = mutableSetOf<UUID>()
         val preferredIds = mutableMapOf<UUID, Set<UUID>>()
@@ -1560,14 +1568,14 @@ internal class DownloadRecoveryCoordinator(
                 }
             }
         }
-        if (candidateIds.isEmpty()) return 0
+        if (candidateIds.isEmpty()) return@withContext 0
 
         val scanResult = scanEpisodes(candidateIds, preferredIds)
         val scannedMap = when (scanResult) {
-            is StorageScanResult.Unavailable -> return 0
+            is StorageScanResult.Unavailable -> return@withContext 0
             is StorageScanResult.Ready -> scanResult.data
         }
-        if (scannedMap.isEmpty()) return 0
+        if (scannedMap.isEmpty()) return@withContext 0
 
         var recoveredCount = 0
         val sidecarsToWrite = mutableListOf<Pair<DownloadEpisodeMeta, String?>>()
@@ -1644,22 +1652,23 @@ internal class DownloadRecoveryCoordinator(
         sidecarsToWrite.forEach { (meta, rootUri) ->
             writeMetaSidecar(meta, rootUri)
         }
-        return recoveredCount
+        recoveredCount
     }
 
-    suspend fun recoverAll(): DownloadRecoveryResult {
+    suspend fun recoverAll(): DownloadRecoveryResult = withContext(ioDispatcher) {
         val scanResult = scanAll(queryPreferredVideoFileIds)
         val entries = when (scanResult) {
             is StorageScanResult.Unavailable -> {
-                return DownloadRecoveryResult.StorageUnavailable(scanResult.health)
+                return@withContext DownloadRecoveryResult.StorageUnavailable(scanResult.health)
             }
             is StorageScanResult.Ready -> scanResult.data
         }
         if (entries.isEmpty()) {
-            return DownloadRecoveryResult.Success(
+            return@withContext DownloadRecoveryResult.Success(
                 recoveredCount = 0,
                 alreadyPresentCount = 0,
-                skippedWithoutMetaCount = 0
+                skippedWithoutMetaCount = 0,
+                failedCount = 0
             )
         }
 
@@ -1676,6 +1685,7 @@ internal class DownloadRecoveryCoordinator(
         var recoveredCount = 0
         var alreadyPresentCount = 0
         var skippedWithoutMetaCount = 0
+        var failedCount = 0
         val sidecarsToWrite = mutableListOf<Pair<DownloadEpisodeMeta, String?>>()
 
         mutex.withLock {
@@ -1695,7 +1705,9 @@ internal class DownloadRecoveryCoordinator(
                     }
 
                     RecoveryAction.RECOVER_FAILED_TO_COMPLETED -> {
-                        if (existing != null && recoverFailedTask(episodeId, existing, media, now)) {
+                        if (existing == null) {
+                            failedCount += 1
+                        } else if (recoverFailedTask(episodeId, existing, media, now)) {
                             recoveredCount += 1
                             if (entry.meta == null) {
                                 val updatedTask = existing.copy(
@@ -1714,7 +1726,7 @@ internal class DownloadRecoveryCoordinator(
                                 )
                             }
                         } else {
-                            alreadyPresentCount += 1
+                            failedCount += 1
                         }
                     }
 
@@ -1755,6 +1767,8 @@ internal class DownloadRecoveryCoordinator(
                                         buildMetaFromTask(adopted, media.displayName, now) to media.storageRootUri
                                     )
                                 }
+                            } else {
+                                failedCount += 1
                             }
                         }
                     }
@@ -1766,10 +1780,11 @@ internal class DownloadRecoveryCoordinator(
         sidecarsToWrite.forEach { (meta, rootUri) ->
             writeMetaSidecar(meta, rootUri)
         }
-        return DownloadRecoveryResult.Success(
+        DownloadRecoveryResult.Success(
             recoveredCount = recoveredCount,
             alreadyPresentCount = alreadyPresentCount,
-            skippedWithoutMetaCount = skippedWithoutMetaCount
+            skippedWithoutMetaCount = skippedWithoutMetaCount,
+            failedCount = failedCount
         )
     }
 }

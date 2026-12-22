@@ -374,6 +374,7 @@ class DownloadManagerViewModelTest {
                 recoveredCount = 3,
                 alreadyPresentCount = 1,
                 skippedWithoutMetaCount = 2,
+                failedCount = 1,
             )
         }
         val viewModel = viewModel(gateway)
@@ -387,6 +388,7 @@ class DownloadManagerViewModelTest {
                 recoveredCount = 3,
                 alreadyPresentCount = 1,
                 skippedWithoutMetaCount = 2,
+                failedCount = 1,
             ),
             viewModel.uiState.value.recoveryFeedback,
         )

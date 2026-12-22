@@ -1,7 +1,11 @@
 package me.sunzheng.mana.download
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.Executors
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.download.db.DownloadTaskEntity
@@ -53,41 +57,69 @@ class EpisodeDownloadRecoveryTest {
     private var fullScanResult: StorageScanResult<List<ScannedEpisodeEntry>> =
         StorageScanResult.Ready(emptyList())
 
-    private fun coordinator(now: Long = 5_000L): DownloadRecoveryCoordinator =
+    private var insertResult: Boolean = true
+    private var recoverFailedResult: Boolean = true
+
+    private fun coordinator(
+        now: Long = 5_000L,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        onCallback: (String) -> Unit = {}
+    ): DownloadRecoveryCoordinator =
         DownloadRecoveryCoordinator(
+            ioDispatcher = ioDispatcher,
             mutex = Mutex(),
             isActiveOrRemoving = { it in activeOrRemoving },
-            queryTask = { tasks[it] },
-            queryPreferredVideoFileIds = { emptySet() },
-            queryRoomMetaFallback = { roomMetaFallbacks[it] },
+            queryTask = {
+                onCallback("queryTask")
+                tasks[it]
+            },
+            queryPreferredVideoFileIds = {
+                onCallback("queryPreferredVideoFileIds")
+                emptySet()
+            },
+            queryRoomMetaFallback = {
+                onCallback("queryRoomMetaFallback")
+                roomMetaFallbacks[it]
+            },
             insertCompletedTask = { entity ->
-                tasks[entity.episodeId] = entity
-                true
+                onCallback("insertCompletedTask")
+                if (insertResult) {
+                    tasks[entity.episodeId] = entity
+                }
+                insertResult
             },
             recoverFailedTask = { episodeId, existing, media, updatedAt ->
-                tasks[episodeId] = existing.copy(
-                    videoFileId = media.videoFileId,
-                    localFilePath = media.location,
-                    storageRootUri = media.storageRootUri,
-                    tempFilePath = null,
-                    downloadedBytes = media.size,
-                    totalBytes = media.size,
-                    fileLastModified = media.lastModified,
-                    status = DownloadStatus.COMPLETED.code,
-                    errorMessage = null,
-                    updatedAt = updatedAt
-                )
-                true
+                onCallback("recoverFailedTask")
+                if (recoverFailedResult) {
+                    tasks[episodeId] = existing.copy(
+                        videoFileId = media.videoFileId,
+                        localFilePath = media.location,
+                        storageRootUri = media.storageRootUri,
+                        tempFilePath = null,
+                        downloadedBytes = media.size,
+                        totalBytes = media.size,
+                        fileLastModified = media.lastModified,
+                        status = DownloadStatus.COMPLETED.code,
+                        errorMessage = null,
+                        updatedAt = updatedAt
+                    )
+                }
+                recoverFailedResult
             },
             scanEpisodes = { ids, _ ->
+                onCallback("scanEpisodes")
                 when (val current = episodeScanResult) {
                     is StorageScanResult.Unavailable -> current
                     is StorageScanResult.Ready ->
                         StorageScanResult.Ready(current.data.filterKeys { it in ids })
                 }
             },
-            scanAll = { fullScanResult },
+            scanAll = {
+                onCallback("scanAll")
+                fullScanResult
+            },
             writeMetaSidecar = { meta, root ->
+                onCallback("writeMetaSidecar")
                 writtenSidecars.add(meta to root)
                 true
             },
@@ -288,5 +320,93 @@ class EpisodeDownloadRecoveryTest {
 
         val result = coordinator().recoverAll()
         assertEquals(DownloadRecoveryResult.StorageUnavailable(health), result)
+    }
+
+    @Test
+    fun `recoverAll and discoverForBangumi dispatch all DAO and scan calls on ioDispatcher`() = runBlocking {
+        val ioThreadName = "mana-recovery-io-test"
+        var ioThread: Thread? = null
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, ioThreadName).also { ioThread = it }
+        }
+        val testIoDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val observedThreads = mutableMapOf<String, Thread>()
+            val callerThread = Thread.currentThread()
+            roomMetaFallbacks[ep1] = sidecarMeta(ep1, vid1)
+            tasks[ep2] = DownloadTaskEntity(
+                episodeId = ep2,
+                bangumiId = bangumiId,
+                status = DownloadStatus.FAILED.code
+            )
+            fullScanResult = StorageScanResult.Ready(
+                listOf(
+                    ScannedEpisodeEntry(ep1, ScannedMediaFile(ep1, vid1, "$vid1.mp4", "/p1", 100L, 1L, null), null),
+                    ScannedEpisodeEntry(ep2, ScannedMediaFile(ep2, vid2, "$vid2.mp4", "/p2", 100L, 1L, null), null)
+                )
+            )
+            episodeScanResult = StorageScanResult.Ready(
+                mapOf(ep3 to ScannedMediaFile(ep3, vid3, "$vid3.mp4", "/p3", 100L, 1L, null))
+            )
+
+            val coord = coordinator(ioDispatcher = testIoDispatcher) { name ->
+                observedThreads[name] = Thread.currentThread()
+            }
+
+            coord.recoverAll()
+            val expectedThread = ioThread
+            assertNotNull(expectedThread)
+            assertEquals(expectedThread, observedThreads["scanAll"])
+            assertEquals(expectedThread, observedThreads["queryRoomMetaFallback"])
+            assertEquals(expectedThread, observedThreads["queryTask"])
+            assertEquals(expectedThread, observedThreads["insertCompletedTask"])
+            assertEquals(expectedThread, observedThreads["recoverFailedTask"])
+            assertEquals(expectedThread, observedThreads["writeMetaSidecar"])
+            assertTrue(observedThreads.values.none { it === callerThread })
+
+            observedThreads.clear()
+            coord.discoverForBangumi(bangumi(), listOf(episode(ep3, 3)))
+            assertEquals(expectedThread, observedThreads["queryTask"])
+            assertEquals(expectedThread, observedThreads["queryPreferredVideoFileIds"])
+            assertEquals(expectedThread, observedThreads["scanEpisodes"])
+            assertEquals(expectedThread, observedThreads["insertCompletedTask"])
+            assertEquals(expectedThread, observedThreads["writeMetaSidecar"])
+            assertTrue(observedThreads.values.none { it === callerThread })
+        } finally {
+            testIoDispatcher.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `recoverAll counts db write failures instead of misreporting empty or already present`() = runBlocking {
+        insertResult = false
+        recoverFailedResult = false
+        tasks[ep2] = DownloadTaskEntity(
+            episodeId = ep2,
+            bangumiId = bangumiId,
+            status = DownloadStatus.FAILED.code,
+            errorMessage = "failed before"
+        )
+        fullScanResult = StorageScanResult.Ready(
+            listOf(
+                ScannedEpisodeEntry(ep1, ScannedMediaFile(ep1, vid1, "$vid1.mp4", "/p1", 1000L, 100L, null), sidecarMeta(ep1, vid1)),
+                ScannedEpisodeEntry(ep2, ScannedMediaFile(ep2, vid2, "$vid2.mp4", "/p2", 1000L, 100L, null), null)
+            )
+        )
+
+        val result = coordinator().recoverAll()
+        assertEquals(
+            DownloadRecoveryResult.Success(
+                recoveredCount = 0,
+                alreadyPresentCount = 0,
+                skippedWithoutMetaCount = 0,
+                failedCount = 2
+            ),
+            result
+        )
+        assertNull(tasks[ep1])
+        assertEquals(DownloadStatus.FAILED, tasks[ep2]?.downloadStatus)
+        assertTrue(writtenSidecars.isEmpty())
     }
 }

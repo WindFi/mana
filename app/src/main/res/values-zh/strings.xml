@@ -180,6 +180,8 @@
     <string name="download_recover_result_skipped_only">发现 %1$d 集历史视频缺少元数据, 进入对应番剧详情页可自动恢复</string>
     <string name="download_recover_result_none">当前目录未发现新的可恢复视频</string>
     <string name="download_recover_result_failed">扫描恢复失败: %1$s</string>
+    <string name="download_recover_result_write_failed">恢复记录写入数据库失败 (%1$d 集)</string>
+    <string name="download_recover_result_partial_failed">已恢复 %1$d 集, 另有 %2$d 集写入数据库失败</string>
     <string name="download_insufficient_space_title">存储空间不足</string>
     <string name="download_insufficient_space_message">至少需要 %1$s 可用空间, 当前仅剩 %2$s. 请清理存储空间或更改下载路径.</string>
     <string name="download_insufficient_space_change_path">更改下载路径</string>

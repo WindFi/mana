@@ -163,6 +163,8 @@
     <string name="download_recover_result_skipped_only">メタデータ不足の旧動画が %1$d 件あります. 該当作品の詳細画面で自動検出できます</string>
     <string name="download_recover_result_none">現在のフォルダに復元可能な新しい動画は見つかりませんでした</string>
     <string name="download_recover_result_failed">スキャン復元に失敗しました: %1$s</string>
+    <string name="download_recover_result_write_failed">%1$d 件の復元レコードの保存に失敗しました</string>
+    <string name="download_recover_result_partial_failed">%1$d 件を復元しました. %2$d 件の保存に失敗しました</string>
     <string name="download_insufficient_space_title">ストレージ容量不足</string>
     <string name="download_insufficient_space_message">少なくとも %1$s の空き容量が必要ですが, 現在は %2$s しかありません. 空き容量を確保するか保存先を変更してください.</string>
     <string name="download_insufficient_space_change_path">保存先を変更</string>

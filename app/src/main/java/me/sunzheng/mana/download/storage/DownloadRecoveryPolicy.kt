@@ -85,7 +85,8 @@ sealed interface DownloadRecoveryResult {
     data class Success(
         val recoveredCount: Int,
         val alreadyPresentCount: Int,
-        val skippedWithoutMetaCount: Int
+        val skippedWithoutMetaCount: Int,
+        val failedCount: Int = 0
     ) : DownloadRecoveryResult
 
     data class StorageUnavailable(val health: StorageHealth.Invalid) : DownloadRecoveryResult

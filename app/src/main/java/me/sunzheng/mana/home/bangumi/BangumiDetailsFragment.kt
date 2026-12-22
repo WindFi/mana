@@ -186,7 +186,7 @@ class BangumiDetailsFragment : Fragment() {
         super.onResume()
         val entity = bangumiEntity ?: return
         viewModel.reconcileDownloads(entity.id)
-        triggerDiscoveryIfReady(entity, latestEpisodes, force = true)
+        triggerDiscoveryIfReady(entity, latestEpisodes, force = false)
     }
 
     private fun triggerDiscoveryIfReady(
