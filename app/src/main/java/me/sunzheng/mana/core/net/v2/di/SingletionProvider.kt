@@ -23,6 +23,8 @@ import me.sunzheng.mana.home.search.SearchRepository
 import me.sunzheng.mana.account.auth.PersistentHttpCookieStore
 import me.sunzheng.mana.utils.PreferenceManager
 import me.sunzheng.mana.videoplayer.VideoRepository
+import me.sunzheng.mana.watchprogress.WatchProgressRecorder
+import me.sunzheng.mana.watchprogress.WatchProgressRemoteMerger
 import okhttp3.JavaNetCookieJar
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -117,7 +119,8 @@ object ViewModelModule {
         favriouteDao: FavirouteDao,
         episodeDao: EpisodeDao,
         onAirDao: OnAirDao,
-        watchProgressDao: WatchProgressDao
+        watchProgressDao: WatchProgressDao,
+        watchProgressRemoteMerger: WatchProgressRemoteMerger
     ): BangumiRepository {
         return BangumiRepository().apply {
             this.apiService = apiService
@@ -126,6 +129,7 @@ object ViewModelModule {
             this.episodeDao = episodeDao
             this.onAirDao = onAirDao
             this.watchProgressDao = watchProgressDao
+            this.watchProgressRemoteMerger = watchProgressRemoteMerger
         }
     }
 
@@ -133,12 +137,16 @@ object ViewModelModule {
     fun providerVideoRepository(
         apiService: ApiService,
         videoFileDao: VideoFileDao,
-        watchProgressDao: WatchProgressDao
+        watchProgressDao: WatchProgressDao,
+        watchProgressRecorder: WatchProgressRecorder,
+        watchProgressRemoteMerger: WatchProgressRemoteMerger
     ): VideoRepository {
         return VideoRepository().apply {
             this.apiService = apiService
             this.videoFileDao = videoFileDao
             this.watchProgressDao = watchProgressDao
+            this.watchProgressRecorder = watchProgressRecorder
+            this.watchProgressRemoteMerger = watchProgressRemoteMerger
         }
     }
 

@@ -627,6 +627,7 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun seekTo(positionMs: Long) {
         runCatching { mediaController?.seekTo(positionMs.coerceAtLeast(0L)) }
+        playbackStateManager?.onSeek()
         playerViewModel.onPlaybackProgress(
             positionMs = positionMs,
             durationMs = runCatching { mediaController?.duration ?: 0L }.getOrDefault(0L),
@@ -1303,6 +1304,7 @@ class VideoPlayerActivity @Inject constructor() :
         )
         playerViewModel.showSeekHint(target, duration)
         player.seekTo(target)
+        playbackStateManager?.onSeek()
         playerViewModel.onPlaybackProgress(target, duration, force = true)
     }
 
@@ -1845,6 +1847,7 @@ class VideoPlayerActivity @Inject constructor() :
                         if (!isInitialized) {
                             return
                         }
+                        playbackStateManager?.saveCompleted()
                         if (autoPlayEnabled) {
                             val episodeCount = episodeAdapter?.list?.size ?: 0
                             val currentPosition = currentEpisodeId()
@@ -1868,9 +1871,25 @@ class VideoPlayerActivity @Inject constructor() :
                 super.onPlayWhenReadyChanged(playWhenReady, reason)
                 updateKeepScreenOn()
                 // FR-6：用户主动暂停期间不计时
-                if (playWhenReady) stallDetector?.onResumed() else stallDetector?.onPaused()
+                if (playWhenReady) {
+                    stallDetector?.onResumed()
+                    playbackStateManager?.onResumed()
+                } else {
+                    stallDetector?.onPaused()
+                    playbackStateManager?.onPaused()
+                }
                 // 暂停时换源没有可见打断 → 待生效的手动换源立刻执行
                 if (!playWhenReady) flushManualSwitch()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    playbackStateManager?.onSeek()
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
