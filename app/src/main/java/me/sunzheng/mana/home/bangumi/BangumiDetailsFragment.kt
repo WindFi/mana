@@ -79,6 +79,11 @@ class BangumiDetailsFragment : Fragment() {
     private var bangumiAndFavorite: BangumiAndFavorites? = null
     private var episodeCount: Int = 0
     private var downloadTasks: Map<UUID, DownloadTaskEntity> = emptyMap()
+    private var latestEpisodes: List<EpisodeEntity> = emptyList()
+    private var lastDiscoveryKey: String? = null
+    private var lastDiscoveryAtMs: Long = 0L
+    private var hasObservedPathConfig: Boolean = false
+    private var lastObservedPathRootUri: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreateView(
@@ -126,6 +131,11 @@ class BangumiDetailsFragment : Fragment() {
         viewModel.ensureDownloadsInitialized()
         viewModel.fetchEpisodeList(entity.id, name).observe(viewLifecycleOwner) { result ->
             binding.progressbar.isVisible = result.code == Status.LOADING
+            val episodes = result.data?.map { it.episodeEntity }.orEmpty()
+            if (episodes.isNotEmpty()) {
+                latestEpisodes = episodes
+                triggerDiscoveryIfReady(entity, episodes, force = false)
+            }
             when (result.code) {
                 Status.SUCCESS -> {
                     episodeCount = result.data?.size ?: 0
@@ -158,15 +168,48 @@ class BangumiDetailsFragment : Fragment() {
             (binding.recyclerView.adapter as? EpisodeAdapter)
                 ?.submitDownloadTasks(downloadTasks)
         }
+        downloadRepository.pathConfig.observe(viewLifecycleOwner) { config ->
+            val rootUri = config.activeStorageRootUri
+            if (!hasObservedPathConfig) {
+                hasObservedPathConfig = true
+                lastObservedPathRootUri = rootUri
+                return@observe
+            }
+            if (rootUri != lastObservedPathRootUri) {
+                lastObservedPathRootUri = rootUri
+                triggerDiscoveryIfReady(entity, latestEpisodes, force = true)
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        bangumiEntity?.id?.let { viewModel.reconcileDownloads(it) }
+        val entity = bangumiEntity ?: return
+        viewModel.reconcileDownloads(entity.id)
+        triggerDiscoveryIfReady(entity, latestEpisodes, force = true)
+    }
+
+    private fun triggerDiscoveryIfReady(
+        bangumi: BangumiEntity,
+        episodes: List<EpisodeEntity>,
+        force: Boolean
+    ) {
+        if (episodes.isEmpty()) return
+        val rootUri = downloadRepository.getPathConfig().activeStorageRootUri
+        val key = buildLocalDiscoveryKey(bangumi.id, rootUri, episodes.map { it.id })
+        val now = System.currentTimeMillis()
+        if (!shouldTriggerLocalDiscovery(lastDiscoveryKey, lastDiscoveryAtMs, key, now, force)) {
+            return
+        }
+        lastDiscoveryKey = key
+        lastDiscoveryAtMs = now
+        viewModel.discoverDownloadedEpisodes(bangumi, episodes)
     }
 
     override fun onDestroyView() {
         mainHandler.removeCallbacksAndMessages(null)
+        hasObservedPathConfig = false
+        lastObservedPathRootUri = null
         super.onDestroyView()
         _binding = null
     }

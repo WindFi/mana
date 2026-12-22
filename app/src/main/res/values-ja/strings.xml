@@ -153,6 +153,16 @@
     <string name="download_recovery_message_missing_dir">カスタム保存先フォルダが削除されたか, ストレージカードが取り外されています. フォルダを再選択するか, アプリの既定ストレージに戻して続行してください.</string>
     <string name="download_recovery_action_reauthorize">再許可する</string>
     <string name="download_recovery_action_use_default">既定パスに戻して続行</string>
+
+    <!-- Offline download local recovery (MANA-90 / MANA-91) -->
+    <string name="download_menu_recover_local">ローカル保存済みをスキャンして復元</string>
+    <string name="download_empty_recover_action">現在のフォルダをスキャンして復元</string>
+    <string name="download_recovering">ローカルをスキャン中...</string>
+    <string name="download_recover_result_recovered">%1$d 件のダウンロード済みエピソードを復元しました</string>
+    <string name="download_recover_result_partial">%1$d 件を復元しました. メタデータ不足の旧動画が %2$d 件あります. 該当作品の詳細画面で自動検出できます</string>
+    <string name="download_recover_result_skipped_only">メタデータ不足の旧動画が %1$d 件あります. 該当作品の詳細画面で自動検出できます</string>
+    <string name="download_recover_result_none">現在のフォルダに復元可能な新しい動画は見つかりませんでした</string>
+    <string name="download_recover_result_failed">スキャン復元に失敗しました: %1$s</string>
     <string name="download_insufficient_space_title">ストレージ容量不足</string>
     <string name="download_insufficient_space_message">少なくとも %1$s の空き容量が必要ですが, 現在は %2$s しかありません. 空き容量を確保するか保存先を変更してください.</string>
     <string name="download_insufficient_space_change_path">保存先を変更</string>

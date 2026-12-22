@@ -6,10 +6,13 @@ import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.config.DownloadPreferences
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
+import me.sunzheng.mana.download.storage.DownloadRecoveryResult
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.storage.StorageIssueReason
 import me.sunzheng.mana.ui.download.DownloadTaskRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
@@ -42,6 +45,8 @@ class DownloadManagerViewModelTest {
         var pauseAllCount = 0
         var resumeAllCount = 0
         val concurrencyUpdates = mutableListOf<Int>()
+        var recoverCallCount = 0
+        var recoveryResult: DownloadRecoveryResult = DownloadRecoveryResult.Success(0, 0, 0)
 
         override fun ensureInitialized() {
             initialized = true
@@ -82,6 +87,11 @@ class DownloadManagerViewModelTest {
         override fun updateMaxConcurrency(limit: Int) {
             concurrencyUpdates += limit
             concurrency.value = limit
+        }
+
+        override suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult {
+            recoverCallCount += 1
+            return recoveryResult
         }
     }
 
@@ -353,6 +363,58 @@ class DownloadManagerViewModelTest {
 
         assertEquals(READY_HEALTH, viewModel.uiState.value.storageHealth)
         assertTrue(viewModel.uiState.value.rows.isEmpty())
+    }
+
+    // ---------------------------------------------------------------- 本地一键恢复 (OQ-1B)
+
+    @Test
+    fun `recoverFromStorage emits success feedback and clears on consume`() {
+        val gateway = FakeGateway().apply {
+            recoveryResult = DownloadRecoveryResult.Success(
+                recoveredCount = 3,
+                alreadyPresentCount = 1,
+                skippedWithoutMetaCount = 2,
+            )
+        }
+        val viewModel = viewModel(gateway)
+
+        viewModel.recoverFromStorage()
+
+        assertEquals(1, gateway.recoverCallCount)
+        assertFalse(viewModel.uiState.value.isRecovering)
+        assertEquals(
+            DownloadRecoveryFeedback.Success(
+                recoveredCount = 3,
+                alreadyPresentCount = 1,
+                skippedWithoutMetaCount = 2,
+            ),
+            viewModel.uiState.value.recoveryFeedback,
+        )
+
+        viewModel.consumeRecoveryFeedback()
+        assertNull(viewModel.uiState.value.recoveryFeedback)
+    }
+
+    @Test
+    fun `recoverFromStorage emits storage unavailable feedback`() {
+        val invalidHealth = StorageHealth.Invalid(
+            isCustomSaf = true,
+            displayLabel = "SD",
+            rootUri = "content://tree/1",
+            reason = StorageIssueReason.SAF_PERMISSION_REVOKED,
+        )
+        val gateway = FakeGateway().apply {
+            recoveryResult = DownloadRecoveryResult.StorageUnavailable(invalidHealth)
+        }
+        val viewModel = viewModel(gateway)
+
+        viewModel.recoverFromStorage()
+
+        assertFalse(viewModel.uiState.value.isRecovering)
+        assertEquals(
+            DownloadRecoveryFeedback.StorageUnavailable(invalidHealth),
+            viewModel.uiState.value.recoveryFeedback,
+        )
     }
 
     private companion object {

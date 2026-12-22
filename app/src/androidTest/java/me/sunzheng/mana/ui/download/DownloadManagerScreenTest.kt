@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -100,11 +102,13 @@ class DownloadManagerScreenTest {
         rows: List<DownloadTaskRow> = emptyList(),
         storageHealth: StorageHealth? = null,
         maxConcurrency: Int = 2,
+        isRecovering: Boolean = false,
     ): DownloadManagerUiState = DownloadManagerUiState(
         rows = rows,
         maxConcurrency = maxConcurrency,
         storageHealth = storageHealth,
         hasLoaded = true,
+        isRecovering = isRecovering,
     )
 
     private fun show(
@@ -119,6 +123,7 @@ class DownloadManagerScreenTest {
         onPathClick: () -> Unit = {},
         onStartAll: () -> Unit = {},
         onPauseAll: () -> Unit = {},
+        onRecoverClick: () -> Unit = {},
     ) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
@@ -134,6 +139,7 @@ class DownloadManagerScreenTest {
                     onPathClick = onPathClick,
                     onStartAll = onStartAll,
                     onPauseAll = onPauseAll,
+                    onRecoverClick = onRecoverClick,
                 )
             }
         }
@@ -418,6 +424,50 @@ class DownloadManagerScreenTest {
     }
 
     // ---------------------------------------------------------------- 顶栏菜单 / 对话框
+
+    @Test
+    fun emptyStateShowsRecoverActionAndTriggersCallback() {
+        var recoverClicks = 0
+        show(state(), onRecoverClick = { recoverClicks += 1 })
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.EMPTY)
+            .assertIsDisplayed()
+            .assertTextEquals(context.getString(R.string.download_empty))
+        composeRule.onNodeWithTag(DownloadManagerTestTags.EMPTY_RECOVER_ACTION)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+
+        assertEquals(1, recoverClicks)
+    }
+
+    @Test
+    fun recoverActionsAreDisabledWhileRecovering() {
+        show(state(isRecovering = true))
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.EMPTY_RECOVER_ACTION)
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU).performClick()
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_RECOVER_LOCAL)
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+    }
+
+    @Test
+    fun overflowMenuExposesRecoverLocalAction() {
+        var recoverClicks = 0
+        show(state(), onRecoverClick = { recoverClicks += 1 })
+
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU).performClick()
+        composeRule.onNodeWithTag(DownloadManagerTestTags.MENU_RECOVER_LOCAL)
+            .assertIsDisplayed()
+            .assertTextEquals(context.getString(R.string.download_menu_recover_local))
+            .performClick()
+
+        assertEquals(1, recoverClicks)
+    }
 
     @Test
     fun overflowMenuExposesAllBaselineActions() {

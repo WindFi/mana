@@ -308,6 +308,16 @@
     <string name="download_recovery_message_missing_dir">The custom download folder was removed or the storage card is unmounted. Choose a folder again or switch back to default app storage.</string>
     <string name="download_recovery_action_reauthorize">Re-authorize folder</string>
     <string name="download_recovery_action_use_default">Use default path</string>
+
+    <!-- Offline download local recovery (MANA-90 / MANA-91) -->
+    <string name="download_menu_recover_local">Scan and restore local downloads</string>
+    <string name="download_empty_recover_action">Scan folder to restore videos</string>
+    <string name="download_recovering">Scanning local files...</string>
+    <string name="download_recover_result_recovered">Restored %1$d downloaded episode(s)</string>
+    <string name="download_recover_result_partial">Restored %1$d episode(s); %2$d legacy video(s) missing metadata, open the bangumi page to detect</string>
+    <string name="download_recover_result_skipped_only">Found %1$d legacy video(s) missing metadata, open the bangumi page to detect</string>
+    <string name="download_recover_result_none">No new recoverable videos found in current folder</string>
+    <string name="download_recover_result_failed">Failed to scan local downloads: %1$s</string>
     <string name="download_insufficient_space_title">Insufficient storage space</string>
     <string name="download_insufficient_space_message">At least %1$s is required, but only %2$s is available. Please free up space or change the download path.</string>
     <string name="download_insufficient_space_change_path">Change download path</string>
