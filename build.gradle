@@ -4,28 +4,27 @@ buildscript {
     apply from: 'versions.gradle'
 //    addRepos(repositories)
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.13.0'
+        classpath 'com.android.tools.build:gradle:9.1.1'
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$versions.kotlin_version"
+        classpath "com.google.devtools.ksp:symbol-processing-gradle-plugin:$versions.ksp"
         classpath "com.google.dagger:hilt-android-gradle-plugin:$versions.dagger"
-        classpath("androidx.navigation:navigation-safe-args-gradle-plugin:2.6.0")
+        classpath "androidx.navigation:navigation-safe-args-gradle-plugin:$versions.navigation"
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
     }
     repositories {
         google()
         mavenCentral()
-        jcenter()
     }
 }
 allprojects {
     repositories {
         google()
         mavenCentral()
-        jcenter()
     }
 }
 
-task clean(type: Delete) {
-    delete rootProject.buildDir
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
 }
 

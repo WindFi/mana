@@ -11,8 +11,7 @@ buildscript {
 
 plugins {
     id 'com.android.application'
-    id 'kotlin-android'
-    id 'kotlin-kapt'
+    id 'com.google.devtools.ksp'
     id 'kotlin-parcelize'
     id 'dagger.hilt.android.plugin'
     id 'androidx.navigation.safeargs.kotlin'
@@ -29,17 +28,17 @@ android {
             storePassword String.valueOf(project.storePassword)
         }
     }
-    compileSdkVersion build_versions.compileSdkVersion
+    compileSdk build_versions.compileSdkVersion
+    buildToolsVersion build_versions.build_tools
     defaultConfig {
         applicationId "me.sunzheng.mana"
-        minSdkVersion build_versions.min_sdk
-        targetSdkVersion build_versions.target_sdk
+        minSdk build_versions.min_sdk
+        targetSdk build_versions.target_sdk
         versionCode 20409
         versionName "2.4.9"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         vectorDrawables.useSupportLibrary = true
         signingConfig signingConfigs.release
-        setProperty("archivesBaseName", "Mana-" + "$versionName")
         multiDexEnabled true
     }
     buildTypes {
@@ -48,16 +47,13 @@ android {
         }
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
     buildFeatures {
         // ViewBinding 承接旧 XML 页面（MANA-20），Compose 继续作为新页面宿主
         viewBinding = true
         compose = true
-    }
-    kotlinOptions {
-        jvmTarget = '17'
     }
     productFlavors {
     }
@@ -66,6 +62,16 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     namespace 'me.sunzheng.mana'
+}
+
+base {
+    archivesName = "Mana-${android.defaultConfig.versionName}"
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
 }
 
 dependencies {
@@ -97,13 +103,16 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
     implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.9.4'
 
-    implementation 'androidx.navigation:navigation-fragment-ktx:2.9.6'
-    implementation 'androidx.navigation:navigation-ui-ktx:2.9.6'
+    implementation "androidx.navigation:navigation-fragment-ktx:${rootProject.ext.versions.navigation}"
+    implementation "androidx.navigation:navigation-ui-ktx:${rootProject.ext.versions.navigation}"
 
     implementation 'androidx.preference:preference-ktx:1.2.1'
 
-    implementation "com.google.dagger:hilt-android:2.57.2"
-    kapt "com.google.dagger:hilt-android-compiler:2.57.2"
+    implementation "com.google.dagger:hilt-android:${rootProject.ext.versions.dagger}"
+    ksp "com.google.dagger:hilt-android-compiler:${rootProject.ext.versions.dagger}"
+    // Jetpack AppFunctions（MANA-74）：正式版 1.0.0 单产物 + KSP 代码/元数据生成
+    implementation deps.appfunctions.runtime
+    ksp deps.appfunctions.compiler
     // Compose 侧 Hilt 注入（MANA-13 T2）：hiltViewModel() 的路由级 ViewModelStoreOwner 支持
     implementation 'androidx.hilt:hilt-navigation-compose:1.3.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
@@ -146,7 +155,7 @@ dependencies {
 
 
     implementation deps.room.runtime
-    kapt deps.room.compiler
+    ksp deps.room.compiler
     implementation deps.room.ktx
 
     // Background watch progress sync fallback (MANA-90 / OQ-4B)

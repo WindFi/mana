@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">Mana</string>
 
     <string name="navigation_drawer_open" translatable="false">Open navigation drawer</string>
@@ -393,4 +393,5 @@
     <string name="password_hide">Hide password</string>
     <string name="logout_confirm_message">Sign out of this account?</string>
     <string name="clear_text">Clear</string>
+    <string name="app_function_display_description" tools:ignore="MissingTranslation">Search anime and Japanese dramas, view watch progress and offline downloads, open detail pages, and play or resume episodes in Mana.</string>
 </resources>
