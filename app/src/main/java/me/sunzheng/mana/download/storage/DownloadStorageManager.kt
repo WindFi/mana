@@ -43,7 +43,8 @@ data class PreparedDownloadTarget(
     val target: DownloadTarget,
     val initialBytes: Long,
     val initialLastModified: Long,
-    val cleanupMigratedOldSource: () -> Unit
+    val cleanupMigratedOldSource: () -> Unit,
+    val finalDisplayName: String = ""
 )
 
 /**
@@ -478,7 +479,8 @@ class DownloadStorageManager @Inject constructor(
                 target = target,
                 initialBytes = initialBytes,
                 initialLastModified = initialLastModified,
-                cleanupMigratedOldSource = {}
+                cleanupMigratedOldSource = {},
+                finalDisplayName = finalName
             )
         }
 
@@ -518,7 +520,8 @@ class DownloadStorageManager @Inject constructor(
                 target = target,
                 initialBytes = 0L,
                 initialLastModified = 0L,
-                cleanupMigratedOldSource = {}
+                cleanupMigratedOldSource = {},
+                finalDisplayName = finalName
             )
         }
 
@@ -551,7 +554,8 @@ class DownloadStorageManager @Inject constructor(
             target = target,
             initialBytes = copiedBytes,
             initialLastModified = migratedSnapshot.lastModified,
-            cleanupMigratedOldSource = { deletePartFileOnly(task) }
+            cleanupMigratedOldSource = { deletePartFileOnly(task) },
+            finalDisplayName = finalName
         )
     }
 
@@ -672,6 +676,303 @@ class DownloadStorageManager @Inject constructor(
                 logIgnorableStorageError("cleanup SAF orphaned trash failed", e)
             }
         }
+    }
+
+    // ------------------------------------------------------------------ Offline recovery scan & sidecar
+
+    /**
+     * Scans only the requested [episodeIds] under the current valid storage root (OQ-1A).
+     * Lists the root directory exactly once to avoid N+1 SAF IPC calls.
+     */
+    suspend fun scanCompletedMediaForEpisodes(
+        episodeIds: Set<UUID>,
+        preferredVideoFileIds: Map<UUID, Set<UUID>> = emptyMap()
+    ): StorageScanResult<Map<UUID, ScannedMediaFile>> = withContext(downloadIoDispatcher) {
+        val health = inspectCurrentStorage()
+        if (health is StorageHealth.Invalid) {
+            return@withContext StorageScanResult.Unavailable(health)
+        }
+        if (episodeIds.isEmpty()) {
+            return@withContext StorageScanResult.Ready(emptyMap())
+        }
+        val currentRootUri = health.rootUri
+        if (currentRootUri.isNullOrBlank()) {
+            val result = scanDefaultRootForEpisodes(episodeIds, preferredVideoFileIds)
+            return@withContext StorageScanResult.Ready(result)
+        }
+        try {
+            val treeUri = Uri.parse(currentRootUri)
+            val rootDocUri = SafDocumentHelper.buildRootDocUri(treeUri)
+            val rootEntries = SafDocumentHelper.listChildEntries(contentResolver, treeUri, rootDocUri)
+            val found = mutableMapOf<UUID, ScannedMediaFile>()
+            rootEntries.forEach { dirEntry ->
+                coroutineContext.ensureActive()
+                if (!dirEntry.isDirectory) return@forEach
+                val episodeId = DownloadRecoveryPolicy.parseUuidDirName(dirEntry.displayName)
+                    ?: return@forEach
+                if (episodeId !in episodeIds) return@forEach
+                val children = SafDocumentHelper.listChildEntries(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocUri = dirEntry.documentUri
+                )
+                val candidates = children.map { child ->
+                    CandidateFileEntry(
+                        displayName = child.displayName,
+                        location = child.documentUri.toString(),
+                        size = child.size,
+                        lastModified = child.lastModified,
+                        isDirectory = child.isDirectory,
+                        canRead = true
+                    )
+                }
+                val best = DownloadRecoveryPolicy.selectCompletedCandidate(
+                    episodeId = episodeId,
+                    candidates = candidates,
+                    knownVideoFileIds = preferredVideoFileIds[episodeId].orEmpty(),
+                    storageRootUri = currentRootUri
+                )
+                if (best != null) {
+                    found[episodeId] = best
+                }
+            }
+            StorageScanResult.Ready(found)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            Log.w(TAG, "scanCompletedMediaForEpisodes permission revoked: $currentRootUri", e)
+            StorageScanResult.Unavailable(
+                StorageHealth.Invalid(
+                    isCustomSaf = true,
+                    displayLabel = health.displayLabel,
+                    rootUri = currentRootUri,
+                    reason = StorageIssueReason.SAF_PERMISSION_REVOKED
+                )
+            )
+        }
+    }
+
+    /**
+     * Scans all valid UUID subdirectories under the current valid storage root (OQ-1B).
+     * Reads optional `.mana-meta.json` (capped at [DownloadRecoveryPolicy.MAX_META_FILE_BYTES])
+     * and treats the physical completed video file as the sole source of truth.
+     */
+    suspend fun scanAllCompletedMediaInCurrentStorage(
+        preferredVideoFileIdsProvider: (UUID) -> Set<UUID> = { emptySet() }
+    ): StorageScanResult<List<ScannedEpisodeEntry>> = withContext(downloadIoDispatcher) {
+        val health = inspectCurrentStorage()
+        if (health is StorageHealth.Invalid) {
+            return@withContext StorageScanResult.Unavailable(health)
+        }
+        val currentRootUri = health.rootUri
+        if (currentRootUri.isNullOrBlank()) {
+            val entries = scanDefaultRootAll(preferredVideoFileIdsProvider)
+            return@withContext StorageScanResult.Ready(entries)
+        }
+        try {
+            val treeUri = Uri.parse(currentRootUri)
+            val rootDocUri = SafDocumentHelper.buildRootDocUri(treeUri)
+            val rootEntries = SafDocumentHelper.listChildEntries(contentResolver, treeUri, rootDocUri)
+            val results = mutableListOf<ScannedEpisodeEntry>()
+            rootEntries.forEach { dirEntry ->
+                coroutineContext.ensureActive()
+                if (!dirEntry.isDirectory) return@forEach
+                val episodeId = DownloadRecoveryPolicy.parseUuidDirName(dirEntry.displayName)
+                    ?: return@forEach
+                val children = SafDocumentHelper.listChildEntries(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocUri = dirEntry.documentUri
+                )
+                val metaChild = children.firstOrNull {
+                    !it.isDirectory && it.displayName == DownloadRecoveryPolicy.META_FILE_NAME
+                }
+                val meta = if (metaChild != null && metaChild.size <= DownloadRecoveryPolicy.MAX_META_FILE_BYTES) {
+                    val raw = SafDocumentHelper.readSmallTextDocument(
+                        contentResolver = contentResolver,
+                        docUri = metaChild.documentUri,
+                        knownSize = metaChild.size,
+                        maxBytes = DownloadRecoveryPolicy.MAX_META_FILE_BYTES
+                    )
+                    DownloadRecoveryPolicy.parseEpisodeMeta(raw, episodeId)
+                } else {
+                    null
+                }
+                val knownIds = buildSet {
+                    meta?.videoFileId?.let { idStr ->
+                        DownloadRecoveryPolicy.parseCanonicalUuid(idStr)?.let(::add)
+                    }
+                    addAll(preferredVideoFileIdsProvider(episodeId))
+                }
+                val candidates = children.map { child ->
+                    CandidateFileEntry(
+                        displayName = child.displayName,
+                        location = child.documentUri.toString(),
+                        size = child.size,
+                        lastModified = child.lastModified,
+                        isDirectory = child.isDirectory,
+                        canRead = true
+                    )
+                }
+                val media = DownloadRecoveryPolicy.selectCompletedCandidate(
+                    episodeId = episodeId,
+                    candidates = candidates,
+                    knownVideoFileIds = knownIds,
+                    storageRootUri = currentRootUri
+                ) ?: return@forEach
+                results.add(ScannedEpisodeEntry(episodeId = episodeId, media = media, meta = meta))
+            }
+            StorageScanResult.Ready(results)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            Log.w(TAG, "scanAllCompletedMediaInCurrentStorage permission revoked: $currentRootUri", e)
+            StorageScanResult.Unavailable(
+                StorageHealth.Invalid(
+                    isCustomSaf = true,
+                    displayLabel = health.displayLabel,
+                    rootUri = currentRootUri,
+                    reason = StorageIssueReason.SAF_PERMISSION_REVOKED
+                )
+            )
+        }
+    }
+
+    /**
+     * Best-effort write of `.mana-meta.json` under `<storageRoot>/<episodeId>/`.
+     * Any failure is logged with `Log.w` and returns `false` without affecting completed state.
+     */
+    suspend fun writeEpisodeMetaSidecar(
+        meta: DownloadEpisodeMeta,
+        storageRootUri: String?
+    ): Boolean = withContext(downloadIoDispatcher) {
+        val episodeId = DownloadRecoveryPolicy.parseCanonicalUuid(meta.episodeId) ?: return@withContext false
+        val encoded = DownloadRecoveryPolicy.encodeEpisodeMeta(meta)
+        val encodedBytes = encoded.toByteArray(Charsets.UTF_8)
+        if (!DownloadRecoveryPolicy.isMetaSizeWithinLimit(encodedBytes.size.toLong())) {
+            Log.w(TAG, "episode meta sidecar exceeds size limit: episodeId=$episodeId size=${encodedBytes.size}")
+            return@withContext false
+        }
+        try {
+            if (storageRootUri.isNullOrBlank()) {
+                val episodeDir = File(defaultDownloadRootDir(), episodeId.toString())
+                if (!episodeDir.exists() && !episodeDir.mkdirs()) {
+                    return@withContext false
+                }
+                val targetFile = File(episodeDir, DownloadRecoveryPolicy.META_FILE_NAME)
+                val tempFile = File(episodeDir, "${DownloadRecoveryPolicy.META_FILE_NAME}.tmp")
+                tempFile.writeBytes(encodedBytes)
+                if (!tempFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(encodedBytes)
+                    runCatching { tempFile.delete() }
+                }
+                true
+            } else {
+                val treeUri = Uri.parse(storageRootUri)
+                val rootDocUri = SafDocumentHelper.buildRootDocUri(treeUri)
+                val episodeDirUri = SafDocumentHelper.findOrCreateSubDirectory(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocUri = rootDocUri,
+                    dirName = episodeId.toString()
+                )
+                SafDocumentHelper.writeOrReplaceTextDocument(
+                    contentResolver = contentResolver,
+                    treeUri = treeUri,
+                    parentDocUri = episodeDirUri,
+                    displayName = DownloadRecoveryPolicy.META_FILE_NAME,
+                    mimeType = DownloadRecoveryPolicy.META_MIME_TYPE,
+                    content = encoded
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "writeEpisodeMetaSidecar failed episodeId=$episodeId", e)
+            false
+        }
+    }
+
+    private suspend fun scanDefaultRootForEpisodes(
+        episodeIds: Set<UUID>,
+        preferredVideoFileIds: Map<UUID, Set<UUID>>
+    ): Map<UUID, ScannedMediaFile> {
+        val rootDir = defaultDownloadRootDir()
+        if (!rootDir.isDirectory) return emptyMap()
+        val found = mutableMapOf<UUID, ScannedMediaFile>()
+        rootDir.listFiles()?.forEach { dir ->
+            coroutineContext.ensureActive()
+            if (!dir.isDirectory) return@forEach
+            val episodeId = DownloadRecoveryPolicy.parseUuidDirName(dir.name) ?: return@forEach
+            if (episodeId !in episodeIds) return@forEach
+            val candidates = dir.listFiles().orEmpty().map { file ->
+                CandidateFileEntry(
+                    displayName = file.name,
+                    location = file.absolutePath,
+                    size = file.length(),
+                    lastModified = file.lastModified(),
+                    isDirectory = file.isDirectory,
+                    canRead = file.canRead()
+                )
+            }
+            val best = DownloadRecoveryPolicy.selectCompletedCandidate(
+                episodeId = episodeId,
+                candidates = candidates,
+                knownVideoFileIds = preferredVideoFileIds[episodeId].orEmpty(),
+                storageRootUri = null
+            )
+            if (best != null) {
+                found[episodeId] = best
+            }
+        }
+        return found
+    }
+
+    private suspend fun scanDefaultRootAll(
+        preferredVideoFileIdsProvider: (UUID) -> Set<UUID>
+    ): List<ScannedEpisodeEntry> {
+        val rootDir = defaultDownloadRootDir()
+        if (!rootDir.isDirectory) return emptyList()
+        val results = mutableListOf<ScannedEpisodeEntry>()
+        rootDir.listFiles()?.forEach { dir ->
+            coroutineContext.ensureActive()
+            if (!dir.isDirectory) return@forEach
+            val episodeId = DownloadRecoveryPolicy.parseUuidDirName(dir.name) ?: return@forEach
+            val children = dir.listFiles().orEmpty()
+            val metaFile = children.firstOrNull {
+                it.isFile && it.name == DownloadRecoveryPolicy.META_FILE_NAME
+            }
+            val meta = if (metaFile != null && DownloadRecoveryPolicy.isMetaSizeWithinLimit(metaFile.length())) {
+                val raw = runCatching { metaFile.readText(Charsets.UTF_8) }.getOrNull()
+                DownloadRecoveryPolicy.parseEpisodeMeta(raw, episodeId)
+            } else {
+                null
+            }
+            val knownIds = buildSet {
+                meta?.videoFileId?.let { idStr ->
+                    DownloadRecoveryPolicy.parseCanonicalUuid(idStr)?.let(::add)
+                }
+                addAll(preferredVideoFileIdsProvider(episodeId))
+            }
+            val candidates = children.map { file ->
+                CandidateFileEntry(
+                    displayName = file.name,
+                    location = file.absolutePath,
+                    size = file.length(),
+                    lastModified = file.lastModified(),
+                    isDirectory = file.isDirectory,
+                    canRead = file.canRead()
+                )
+            }
+            val media = DownloadRecoveryPolicy.selectCompletedCandidate(
+                episodeId = episodeId,
+                candidates = candidates,
+                knownVideoFileIds = knownIds,
+                storageRootUri = null
+            ) ?: return@forEach
+            results.add(ScannedEpisodeEntry(episodeId = episodeId, media = media, meta = meta))
+        }
+        return results
     }
 
     // ------------------------------------------------------------------ 内部辅助

@@ -2,10 +2,12 @@
 *.apk
 build/
 *.properties
-gradlew
-gradlew.bat
 *.jks
 gradle/*
+!gradle/wrapper/
+gradle/wrapper/*
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 .gradle/
 .idea/
 *.log

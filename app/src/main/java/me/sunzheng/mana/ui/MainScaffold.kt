@@ -4,9 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -18,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -40,8 +40,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -86,6 +89,9 @@ private val ShellTopBarHeight = 64.dp
 
 /** M3 `NavigationBar` 容器高度（壳层底栏；导航栏 inset 另加）。同样只用作首帧兜底。 */
 private val ShellBottomBarHeight = 80.dp
+
+/** M3 NavigationRail container width fallback before first onSizeChanged measurement. */
+private val ShellNavRailWidth = 80.dp
 
 /**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
@@ -176,6 +182,37 @@ internal fun shellChromeInteractive(
 ): Boolean = visibleRoutes.none { route -> route != null && route !in tabRoutes }
 
 /**
+ * Computes [LocalShellTabInsets] for primary tab pages across narrow and wide layouts.
+ *
+ * - Narrow (`isWide == false`): `start = 0.dp`, `bottom` uses measured [bottomInset] or
+ *   [expandedBottomInset] on the first frame.
+ * - Wide (`isWide == true`): `bottom = 0.dp`, `start` uses measured [startInset] or
+ *   [expandedStartInset] on the first frame so `NavigationRail` stays in Layer (1) without
+ *   shifting tab content horizontally during transitions.
+ */
+internal fun computeShellTabInsets(
+    isWide: Boolean,
+    topInset: Dp,
+    bottomInset: Dp,
+    startInset: Dp,
+    expandedTopInset: Dp,
+    expandedBottomInset: Dp,
+    expandedStartInset: Dp,
+): PaddingValues = PaddingValues(
+    start = when {
+        !isWide -> 0.dp
+        startInset > 0.dp -> startInset
+        else -> expandedStartInset
+    },
+    top = if (topInset > 0.dp) topInset else expandedTopInset,
+    bottom = when {
+        isWide -> 0.dp
+        bottomInset > 0.dp -> bottomInset
+        else -> expandedBottomInset
+    },
+)
+
+/**
  * 主壳：三栏（宽屏切 Rail）+ **同一个**统一顶栏实例 + 唯一 `NavHost` 的宿主。
  *
  * - 三个一级页的标题由 [ManaBrandTopAppBar] 直接展示、**与当前栏同帧切换**，高度 / 颜色 / 阴影 / 内边距
@@ -242,6 +279,7 @@ fun MainScaffold(
     // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
     var topInset by remember { mutableStateOf(0.dp) }
     var bottomInset by remember { mutableStateOf(0.dp) }
+    var startInset by remember { mutableStateOf(0.dp) }
 
     fun navigateToTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -265,9 +303,19 @@ fun MainScaffold(
     // 展开高度 + 系统栏 inset 兜底，首帧布局后 onSizeChanged 的实测值（含折叠态）立即接管。
     val statusBarInsets = WindowInsets.statusBars
     val navBarInsets = WindowInsets.navigationBars
+    val navRailInsets = NavigationRailDefaults.windowInsets
+    val layoutDirection = LocalLayoutDirection.current
     val expandedTopInset = with(density) { statusBarInsets.getTop(this).toDp() } + ShellTopBarHeight
     val expandedBottomInset =
         with(density) { navBarInsets.getBottom(this).toDp() } + ShellBottomBarHeight
+    val startSystemInset = with(density) {
+        if (layoutDirection == LayoutDirection.Ltr) {
+            navRailInsets.getLeft(this, layoutDirection).toDp()
+        } else {
+            navRailInsets.getRight(this, layoutDirection).toDp()
+        }
+    }
+    val expandedStartInset = startSystemInset + ShellNavRailWidth
 
     // 根 Box 让壳层（Scaffold）与页面栈成为**并列的两个子节点**：页面栈在 Scaffold 之后声明，
     // 永远绘制 / 命中在 Scaffold 之上 —— 不依赖 Scaffold 槽位的绘制顺序（`zIndex` 放在槽里实测不生效）。
@@ -286,23 +334,24 @@ fun MainScaffold(
     ) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
-        // 竖屏：壳层栏按「是否还须留在页面栈之下」组合（回退 / 进入二级页的整段转场都在，由二级页的
-        // 300ms alpha 一起揭示、一起盖住）。宽屏：Rail 会在二级页出现时改变内容区宽度，二级页全屏覆盖
-        // 的层级前提不成立，保持原口径（随当前路由瞬时显隐），不影响手机竖屏路径。
-        val shellChrome = if (isWide) showChrome else composeChrome
-        // 一级页自己避让「有栏时」的内边距：取栏的实测值（折叠态逐帧更新），实测值尚未产生时用
-        // 展开高度兜底。内容区始终整屏，共享元素起点 / 返回落点不受栏显隐影响（见 TabPage）。
-        val tabInsets = PaddingValues(
-            top = if (topInset > 0.dp) topInset else expandedTopInset,
-            bottom = when {
-                isWide -> 0.dp
-                bottomInset > 0.dp -> bottomInset
-                else -> expandedBottomInset
-            },
+        // Unify wide and narrow shell chrome composition (Plan A): keep NavigationRail and TopAppBar
+        // in Layer (1) while a source tab remains in visibleEntries so tab lists do not jump left
+        // before the 300ms detail transition runs.
+        val shellChrome = composeChrome
+        // Primary tab pages apply padding via LocalShellTabInsets so content coordinates remain
+        // invariant across chrome entry/exit transitions.
+        val tabInsets = computeShellTabInsets(
+            isWide = isWide,
+            topInset = topInset,
+            bottomInset = bottomInset,
+            startInset = startInset,
+            expandedTopInset = expandedTopInset,
+            expandedBottomInset = expandedBottomInset,
+            expandedStartInset = expandedStartInset,
         )
 
         // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
-        // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不承载页面、也就不消费 contentPadding ——
+        // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
         // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
         @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
         Scaffold(
@@ -372,63 +421,63 @@ fun MainScaffold(
                 }
             },
         ) {
-            // 页面栈已移到 Scaffold 之外（见下方 Row），内容槽不再承载任何页面。
+            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
         }
 
-        // (2) 页面栈：显式叠在 Scaffold 之上。Box 子节点按声明顺序绘制，Row 在 Scaffold 之后声明，
-        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
-        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (showChrome && isWide) {
-                NavigationRail(
-                    modifier = Modifier
-                        .padding(top = tabInsets.calculateTopPadding())
-                        .testTag(ShellTestTags.NAV_RAIL),
-                ) {
-                    ShellTab.entries.forEach { tab ->
-                        val selected = tab.route == chromeTab?.route
-                        NavigationRailItem(
-                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                            selected = selected,
-                            onClick = {
-                                if (chromeInteractive && !selected) navigateToTab(tab.route)
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) {
-                                        tab.selectedIcon
-                                    } else {
-                                        tab.unselectedIcon
-                                    },
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(text = stringResource(tab.labelRes)) },
-                        )
-                    }
+        if (shellChrome && isWide) {
+            NavigationRail(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = tabInsets.calculateTopPadding())
+                    .testTag(ShellTestTags.NAV_RAIL)
+                    .onSizeChanged { startInset = with(density) { it.width.toDp() } },
+            ) {
+                ShellTab.entries.forEach { tab ->
+                    val selected = tab.route == chromeTab?.route
+                    NavigationRailItem(
+                        modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                        selected = selected,
+                        onClick = {
+                            if (chromeInteractive && !selected) navigateToTab(tab.route)
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = if (selected) {
+                                    tab.selectedIcon
+                                } else {
+                                    tab.unselectedIcon
+                                },
+                                contentDescription = null,
+                            )
+                        },
+                        label = { Text(text = stringResource(tab.labelRes)) },
+                    )
                 }
             }
-            Box(
-                // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
-                // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
-                // 两条「有栏时」的内边距留给下层真实的顶栏 / 底栏。
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .testTag(ShellTestTags.CONTENT),
+        }
+
+        // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
+        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
+        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
+        Box(
+            // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+            // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+            // 顶栏 / 底栏 / 侧栏的内边距留给下层真实的壳层栏。
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(ShellTestTags.CONTENT),
+        ) {
+            CompositionLocalProvider(
+                LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                LocalTabCurrentRoute provides currentRoute,
+                LocalShellTabInsets provides tabInsets,
+                // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
+                // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
+                // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
+                // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
+                LocalContentColor provides MaterialTheme.colorScheme.onBackground,
             ) {
-                CompositionLocalProvider(
-                    LocalTabViewModelStoreOwner provides tabViewModelOwner,
-                    LocalTabCurrentRoute provides currentRoute,
-                    LocalShellTabInsets provides tabInsets,
-                    // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
-                    // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
-                    // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
-                    // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
-                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
-                ) {
-                    navHostContent(navController)
-                }
+                navHostContent(navController)
             }
         }
     }

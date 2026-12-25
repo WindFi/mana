@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.core.AnnounceModel
+import me.sunzheng.mana.core.WatchProgress
 import me.sunzheng.mana.core.net.ApiResponse
 import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.Status
@@ -28,6 +29,7 @@ import me.sunzheng.mana.core.net.v2.wrappers.AirWrapper
 import me.sunzheng.mana.home.FavoriteStatusRequest
 import me.sunzheng.mana.home.bangumi.Response
 import me.sunzheng.mana.home.bangumi.wrapper.BangumiDetailWrapper
+import me.sunzheng.mana.watchprogress.WatchProgressRemoteMerger
 import java.util.*
 import javax.inject.Inject
 import javax.inject.Named
@@ -202,6 +204,8 @@ class BangumiRepository {
 
     lateinit var watchProgressDao: WatchProgressDao
 
+    var watchProgressRemoteMerger: WatchProgressRemoteMerger? = null
+
     /**
      * 本地库读取调度器（首页新番 / 集列表 / 番剧+收藏 / 收藏切换）。
      *
@@ -282,32 +286,20 @@ class BangumiRepository {
                     )
                     favriouteDao.insert(model)
                 }
-                item.bangumiDetails.episodes.map {
-                    Gson().fromJson(
-                        Gson().toJson(it),
+                val gson = Gson()
+                item.bangumiDetails.episodes.forEach { episode ->
+                    val episodeEntity = gson.fromJson(
+                        gson.toJson(episode),
                         EpisodeEntity::class.java
-                    ) to it.watchProgress?.let {
-                        Gson().fromJson(
-                            Gson().toJson(it),
-                            WatchProgressEntity::class.java
-                        ) ?: null
-                    }
-                }.forEach {
-                    // TODO:  这里的代码需要优化一下
-//               ============================================这里需要优化========================================
-                    episodeDao.insert(it.first)
-                    var em = watchProgressDao.queryByEpisodeId(it.first.id, userName)?.let { old ->
-                        it.second?.apply {
-                            this.id = old.id
-                            this.userName = userName
-                        }
-                    } ?: it.second?.apply {
-                        this.userName = userName
-                    }
-                    em?.runCatching {
-                        watchProgressDao.insert(em)
-                    }
-//                    =================================================到这里为止====================================
+                    )
+                    episodeDao.insert(episodeEntity)
+                    mergeEpisodeWatchProgress(
+                        userName = userName,
+                        bangumiId = episodeEntity.bangumiId ?: id,
+                        episodeId = episodeEntity.id,
+                        rawWatchProgress = episode.watchProgress,
+                        gson = gson
+                    )
                 }
 
             }
@@ -323,6 +315,43 @@ class BangumiRepository {
             override fun createCall(): LiveData<ApiResponse<BangumiDetailWrapper>> =
                 apiService.queryBangumiDetail(id.toString())
         }.asLiveData()
+
+    /**
+     * Merges a single remote episode watch progress into local storage using raw Double
+     * precision for lastWatchTime (avoiding Float 131s rounding before LWW comparison).
+     * Always invoked per episode, including when [rawWatchProgress] is null.
+     */
+    internal fun mergeEpisodeWatchProgress(
+        userName: String,
+        bangumiId: UUID,
+        episodeId: UUID,
+        rawWatchProgress: WatchProgress?,
+        gson: Gson = Gson()
+    ) {
+        val remoteWatchTimeRaw: Double? = rawWatchProgress?.lastWatchTime
+        val remoteEntity: WatchProgressEntity? = rawWatchProgress?.let {
+            gson.fromJson(gson.toJson(it), WatchProgressEntity::class.java)
+        }
+        val merger = watchProgressRemoteMerger
+        if (merger != null) {
+            merger.mergeRemoteProgress(
+                userName = userName,
+                bangumiId = bangumiId,
+                episodeId = episodeId,
+                remoteEntity = remoteEntity,
+                remoteWatchTimeRaw = remoteWatchTimeRaw
+            )
+            return
+        }
+        val existing = watchProgressDao.queryByEpisodeId(episodeId, userName)
+        val fallback = remoteEntity?.apply {
+            this.id = existing?.id ?: this.id
+            this.userName = userName
+        }
+        if (fallback != null) {
+            runCatching { watchProgressDao.insert(fallback) }
+        }
+    }
 
     fun queryBangumiAndFavriote(id: UUID, userName: String) =
         liveData(loadFromDbDispatcher) { emit(favriouteDao.queryByBangumiId(id, userName)) }

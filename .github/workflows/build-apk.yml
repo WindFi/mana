@@ -76,12 +76,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
       
-      # 3. 安装 Gradle
+      # 3. 安装 Gradle（使用仓库自带的 ./gradlew 9.3.1）
       - name: Setup Gradle
         if: steps.guard.outputs.skip != 'true'
-        uses: gradle/gradle-build-action@v2
-        with:
-          gradle-version: '8.13'
+        uses: gradle/actions/setup-gradle@v4
+
+      # 3.5. 确保安装 Android SDK 37 与 Build Tools 37.0.0（AppFunctions 1.0.0 硬性要求）
+      - name: Install Android SDK 37
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          yes | sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
       
       # 4. 解码并配置签名密钥
       #    分支校验走 assembleDebug，本不需要签名；但 release signingConfig 在配置阶段就会
@@ -148,16 +152,13 @@ jobs:
       - name: Create gradle.properties
         if: steps.guard.outputs.skip != 'true'
         run: |
-          # 启用 AndroidX 支持（safeargs 插件必需）
+          # 启用 AndroidX 支持
           echo "android.useAndroidX=true" >> gradle.properties
-          echo "android.enableJetifier=true" >> gradle.properties
           # 配置 Gradle JVM 内存（解决 OutOfMemoryError）
           echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError" >> gradle.properties
           echo "org.gradle.daemon=true" >> gradle.properties
           echo "org.gradle.parallel=true" >> gradle.properties
           echo "org.gradle.caching=true" >> gradle.properties
-          # 配置 DEX 相关设置
-          echo "android.dx.maxWorkerCount=4" >> gradle.properties
           # 配置签名信息
           echo "keyAlias=${{ secrets.KEY_ALIAS_MANA }}" >> gradle.properties
           echo "keyPassword=${{ secrets.KEY_PASSWORD_MANA }}" >> gradle.properties
@@ -240,10 +241,10 @@ jobs:
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             echo "🧾 发布构建：${{ github.ref_name }}"
-            gradle assembleRelease --stacktrace
+            ./gradlew assembleRelease --stacktrace
           else
             echo "🧪 分支编译校验：assembleDebug（不发布、不改版本号、不回写）"
-            gradle assembleDebug --stacktrace
+            ./gradlew assembleDebug --stacktrace
           fi
       
       # 7. 上传构建产物（只有发布构建才有产物；分支校验不产出可用包）

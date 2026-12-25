@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui.download
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -19,6 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -38,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -52,6 +56,7 @@ import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.ui.DownloadManagerUiState
 import me.sunzheng.mana.download.ui.DownloadManagerViewModel
 import me.sunzheng.mana.download.ui.DownloadPathController
+import me.sunzheng.mana.download.ui.DownloadRecoveryFeedback
 import me.sunzheng.mana.ui.bangumi.DetailBackIcon
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.components.ManaStateViews
@@ -73,6 +78,8 @@ object DownloadManagerTestTags {
     const val MENU_PATH = "mana-download-menu-path"
     const val MENU_START_ALL = "mana-download-menu-start-all"
     const val MENU_PAUSE_ALL = "mana-download-menu-pause-all"
+    const val MENU_RECOVER_LOCAL = "mana-download-menu-recover-local"
+    const val EMPTY_RECOVER_ACTION = "mana-download-empty-recover-action"
 
     const val CONCURRENCY_DIALOG = "mana-download-concurrency-dialog"
     const val DELETE_DIALOG = "mana-download-delete-dialog"
@@ -95,7 +102,10 @@ fun DownloadManagerScreen(
     downloadPathGateway: DownloadPathGateway,
     onBack: () -> Unit,
     onPlay: (DownloadTaskRow) -> Unit,
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadPathController = rememberDownloadPathController(
         gateway = downloadPathGateway,
@@ -104,6 +114,64 @@ fun DownloadManagerScreen(
     val notificationPermissionRequester =
         DownloadPermissionUi.rememberNotificationPermissionRequester()
     DownloadPathDialogHost(controller = downloadPathController)
+
+    LaunchedEffect(state.recoveryFeedback) {
+        val feedback = state.recoveryFeedback ?: return@LaunchedEffect
+        when (feedback) {
+            is DownloadRecoveryFeedback.StorageUnavailable ->
+                downloadPathController.showRecoveryDialog(feedback.health)
+
+            is DownloadRecoveryFeedback.Success -> {
+                val message = when {
+                    feedback.failedCount > 0 &&
+                        feedback.recoveredCount == 0 &&
+                        feedback.skippedWithoutMetaCount == 0 ->
+                        resources.getString(
+                            R.string.download_recover_result_write_failed,
+                            feedback.failedCount,
+                        )
+
+                    feedback.failedCount > 0 ->
+                        resources.getString(
+                            R.string.download_recover_result_partial_failed,
+                            feedback.recoveredCount,
+                            feedback.failedCount,
+                        )
+
+                    feedback.recoveredCount > 0 && feedback.skippedWithoutMetaCount > 0 ->
+                        resources.getString(
+                            R.string.download_recover_result_partial,
+                            feedback.recoveredCount,
+                            feedback.skippedWithoutMetaCount,
+                        )
+
+                    feedback.recoveredCount > 0 ->
+                        resources.getString(
+                            R.string.download_recover_result_recovered,
+                            feedback.recoveredCount,
+                        )
+
+                    feedback.skippedWithoutMetaCount > 0 ->
+                        resources.getString(
+                            R.string.download_recover_result_skipped_only,
+                            feedback.skippedWithoutMetaCount,
+                        )
+
+                    else -> resources.getString(R.string.download_recover_result_none)
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+
+            is DownloadRecoveryFeedback.Failed -> {
+                val message = resources.getString(
+                    R.string.download_recover_result_failed,
+                    feedback.message.orEmpty(),
+                )
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+        viewModel.consumeRecoveryFeedback()
+    }
 
     // 回到前台重读偏好 / 重查存储 / 对账文件；与旧 Activity 的 onResume 语义一致。
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -136,6 +204,7 @@ fun DownloadManagerScreen(
         onToggle = ::toggleTask,
         onDelete = { row -> pendingDeleteId = row.episodeId.toString() },
         onPlay = onPlay,
+        onOpenDetail = onOpenDetail,
         onStorageAction = { health ->
             when (health) {
                 is StorageHealth.Invalid -> downloadPathController.showRecoveryDialog(health)
@@ -150,6 +219,7 @@ fun DownloadManagerScreen(
             }
         },
         onPauseAll = viewModel::pauseAll,
+        onRecoverClick = viewModel::recoverFromStorage,
     )
 
     if (showConcurrencyDialog) {
@@ -190,16 +260,23 @@ internal fun DownloadManagerContent(
     onToggle: (DownloadTaskRow) -> Unit = {},
     onDelete: (DownloadTaskRow) -> Unit = {},
     onPlay: (DownloadTaskRow) -> Unit = {},
+    onOpenDetail: (DownloadTaskRow) -> Unit = {},
     onStorageAction: (StorageHealth) -> Unit = {},
     onConcurrencyClick: () -> Unit = {},
     onPathClick: () -> Unit = {},
     onStartAll: () -> Unit = {},
     onPauseAll: () -> Unit = {},
+    onRecoverClick: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     Scaffold(
-        modifier = Modifier.testTag(DownloadManagerTestTags.CONTENT),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(DownloadManagerTestTags.CONTENT),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             ManaBrandTopAppBar(
                 title = stringResource(R.string.title_download_manager),
@@ -276,6 +353,27 @@ internal fun DownloadManagerContent(
                                     DownloadManagerTestTags.MENU_PAUSE_ALL
                                 ),
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (state.isRecovering) {
+                                                R.string.download_recovering
+                                            } else {
+                                                R.string.download_menu_recover_local
+                                            }
+                                        )
+                                    )
+                                },
+                                enabled = !state.isRecovering,
+                                onClick = {
+                                    menuExpanded = false
+                                    onRecoverClick()
+                                },
+                                modifier = Modifier.testTag(
+                                    DownloadManagerTestTags.MENU_RECOVER_LOCAL
+                                ),
+                            )
                         }
                     }
                 },
@@ -295,16 +393,40 @@ internal fun DownloadManagerContent(
                     // TC-115：下载管理首屏数据返回前与其它四个入口一致，用骨架屏而非空白列表。
                     ManaStateViews.Loading(rows = 4)
                 } else if (state.rows.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.download_empty),
-                        style = MaterialTheme.typography.bodyLargeEmphasized,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .testTag(DownloadManagerTestTags.EMPTY),
-                    )
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.download_empty),
+                            style = MaterialTheme.typography.bodyLargeEmphasized,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag(DownloadManagerTestTags.EMPTY),
+                        )
+                        OutlinedButton(
+                            onClick = onRecoverClick,
+                            enabled = !state.isRecovering,
+                            modifier = Modifier.testTag(
+                                DownloadManagerTestTags.EMPTY_RECOVER_ACTION
+                            ),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (state.isRecovering) {
+                                        R.string.download_recovering
+                                    } else {
+                                        R.string.download_empty_recover_action
+                                    }
+                                ),
+                            )
+                        }
+                    }
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag(DownloadManagerTestTags.TASK_LIST),
@@ -320,6 +442,7 @@ internal fun DownloadManagerContent(
                                 onToggle = onToggle,
                                 onDelete = onDelete,
                                 onPlay = onPlay,
+                                onOpenDetail = onOpenDetail,
                             )
                         }
                     }

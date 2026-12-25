@@ -21,6 +21,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.AppDatabase
+import me.sunzheng.mana.core.net.v2.database.BangumiEntity
+import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
 import me.sunzheng.mana.core.net.v2.database.VideoFileEntity
 import me.sunzheng.mana.download.config.DownloadPathConfig
 import me.sunzheng.mana.download.config.DownloadPreferences
@@ -34,6 +36,9 @@ import me.sunzheng.mana.download.net.DownloadUrlResolver
 import me.sunzheng.mana.download.net.HttpRangeDownloader
 import me.sunzheng.mana.download.service.EpisodeDownloadService
 import me.sunzheng.mana.download.storage.CompletedFileVerification
+import me.sunzheng.mana.download.storage.DownloadEpisodeMeta
+import me.sunzheng.mana.download.storage.DownloadRecoveryPolicy
+import me.sunzheng.mana.download.storage.DownloadRecoveryResult
 import me.sunzheng.mana.download.storage.DownloadSpacePolicy
 import me.sunzheng.mana.download.storage.DownloadStorageManager
 import me.sunzheng.mana.download.storage.DownloadTarget
@@ -44,9 +49,13 @@ import me.sunzheng.mana.download.storage.InsufficientStorageException
 import me.sunzheng.mana.download.storage.IsolatedDeletionHandle
 import me.sunzheng.mana.download.storage.PartReconcileAction
 import me.sunzheng.mana.download.storage.PartSnapshotResult
+import me.sunzheng.mana.download.storage.RecoveryAction
+import me.sunzheng.mana.download.storage.ScannedEpisodeEntry
+import me.sunzheng.mana.download.storage.ScannedMediaFile
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.storage.StorageIssueReason
 import me.sunzheng.mana.download.storage.StoragePermissionOrUnavailableException
+import me.sunzheng.mana.download.storage.StorageScanResult
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -157,6 +166,60 @@ class EpisodeDownloadManager @Inject constructor(
     private val jobs = DownloadJobRegistry()
     private val removingIds = mutableSetOf<UUID>()
     private val pendingReenqueue = mutableMapOf<UUID, EpisodeDownloadRequest>()
+
+    private val recoveryCoordinator: DownloadRecoveryCoordinator by lazy {
+        DownloadRecoveryCoordinator(
+            ioDispatcher = downloadIoDispatcher,
+            mutex = mutex,
+            isActiveOrRemoving = { episodeId -> jobs.isActive(episodeId) || episodeId in removingIds },
+            queryTask = { episodeId ->
+                safeDaoQuery("recoveryQueryTask", null) { downloadDao.queryByEpisodeId(episodeId) }
+            },
+            queryPreferredVideoFileIds = { episodeId -> collectPreferredVideoFileIds(episodeId) },
+            queryRoomMetaFallback = { episodeId -> loadRoomMetaFallback(episodeId) },
+            insertCompletedTask = { entity ->
+                safeDaoWrite("recoveryInsertCompleted") { downloadDao.insertOrReplace(entity) }
+            },
+            recoverFailedTask = { episodeId, existing, media, now ->
+                var committed = true
+                if (existing.videoFileId != media.videoFileId) {
+                    committed = safeDaoWrite("recoveryUpdateFailedSource") {
+                        downloadDao.updateSource(
+                            episodeId = episodeId,
+                            videoFileId = media.videoFileId,
+                            sourceUrl = existing.sourceUrl,
+                            tempFilePath = null,
+                            updatedAt = now
+                        )
+                    }
+                }
+                if (committed) {
+                    committed = safeDaoWrite("recoveryMarkFailedCompleted") {
+                        downloadDao.markCompletedWithStorage(
+                            episodeId = episodeId,
+                            status = DownloadStatus.COMPLETED.code,
+                            localFilePath = media.location,
+                            storageRootUri = media.storageRootUri,
+                            size = media.size,
+                            fileLastModified = media.lastModified,
+                            updatedAt = now
+                        )
+                    }
+                }
+                committed
+            },
+            scanEpisodes = { episodeIds, preferred ->
+                storageManager.scanCompletedMediaForEpisodes(episodeIds, preferred)
+            },
+            scanAll = { preferredProvider ->
+                storageManager.scanAllCompletedMediaInCurrentStorage(preferredProvider)
+            },
+            writeMetaSidecar = { meta, storageRootUri ->
+                storageManager.writeEpisodeMetaSidecar(meta, storageRootUri)
+            },
+            clock = { System.currentTimeMillis() }
+        )
+    }
 
     @Volatile
     private var initialized = false
@@ -270,6 +333,15 @@ class EpisodeDownloadManager @Inject constructor(
                 storageManager.commitCustomSafPath(validated)
             }
         }
+        scope.launch {
+            try {
+                recoverAllDownloadedFromCurrentStorage()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "auto recovery after custom SAF path selection failed", e)
+            }
+        }
         return Result.success(newConfig)
     }
 
@@ -351,6 +423,53 @@ class EpisodeDownloadManager @Inject constructor(
             reconcileTasks(tasks)
         }
     }
+
+    // ------------------------------------------------------------------ 离线目录恢复 (OQ-1A / OQ-1B)
+
+    /**
+     * 路径 A (OQ-1A): 后台扫描当前有效目录下该番剧命中的已完成本地视频,
+     * 幂等恢复为 `COMPLETED` 并尽力补写 `.mana-meta.json`.
+     */
+    fun discoverDownloadedEpisodesAsync(bangumi: BangumiEntity, episodes: List<EpisodeEntity>) {
+        if (episodes.isEmpty()) return
+        scope.launch {
+            try {
+                discoverDownloadedEpisodes(bangumi, episodes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "discoverDownloadedEpisodesAsync failed bangumiId=${bangumi.id}", e)
+            }
+        }
+    }
+
+    suspend fun discoverDownloadedEpisodes(
+        bangumi: BangumiEntity,
+        episodes: List<EpisodeEntity>
+    ): Int = withContext(downloadIoDispatcher) {
+        ensureInitialized()
+        recoveryCoordinator.discoverForBangumi(
+            bangumi = bangumi,
+            episodes = episodes
+        )
+    }
+
+    /**
+     * 路径 B (OQ-1B): 全量扫描当前有效目录下所有 UUID 子目录, 优先读取 `.mana-meta.json`,
+     * 缺失时回落本地 Room 缓存; 仍缺元数据时计入 `skippedWithoutMetaCount`, 绝不写脏行.
+     */
+    suspend fun recoverAllDownloadedFromCurrentStorage(): DownloadRecoveryResult =
+        withContext(downloadIoDispatcher) {
+            ensureInitialized()
+            try {
+                recoveryCoordinator.recoverAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "recoverAllDownloadedFromCurrentStorage failed", e)
+                DownloadRecoveryResult.Failed(e.message)
+            }
+        }
 
     /**
      * 播放器起播前发现本地视频文件已被外部删除/修改时调用:
@@ -575,10 +694,43 @@ class EpisodeDownloadManager @Inject constructor(
 
     // ------------------------------------------------------------------ 对外任务调度操作
 
-    /** 详情页 / 管理页统一入口: 未开始 -> 入队; 排队/下载中 -> 暂停; 暂停/失败 -> 继续. */
+    /** 详情页 / 管理页统一入口: 未开始 -> (先查盘防重下, 否则)入队; 排队/下载中 -> 暂停; 暂停/失败 -> 继续. */
     fun enqueueOrToggle(request: EpisodeDownloadRequest) {
         scope.launch {
             ensureInitialized()
+            val shouldProbeExisting = mutex.withLock {
+                if (request.episodeId in removingIds) {
+                    pendingReenqueue[request.episodeId] = request
+                    return@launch
+                }
+                val existing = safeDaoQuery("enqueueOrTogglePreQuery", null) {
+                    downloadDao.queryByEpisodeId(request.episodeId)
+                }
+                DownloadTransitions.actionForStatus(
+                    existing?.status ?: DownloadStatus.NOT_STARTED.code
+                ) == DownloadAction.ENQUEUE
+            }
+
+            // 锁外探测当前目录是否已存在完整视频文件, 命中则直接转正 COMPLETED 避免重复拉流.
+            val existingMedia = if (shouldProbeExisting) {
+                val preferred = collectPreferredVideoFileIds(request.episodeId, request.videoFileId)
+                val scanResult = try {
+                    storageManager.scanCompletedMediaForEpisodes(
+                        episodeIds = setOf(request.episodeId),
+                        preferredVideoFileIds = mapOf(request.episodeId to preferred)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "enqueueOrToggle scan failed episodeId=${request.episodeId}", e)
+                    null
+                }
+                (scanResult as? StorageScanResult.Ready)?.data?.get(request.episodeId)
+            } else {
+                null
+            }
+
+            var metaToBackfill: Pair<DownloadEpisodeMeta, String?>? = null
             mutex.withLock {
                 if (request.episodeId in removingIds) {
                     pendingReenqueue[request.episodeId] = request
@@ -589,14 +741,53 @@ class EpisodeDownloadManager @Inject constructor(
                 }
                 when (DownloadTransitions.actionForStatus(existing?.status ?: DownloadStatus.NOT_STARTED.code)) {
                     DownloadAction.ENQUEUE -> {
-                        enqueueNewTaskLocked(request)
-                        rebalanceLocked()
+                        if (existingMedia != null) {
+                            val now = System.currentTimeMillis()
+                            val adopted = DownloadTaskEntity(
+                                episodeId = request.episodeId,
+                                bangumiId = request.bangumiId,
+                                videoFileId = existingMedia.videoFileId,
+                                bangumiName = request.bangumiName,
+                                bangumiNameCn = request.bangumiNameCn,
+                                episodeNo = request.episodeNo,
+                                episodeName = request.episodeName,
+                                episodeNameCn = request.episodeNameCn,
+                                coverUrl = request.coverUrl,
+                                sourceUrl = request.sourceUrl,
+                                localFilePath = existingMedia.location,
+                                tempFilePath = null,
+                                downloadedBytes = existingMedia.size,
+                                totalBytes = existingMedia.size,
+                                status = DownloadStatus.COMPLETED.code,
+                                errorMessage = null,
+                                createdAt = now,
+                                updatedAt = now,
+                                storageRootUri = existingMedia.storageRootUri,
+                                fileLastModified = existingMedia.lastModified
+                            )
+                            val inserted = safeDaoWrite("enqueueAdoptCompleted") {
+                                downloadDao.insertOrReplace(adopted)
+                            }
+                            if (inserted) {
+                                metaToBackfill = buildMetaFromTask(
+                                    task = adopted,
+                                    fileName = existingMedia.displayName,
+                                    completedAt = now
+                                ) to existingMedia.storageRootUri
+                            }
+                        } else {
+                            enqueueNewTaskLocked(request)
+                            rebalanceLocked()
+                        }
                     }
 
                     DownloadAction.PAUSE -> pauseLocked(request.episodeId)
                     DownloadAction.RESUME -> resumeLocked(request.episodeId)
                     DownloadAction.NONE -> Unit
                 }
+            }
+            metaToBackfill?.let { (meta, rootUri) ->
+                storageManager.writeEpisodeMetaSidecar(meta, rootUri)
             }
         }
     }
@@ -953,7 +1144,8 @@ class EpisodeDownloadManager @Inject constructor(
                 }
             )
 
-            safeDaoWrite("markCompletedWithStorage") {
+            val completedAt = System.currentTimeMillis()
+            val completedCommitted = safeDaoWrite("markCompletedWithStorage") {
                 downloadDao.markCompletedWithStorage(
                     episodeId = episodeId,
                     status = DownloadStatus.COMPLETED.code,
@@ -961,8 +1153,30 @@ class EpisodeDownloadManager @Inject constructor(
                     storageRootUri = prepared.target.storageRootUri,
                     size = completed.size,
                     fileLastModified = completed.lastModified,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = completedAt
                 )
+            }
+            if (completedCommitted) {
+                val sidecarFileName = prepared.finalDisplayName.ifBlank {
+                    completed.finalLocation.substringAfterLast('/')
+                }
+                val sidecarMeta = DownloadEpisodeMeta(
+                    schemaVersion = DownloadRecoveryPolicy.META_SCHEMA_VERSION,
+                    episodeId = task.episodeId.toString(),
+                    bangumiId = task.bangumiId.toString(),
+                    videoFileId = videoFile.id.toString(),
+                    bangumiName = task.bangumiName,
+                    bangumiNameCn = task.bangumiNameCn,
+                    episodeNo = task.episodeNo,
+                    episodeName = task.episodeName,
+                    episodeNameCn = task.episodeNameCn,
+                    coverUrl = task.coverUrl,
+                    sourceUrl = videoFile.url ?: videoFile.downloadUrl ?: task.sourceUrl,
+                    fileName = sidecarFileName,
+                    fileSize = completed.size,
+                    completedAt = completedAt
+                )
+                storageManager.writeEpisodeMetaSidecar(sidecarMeta, prepared.target.storageRootUri)
             }
             Log.i(TAG, "task completed episodeId=$episodeId size=${completed.size}")
         } catch (e: CancellationException) {
@@ -1251,5 +1465,326 @@ class EpisodeDownloadManager @Inject constructor(
         }
     }
 
+    private fun collectPreferredVideoFileIds(
+        episodeId: UUID,
+        extraVideoFileId: UUID? = null
+    ): Set<UUID> = buildSet {
+        extraVideoFileId?.let(::add)
+        safeDaoQuery("recoveryPreferredTask", null) {
+            downloadDao.queryByEpisodeId(episodeId)?.videoFileId
+        }?.let(::add)
+        safeDaoQuery("recoveryPreferredVideoFiles", emptyList()) {
+            database.videoFileDao().queryByEpisodeId(episodeId).orEmpty()
+        }.forEach { add(it.id) }
+    }
+
+    private fun loadRoomMetaFallback(episodeId: UUID): DownloadEpisodeMeta? {
+        val episode = safeDaoQuery("recoveryFallbackEpisode", null) {
+            database.episodeDao().queryById(episodeId)
+        } ?: return null
+        val bangumiId = episode.bangumiId ?: return null
+        val bangumi = safeDaoQuery("recoveryFallbackBangumi", null) {
+            runCatching { database.bangumiDao().queryById(bangumiId) }.getOrNull()
+        } ?: return null
+        return DownloadEpisodeMeta(
+            schemaVersion = DownloadRecoveryPolicy.META_SCHEMA_VERSION,
+            episodeId = episode.id.toString(),
+            bangumiId = bangumi.id.toString(),
+            bangumiName = bangumi.name,
+            bangumiNameCn = bangumi.nameCn,
+            episodeNo = episode.episodeNo,
+            episodeName = episode.name,
+            episodeNameCn = episode.nameCn,
+            coverUrl = episode.thumbnailImage?.url ?: bangumi.coverImage?.url ?: bangumi.cover
+        )
+    }
+
     private class InvalidHostException : IllegalStateException("invalid host")
+}
+
+internal fun buildMetaFromTask(
+    task: DownloadTaskEntity,
+    fileName: String,
+    completedAt: Long
+): DownloadEpisodeMeta = DownloadEpisodeMeta(
+    schemaVersion = DownloadRecoveryPolicy.META_SCHEMA_VERSION,
+    episodeId = task.episodeId.toString(),
+    bangumiId = task.bangumiId.toString(),
+    videoFileId = task.videoFileId?.toString(),
+    bangumiName = task.bangumiName,
+    bangumiNameCn = task.bangumiNameCn,
+    episodeNo = task.episodeNo,
+    episodeName = task.episodeName,
+    episodeNameCn = task.episodeNameCn,
+    coverUrl = task.coverUrl,
+    sourceUrl = task.sourceUrl,
+    fileName = fileName,
+    fileSize = task.totalBytes.coerceAtLeast(0L),
+    completedAt = completedAt
+)
+
+/**
+ * Pure-Kotlin recovery orchestrator executing the lock-outside-scan + lock-inside-recheck
+ * contract (architecture section 3.1.4). Separated internally so JVM tests exercise the exact
+ * production recovery logic without Android framework stubs.
+ */
+internal class DownloadRecoveryCoordinator(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val mutex: Mutex,
+    private val isActiveOrRemoving: (UUID) -> Boolean,
+    private val queryTask: (UUID) -> DownloadTaskEntity?,
+    private val queryPreferredVideoFileIds: (UUID) -> Set<UUID>,
+    private val queryRoomMetaFallback: (UUID) -> DownloadEpisodeMeta?,
+    private val insertCompletedTask: (DownloadTaskEntity) -> Boolean,
+    private val recoverFailedTask: (UUID, DownloadTaskEntity, ScannedMediaFile, Long) -> Boolean,
+    private val scanEpisodes: suspend (Set<UUID>, Map<UUID, Set<UUID>>) -> StorageScanResult<Map<UUID, ScannedMediaFile>>,
+    private val scanAll: suspend ((UUID) -> Set<UUID>) -> StorageScanResult<List<ScannedEpisodeEntry>>,
+    private val writeMetaSidecar: suspend (DownloadEpisodeMeta, String?) -> Boolean,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+
+    suspend fun discoverForBangumi(
+        bangumi: BangumiEntity,
+        episodes: List<EpisodeEntity>
+    ): Int = withContext(ioDispatcher) {
+        if (episodes.isEmpty()) return@withContext 0
+        val episodeById = episodes.associateBy { it.id }
+        val candidateIds = mutableSetOf<UUID>()
+        val preferredIds = mutableMapOf<UUID, Set<UUID>>()
+
+        mutex.withLock {
+            episodes.forEach { episode ->
+                val existing = queryTask(episode.id)
+                val action = DownloadRecoveryPolicy.decideRecoveryAction(
+                    existingStatusCode = existing?.status,
+                    isActiveOrRemoving = isActiveOrRemoving(episode.id)
+                )
+                if (action != RecoveryAction.KEEP_EXISTING) {
+                    candidateIds.add(episode.id)
+                    val ids = queryPreferredVideoFileIds(episode.id)
+                    if (ids.isNotEmpty()) {
+                        preferredIds[episode.id] = ids
+                    }
+                }
+            }
+        }
+        if (candidateIds.isEmpty()) return@withContext 0
+
+        val scanResult = scanEpisodes(candidateIds, preferredIds)
+        val scannedMap = when (scanResult) {
+            is StorageScanResult.Unavailable -> return@withContext 0
+            is StorageScanResult.Ready -> scanResult.data
+        }
+        if (scannedMap.isEmpty()) return@withContext 0
+
+        var recoveredCount = 0
+        val sidecarsToWrite = mutableListOf<Pair<DownloadEpisodeMeta, String?>>()
+
+        mutex.withLock {
+            val now = clock()
+            scannedMap.forEach { (episodeId, media) ->
+                val episode = episodeById[episodeId] ?: return@forEach
+                val existing = queryTask(episodeId)
+                when (
+                    DownloadRecoveryPolicy.decideRecoveryAction(
+                        existingStatusCode = existing?.status,
+                        isActiveOrRemoving = isActiveOrRemoving(episodeId)
+                    )
+                ) {
+                    RecoveryAction.ADOPT_AS_COMPLETED -> {
+                        val request = EpisodeDownloadRequest.from(episode, bangumi)
+                        val adopted = DownloadTaskEntity(
+                            episodeId = episodeId,
+                            bangumiId = bangumi.id,
+                            videoFileId = media.videoFileId,
+                            bangumiName = request.bangumiName,
+                            bangumiNameCn = request.bangumiNameCn,
+                            episodeNo = request.episodeNo,
+                            episodeName = request.episodeName,
+                            episodeNameCn = request.episodeNameCn,
+                            coverUrl = request.coverUrl,
+                            sourceUrl = request.sourceUrl,
+                            localFilePath = media.location,
+                            tempFilePath = null,
+                            downloadedBytes = media.size,
+                            totalBytes = media.size,
+                            status = DownloadStatus.COMPLETED.code,
+                            errorMessage = null,
+                            createdAt = now,
+                            updatedAt = now,
+                            storageRootUri = media.storageRootUri,
+                            fileLastModified = media.lastModified
+                        )
+                        if (insertCompletedTask(adopted)) {
+                            recoveredCount += 1
+                            sidecarsToWrite.add(
+                                buildMetaFromTask(adopted, media.displayName, now) to media.storageRootUri
+                            )
+                        }
+                    }
+
+                    RecoveryAction.RECOVER_FAILED_TO_COMPLETED -> {
+                        if (existing != null && recoverFailedTask(episodeId, existing, media, now)) {
+                            recoveredCount += 1
+                            val updatedTask = existing.copy(
+                                videoFileId = media.videoFileId,
+                                localFilePath = media.location,
+                                storageRootUri = media.storageRootUri,
+                                downloadedBytes = media.size,
+                                totalBytes = media.size,
+                                fileLastModified = media.lastModified,
+                                status = DownloadStatus.COMPLETED.code,
+                                errorMessage = null,
+                                updatedAt = now
+                            )
+                            sidecarsToWrite.add(
+                                buildMetaFromTask(updatedTask, media.displayName, now) to media.storageRootUri
+                            )
+                        }
+                    }
+
+                    RecoveryAction.KEEP_EXISTING -> Unit
+                }
+            }
+        }
+
+        // Best-effort sidecar backfill strictly outside mutex.
+        sidecarsToWrite.forEach { (meta, rootUri) ->
+            writeMetaSidecar(meta, rootUri)
+        }
+        recoveredCount
+    }
+
+    suspend fun recoverAll(): DownloadRecoveryResult = withContext(ioDispatcher) {
+        val scanResult = scanAll(queryPreferredVideoFileIds)
+        val entries = when (scanResult) {
+            is StorageScanResult.Unavailable -> {
+                return@withContext DownloadRecoveryResult.StorageUnavailable(scanResult.health)
+            }
+            is StorageScanResult.Ready -> scanResult.data
+        }
+        if (entries.isEmpty()) {
+            return@withContext DownloadRecoveryResult.Success(
+                recoveredCount = 0,
+                alreadyPresentCount = 0,
+                skippedWithoutMetaCount = 0,
+                failedCount = 0
+            )
+        }
+
+        // Pre-resolve Room cache fallbacks outside mutex for entries without valid sidecar.
+        val fallbackByEpisode = mutableMapOf<UUID, DownloadEpisodeMeta>()
+        entries.forEach { entry ->
+            if (entry.meta == null) {
+                queryRoomMetaFallback(entry.episodeId)?.let { meta ->
+                    fallbackByEpisode[entry.episodeId] = meta
+                }
+            }
+        }
+
+        var recoveredCount = 0
+        var alreadyPresentCount = 0
+        var skippedWithoutMetaCount = 0
+        var failedCount = 0
+        val sidecarsToWrite = mutableListOf<Pair<DownloadEpisodeMeta, String?>>()
+
+        mutex.withLock {
+            val now = clock()
+            entries.forEach { entry ->
+                val episodeId = entry.episodeId
+                val media = entry.media
+                val existing = queryTask(episodeId)
+                when (
+                    DownloadRecoveryPolicy.decideRecoveryAction(
+                        existingStatusCode = existing?.status,
+                        isActiveOrRemoving = isActiveOrRemoving(episodeId)
+                    )
+                ) {
+                    RecoveryAction.KEEP_EXISTING -> {
+                        alreadyPresentCount += 1
+                    }
+
+                    RecoveryAction.RECOVER_FAILED_TO_COMPLETED -> {
+                        if (existing == null) {
+                            failedCount += 1
+                        } else if (recoverFailedTask(episodeId, existing, media, now)) {
+                            recoveredCount += 1
+                            if (entry.meta == null) {
+                                val updatedTask = existing.copy(
+                                    videoFileId = media.videoFileId,
+                                    localFilePath = media.location,
+                                    storageRootUri = media.storageRootUri,
+                                    downloadedBytes = media.size,
+                                    totalBytes = media.size,
+                                    fileLastModified = media.lastModified,
+                                    status = DownloadStatus.COMPLETED.code,
+                                    errorMessage = null,
+                                    updatedAt = now
+                                )
+                                sidecarsToWrite.add(
+                                    buildMetaFromTask(updatedTask, media.displayName, now) to media.storageRootUri
+                                )
+                            }
+                        } else {
+                            failedCount += 1
+                        }
+                    }
+
+                    RecoveryAction.ADOPT_AS_COMPLETED -> {
+                        val meta = entry.meta ?: fallbackByEpisode[episodeId]
+                        val bangumiId = meta?.bangumiId?.let {
+                            DownloadRecoveryPolicy.parseCanonicalUuid(it)
+                        }
+                        if (meta == null || bangumiId == null) {
+                            skippedWithoutMetaCount += 1
+                        } else {
+                            val adopted = DownloadTaskEntity(
+                                episodeId = episodeId,
+                                bangumiId = bangumiId,
+                                videoFileId = media.videoFileId,
+                                bangumiName = meta.bangumiName,
+                                bangumiNameCn = meta.bangumiNameCn,
+                                episodeNo = meta.episodeNo,
+                                episodeName = meta.episodeName,
+                                episodeNameCn = meta.episodeNameCn,
+                                coverUrl = meta.coverUrl,
+                                sourceUrl = meta.sourceUrl,
+                                localFilePath = media.location,
+                                tempFilePath = null,
+                                downloadedBytes = media.size,
+                                totalBytes = media.size,
+                                status = DownloadStatus.COMPLETED.code,
+                                errorMessage = null,
+                                createdAt = meta.completedAt.takeIf { it > 0L } ?: now,
+                                updatedAt = now,
+                                storageRootUri = media.storageRootUri,
+                                fileLastModified = media.lastModified
+                            )
+                            if (insertCompletedTask(adopted)) {
+                                recoveredCount += 1
+                                if (entry.meta == null) {
+                                    sidecarsToWrite.add(
+                                        buildMetaFromTask(adopted, media.displayName, now) to media.storageRootUri
+                                    )
+                                }
+                            } else {
+                                failedCount += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Best-effort sidecar backfill strictly outside mutex.
+        sidecarsToWrite.forEach { (meta, rootUri) ->
+            writeMetaSidecar(meta, rootUri)
+        }
+        DownloadRecoveryResult.Success(
+            recoveredCount = recoveredCount,
+            alreadyPresentCount = alreadyPresentCount,
+            skippedWithoutMetaCount = skippedWithoutMetaCount,
+            failedCount = failedCount
+        )
+    }
 }

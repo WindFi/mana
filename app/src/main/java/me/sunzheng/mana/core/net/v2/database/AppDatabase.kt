@@ -8,6 +8,8 @@ import com.google.gson.Gson
 import me.sunzheng.mana.core.CoverImage
 import me.sunzheng.mana.download.db.DownloadDao
 import me.sunzheng.mana.download.db.DownloadTaskEntity
+import me.sunzheng.mana.watchprogress.db.PendingWatchProgressDao
+import me.sunzheng.mana.watchprogress.db.PendingWatchProgressEntity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.UUID
@@ -23,8 +25,9 @@ import java.util.UUID
         DownloadTaskEntity::class,
         BangumiFtsEntity::class,
         BangumiSearchMetaEntity::class,
+        PendingWatchProgressEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(UUIDTypeConvert::class, CovertImageConvert::class)
@@ -37,6 +40,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun videoFileDao(): VideoFileDao
     abstract fun downloadDao(): DownloadDao
     abstract fun bangumiFtsDao(): BangumiFtsDao
+    abstract fun pendingWatchProgressDao(): PendingWatchProgressDao
 }
 
 

@@ -2,10 +2,15 @@ package me.sunzheng.mana.ui.profile
 
 import android.os.Build
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -15,6 +20,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
@@ -144,5 +150,51 @@ class ProfileScreenTest {
             .performClick()
         composeRule.waitForIdle()
         assertEquals(controller.options[1].mode, selectedMode)
+    }
+
+    // ---------------------------------------------------------------- 并发滑块触觉反馈
+
+    @Test
+    fun concurrencySliderTriggersSegmentTickHapticOnStepChange() {
+        val haptics = mutableListOf<HapticFeedbackType>()
+        val recorder = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                haptics += hapticFeedbackType
+            }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides recorder) {
+                ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                    ProfileContent(
+                        state = ProfileUiState(downloadConcurrency = 2),
+                    )
+                }
+            }
+        }
+
+        val sliderNode = composeRule.onNodeWithTag(ProfileTestTags.DOWNLOAD_CONCURRENCY_SLIDER)
+        sliderNode.performScrollTo()
+        sliderNode.performSemanticsAction(SemanticsActions.SetProgress) { setProgress ->
+            setProgress(3f)
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), haptics)
+
+        // Same discrete step (3.2f -> rounds to 3) must not fire another tick.
+        sliderNode.performSemanticsAction(SemanticsActions.SetProgress) { setProgress ->
+            setProgress(3.2f)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, haptics.size)
+
+        // Crossing to step 5 fires another SegmentTick.
+        sliderNode.performSemanticsAction(SemanticsActions.SetProgress) { setProgress ->
+            setProgress(5f)
+        }
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(HapticFeedbackType.SegmentTick, HapticFeedbackType.SegmentTick),
+            haptics,
+        )
     }
 }

@@ -367,6 +367,18 @@ class ProfileViewModelTest {
         assertEquals(ThemeMode.VALUE_LIGHT, themeStore.value)
     }
 
+    // ---------------------------------------------------------------- 并发滑块触觉反馈
+
+    @Test
+    fun `concurrency slider triggers haptic only when rounded step changes`() {
+        assertTrue(shouldTriggerConcurrencyHaptic(2f, 3f))
+        assertTrue(shouldTriggerConcurrencyHaptic(2.4f, 2.6f))
+        assertTrue(shouldTriggerConcurrencyHaptic(5f, 4f))
+        assertFalse(shouldTriggerConcurrencyHaptic(2f, 2f))
+        assertFalse(shouldTriggerConcurrencyHaptic(2.1f, 2.4f))
+        assertFalse(shouldTriggerConcurrencyHaptic(2.6f, 3.0f))
+    }
+
     // ---------------------------------------------------------------- 登出
 
     @Test

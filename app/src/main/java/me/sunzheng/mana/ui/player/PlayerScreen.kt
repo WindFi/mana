@@ -58,6 +58,7 @@ fun PlayerScreen(
     surfaceHost: PlayerSurfaceHost,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    keepScreenOn: Boolean = false,
 ) {
     // 拖动进度条时的本地值：避免 200ms 节流把手感拉回去。
     var draggedFraction by remember { mutableStateOf<Float?>(null) }
@@ -94,7 +95,7 @@ fun PlayerScreen(
             // 播放页是固定黑色画布（与迁移前 activity 主题一致），面板 / 控制条仍取主题角色。
             .background(MaterialTheme.colorScheme.scrim),
     ) {
-        PlayerSurface(host = surfaceHost)
+        PlayerSurface(host = surfaceHost, keepScreenOn = keepScreenOn)
 
         if (state.isBuffering) {
             PlayerBufferingIndicator()
@@ -188,12 +189,15 @@ fun PlayerScreen(
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(host: PlayerSurfaceHost) {
+private fun PlayerSurface(
+    host: PlayerSurfaceHost,
+    keepScreenOn: Boolean,
+) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 useController = false
-                keepScreenOn = true
+                this.keepScreenOn = keepScreenOn
                 setBackgroundColor(AndroidColor.BLACK)
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -206,7 +210,11 @@ private fun PlayerSurface(host: PlayerSurfaceHost) {
                 host.onSurfaceAttached(view)
             }
         },
+        update = { view ->
+            view.keepScreenOn = keepScreenOn
+        },
         onRelease = { view ->
+            view.keepScreenOn = false
             host.onSurfaceReleased(view)
         },
         modifier = Modifier.fillMaxSize(),

@@ -11,6 +11,7 @@ import me.sunzheng.mana.core.net.v2.database.AppDatabase
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.core.net.v2.database.BangumiFtsEntity
 import me.sunzheng.mana.core.net.v2.database.BangumiSearchMetaEntity
+import me.sunzheng.mana.core.net.v2.di.MIGRATION_10_11
 import me.sunzheng.mana.core.net.v2.di.MIGRATION_9_10
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.home.search.domain.SearchTokenizer
@@ -23,8 +24,8 @@ import org.junit.runner.RunWith
 import java.util.UUID
 
 /**
- * MANA-25 / T2: Room v9 -> v10 迁移(`MIGRATION_9_10`), 既有 7 表零丢失,
- * 外键子行安全 Upsert 与 FTS4 原子更新无重复行仪器测试.
+ * MANA-25 / T2: Room v9 -> v10(`MIGRATION_9_10`, MANA-90) -> v11(`MIGRATION_10_11`, MANA-25) 迁移,
+ * 既有 7 表零丢失, 外键子行安全 Upsert 与 FTS4 原子更新无重复行仪器测试.
  */
 @RunWith(AndroidJUnit4::class)
 class SearchDatabaseMigrationTest {
@@ -105,13 +106,13 @@ class SearchDatabaseMigrationTest {
         )
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V9)
-            .addMigrations(MIGRATION_9_10)
+            .addMigrations(MIGRATION_9_10, MIGRATION_10_11)
             .allowMainThreadQueries()
             .build()
 
         try {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(10, sqlite.version)
+            assertEquals(11, sqlite.version)
 
             // 1. 既有 7 张表零丢失
             assertEquals(
@@ -143,7 +144,11 @@ class SearchDatabaseMigrationTest {
                 queryString(sqlite, "SELECT localFilePath FROM download_task WHERE episodeId = '$episodeId'")
             )
 
-            // 2. 新建派生表与索引就绪
+            // 2. 新建派生表与索引就绪(含 MANA-90 v10 表与 MANA-25 v11 表)
+            assertEquals(
+                "1",
+                queryString(sqlite, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_watch_progress'")
+            )
             assertEquals(
                 "1",
                 queryString(sqlite, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'bangumi_fts'")

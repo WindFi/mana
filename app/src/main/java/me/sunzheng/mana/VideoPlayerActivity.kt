@@ -17,11 +17,16 @@ import android.support.v4.media.MediaDescriptionCompat
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
@@ -94,12 +99,15 @@ import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager.Global
 import me.sunzheng.mana.videoplayer.GestureActionListener
 import me.sunzheng.mana.videoplayer.GestureHandler
+import me.sunzheng.mana.videoplayer.ImmersiveSystemBarsPolicy
+import me.sunzheng.mana.videoplayer.ImmersiveSystemBarsStrategy
 import me.sunzheng.mana.videoplayer.MediaDescriptionAdapter2
 import me.sunzheng.mana.videoplayer.MediaSessionManager
 import me.sunzheng.mana.videoplayer.NodeAdapter
 import me.sunzheng.mana.videoplayer.NodeItem
 import me.sunzheng.mana.videoplayer.PlaybackRoutingManager
 import me.sunzheng.mana.videoplayer.PlaybackStateManager
+import me.sunzheng.mana.videoplayer.PlayerKeepScreenOnPolicy
 import me.sunzheng.mana.videoplayer.StallDetector
 import me.sunzheng.mana.videoplayer.VideoPlaybackService
 import me.sunzheng.mana.videoplayer.VideoPlayerConfig
@@ -107,6 +115,7 @@ import me.sunzheng.mana.videoplayer.VideoPlayerVideoModel
 import me.sunzheng.mana.videoplayer.floating.AndroidOverlayPermissionHelper
 import me.sunzheng.mana.videoplayer.floating.AppBackgroundTracker
 import me.sunzheng.mana.videoplayer.floating.DefaultFloatingWindowPreferences
+import me.sunzheng.mana.videoplayer.floating.FloatingWindowConfig
 import me.sunzheng.mana.videoplayer.floating.FloatingWindowPreferences
 import me.sunzheng.mana.videoplayer.floating.OverlayPermissionChecker
 import me.sunzheng.mana.videoplayer.floating.PlaybackSessionSnapshot
@@ -210,6 +219,19 @@ class VideoPlayerActivity @Inject constructor() :
 
     /** Compose 提供的视频表面；只在 [onSurfaceAttached] 之后非空。 */
     private var playerView: PlayerView? = null
+
+    /** Tracks whether the host Activity is between onStart and onStop for window wake flags. */
+    private var isHostStarted = false
+
+    /** Mirrors the resolved keep-screen-on state for [PlayerRoute] / `PlayerView`. */
+    private var keepScreenOnState by mutableStateOf(false)
+
+    /** Stored so [onDestroy] can unregister it from `window.decorView` on API 24-29. */
+    @Suppress("DEPRECATION")
+    private var legacySystemUiVisibilityListener: View.OnSystemUiVisibilityChangeListener? = null
+
+    /** Deferred reapplication task posted to `window.decorView`; cancelled in [onDestroy]. */
+    private val reapplyImmersiveRunnable = Runnable { applyImmersiveSystemBarsIfActive() }
 
     /** 选集数据源：保留既有 `MediaDescriptionAdapter2` 的排序 / 去重语义，不再渲染 ListView。 */
     private var episodeAdapter: MediaDescriptionAdapter2? = null
@@ -437,13 +459,15 @@ class VideoPlayerActivity @Inject constructor() :
         if (Build.VERSION.SDK_INT >= 26 && resources.configuration.isScreenWideColorGamut) {
             window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         playerViewModel.actions = this
         setContent {
-            ManaTheme(controller = themeModeController) {
+            ManaTheme(controller = themeModeController, applySystemBars = false) {
                 PlayerRoute(
                     viewModel = playerViewModel,
                     surfaceHost = this@VideoPlayerActivity,
                     onBack = { onBackPressedDispatcher.onBackPressed() },
+                    keepScreenOn = keepScreenOnState,
                 )
             }
         }
@@ -458,12 +482,61 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        val isRestoreFromFloating =
+            intent.getBooleanExtra(FloatingWindowConfig.EXTRA_RESTORE_FROM_FLOATING, false)
+        val incomingBangumiId = intent.getStringExtra(KEY_BANGUMI_ID_STR)
+        val incomingEpisodeId = intent.getStringExtra(KEY_EPISODE_ID_STR)
+        val currentBangumiId = viewModel.bangumiId.ifBlank {
+            this.intent?.getStringExtra(KEY_BANGUMI_ID_STR)
+        }
+        val currentEpisodeIdStr = currentEpisodeId()?.toString()
+            ?: this.intent?.getStringExtra(KEY_EPISODE_ID_STR)
+        val matchedIndex = episodeAdapter?.list?.indexOfFirst { desc ->
+            episodeIdOf(desc)?.toString().equals(incomingEpisodeId, ignoreCase = true)
+        }?.takeIf { it >= 0 }
+        when (
+            val action = resolvePlayerNewIntentAction(
+                isRestoreFromFloating = isRestoreFromFloating,
+                currentBangumiId = currentBangumiId,
+                currentEpisodeId = currentEpisodeIdStr,
+                incomingBangumiId = incomingBangumiId,
+                incomingEpisodeId = incomingEpisodeId,
+                matchedEpisodeIndex = matchedIndex,
+            )
+        ) {
+            PlayerNewIntentAction.Ignore -> {
+                setIntent(intent)
+                reapplyImmersiveSystemBars()
+                updateKeepScreenOn()
+            }
+
+            is PlayerNewIntentAction.SwitchEpisodeInPlace -> {
+                setIntent(intent)
+                playEpisode(action.index)
+                reapplyImmersiveSystemBars()
+                updateKeepScreenOn()
+            }
+
+            PlayerNewIntentAction.RecreateWithNewIntent -> {
+                setIntent(intent)
+                recreate()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         loadConfig()
+        reapplyImmersiveSystemBars()
+        updateKeepScreenOn()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            reapplyImmersiveSystemBars()
+            updateKeepScreenOn()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -478,6 +551,8 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun onStart() {
         super.onStart()
+        isHostStarted = true
+        updateKeepScreenOn()
         // 与迁移前一致：回到前台时若 surface 没有挂 controller 则重挂（小窗回正的关键点）。
         mediaController?.let { controller ->
             playerView?.let { view ->
@@ -490,6 +565,8 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     override fun onStop() {
+        isHostStarted = false
+        updateKeepScreenOn()
         captureLastKnownPlaybackState()
         // 顺序与迁移前 Activity.onStop → Fragment.onHostPreStop 完全一致：先释放 surface，再落进度 / 暂停。
         onHostPreStop(
@@ -513,6 +590,9 @@ class VideoPlayerActivity @Inject constructor() :
     }
 
     override fun onDestroy() {
+        isHostStarted = false
+        updateKeepScreenOn()
+        releaseImmersiveSystemBarsListeners()
         releasePlayerSession()
         if (!isChangingConfigurations) {
             AppBackgroundTracker.requestPlayerSessionRelease()
@@ -538,9 +618,8 @@ class VideoPlayerActivity @Inject constructor() :
                 view.player = controller
             }
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            view.systemUiVisibility = immersiveLegacyFlags()
-        }
+        reapplyImmersiveSystemBars()
+        updateKeepScreenOn()
     }
 
     override fun onSurfaceReleased(view: PlayerView) {
@@ -586,6 +665,7 @@ class VideoPlayerActivity @Inject constructor() :
 
     override fun seekTo(positionMs: Long) {
         runCatching { mediaController?.seekTo(positionMs.coerceAtLeast(0L)) }
+        playbackStateManager?.onSeek()
         playerViewModel.onPlaybackProgress(
             positionMs = positionMs,
             durationMs = runCatching { mediaController?.duration ?: 0L }.getOrDefault(0L),
@@ -633,33 +713,191 @@ class VideoPlayerActivity @Inject constructor() :
             PlaybackSessionSnapshot.isValidUuid(episodeId)
     }
 
-    /** 旧播放页的沉浸式系统栏逻辑（API 30+ 走 insets controller，24–29 走 legacy flags）。 */
+    /** Configures immersive system bars and registers re-hide listeners for the active SDK level. */
     private fun enterImmersiveMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, windowInsets ->
-                if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars()) ||
-                    windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
-                ) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
+        when (ImmersiveSystemBarsPolicy.strategyForSdk(Build.VERSION.SDK_INT)) {
+            ImmersiveSystemBarsStrategy.WINDOW_INSETS_CONTROLLER -> {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, windowInsets ->
+                    if (windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars()) ||
+                        windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())
+                    ) {
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                    WindowInsetsCompat.toWindowInsetsCompat(
+                        view.onApplyWindowInsets(windowInsets.toWindowInsets())
+                    )
                 }
-                WindowInsetsCompat.toWindowInsetsCompat(
-                    view.onApplyWindowInsets(windowInsets.toWindowInsets())
+            }
+
+            ImmersiveSystemBarsStrategy.LEGACY_SYSTEM_UI_FLAGS -> {
+                installLegacySystemUiVisibilityListener()
+            }
+        }
+        applyImmersiveSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installLegacySystemUiVisibilityListener() {
+        if (legacySystemUiVisibilityListener != null) {
+            return
+        }
+        val decorView = window.decorView
+        val listener = View.OnSystemUiVisibilityChangeListener { visibility ->
+            if (ImmersiveSystemBarsPolicy.needsLegacyReapply(
+                    systemUiVisibility = visibility,
+                    hasWindowFocus = hasWindowFocus(),
+                    isFinishing = isFinishing,
+                    isDestroyed = isDestroyed,
                 )
+            ) {
+                decorView.removeCallbacks(reapplyImmersiveRunnable)
+                decorView.post(reapplyImmersiveRunnable)
+            }
+        }
+        legacySystemUiVisibilityListener = listener
+        decorView.setOnSystemUiVisibilityChangeListener(listener)
+    }
+
+    private fun releaseImmersiveSystemBarsListeners() {
+        val decorView = window?.decorView ?: return
+        decorView.removeCallbacks(reapplyImmersiveRunnable)
+        if (ImmersiveSystemBarsPolicy.usesWindowInsetsController(Build.VERSION.SDK_INT)) {
+            ViewCompat.setOnApplyWindowInsetsListener(decorView, null)
+        } else {
+            @Suppress("DEPRECATION")
+            decorView.setOnSystemUiVisibilityChangeListener(null)
+            legacySystemUiVisibilityListener = null
+        }
+    }
+
+    /** Reapplies immersive bars immediately and schedules a post-frame pass for focus handoff. */
+    private fun reapplyImmersiveSystemBars() {
+        if (!ImmersiveSystemBarsPolicy.isWindowAlive(
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        applyImmersiveSystemBars()
+        val decorView = window.decorView
+        decorView.removeCallbacks(reapplyImmersiveRunnable)
+        decorView.post(reapplyImmersiveRunnable)
+    }
+
+    private fun applyImmersiveSystemBarsIfActive() {
+        if (!ImmersiveSystemBarsPolicy.shouldApplyImmersive(
+                hasWindowFocus = hasWindowFocus(),
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        applyImmersiveSystemBars()
+    }
+
+    private fun applyImmersiveSystemBars() {
+        if (!ImmersiveSystemBarsPolicy.isWindowAlive(
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+            )
+        ) {
+            return
+        }
+        when (ImmersiveSystemBarsPolicy.strategyForSdk(Build.VERSION.SDK_INT)) {
+            ImmersiveSystemBarsStrategy.WINDOW_INSETS_CONTROLLER -> {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+
+            ImmersiveSystemBarsStrategy.LEGACY_SYSTEM_UI_FLAGS -> {
+                val flags = immersiveLegacyFlags()
+                @Suppress("DEPRECATION")
+                run {
+                    window.decorView.systemUiVisibility = flags
+                    playerView?.systemUiVisibility = flags
+                }
             }
         }
     }
 
-    private fun immersiveLegacyFlags(): Int {
-        var flag = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        flag = flag or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        flag = flag or View.SYSTEM_UI_FLAG_FULLSCREEN
-        flag = flag or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        return flag
+    private fun immersiveLegacyFlags(): Int = ImmersiveSystemBarsPolicy.immersiveLegacyFlags()
+
+    /**
+     * Syncs `FLAG_KEEP_SCREEN_ON` on the host window and `PlayerView.keepScreenOn` according to
+     * lifecycle and playback state so paused/idle/ended states allow system screen timeout.
+     */
+    private fun updateKeepScreenOn() {
+        val currentWindow = window ?: return
+        val controller = mediaController
+        val keepScreenOn = if (controller == null) {
+            false
+        } else {
+            runCatching {
+                if (!controller.isConnected) {
+                    false
+                } else {
+                    PlayerKeepScreenOnPolicy.shouldKeepScreenOn(
+                        isHostStarted = isHostStarted,
+                        isFinishing = isFinishing,
+                        isDestroyed = isDestroyed,
+                        isPlaying = controller.isPlaying,
+                        isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+                        playWhenReady = controller.playWhenReady,
+                        awaitingInitialAutoPlay = !hasAutoPlayed,
+                    )
+                }
+            }.getOrDefault(false)
+        }
+        keepScreenOnState = keepScreenOn
+        playerView?.let { view ->
+            if (view.keepScreenOn != keepScreenOn) {
+                view.keepScreenOn = keepScreenOn
+            }
+        }
+        val currentFlags = currentWindow.attributes.flags
+        val nextFlags = PlayerKeepScreenOnPolicy.applyKeepScreenOnFlag(currentFlags, keepScreenOn)
+        if (nextFlags == currentFlags) {
+            return
+        }
+        if (keepScreenOn) {
+            currentWindow.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            currentWindow.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun getMediaControllerForTesting(): MediaController? = mediaController
+
+    @VisibleForTesting
+    internal fun isPlayerViewKeepScreenOnForTesting(): Boolean? = playerView?.keepScreenOn
+
+    @VisibleForTesting
+    internal fun keepScreenOnDebugStateForTesting(): String {
+        val controller = mediaController
+        val flags = window?.attributes?.flags ?: 0
+        val hasFlag = (flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+        val controllerSummary = if (controller == null) {
+            "null"
+        } else {
+            runCatching {
+                "connected=${controller.isConnected},playing=${controller.isPlaying}," +
+                    "state=${controller.playbackState},playWhenReady=${controller.playWhenReady}," +
+                    "error=${controller.playerError?.errorCodeName}"
+            }.getOrElse { "err=${it.javaClass.simpleName}" }
+        }
+        return "lifecycle=${lifecycle.currentState},isHostStarted=$isHostStarted," +
+            "isFinishing=$isFinishing,isDestroyed=$isDestroyed," +
+            "hasAutoPlayed=$hasAutoPlayed,keepScreenOnState=$keepScreenOnState," +
+            "playerViewKeepScreenOn=${playerView?.keepScreenOn},hasWindowFlag=$hasFlag," +
+            "flags=0x${Integer.toHexString(flags)},controller={$controllerSummary}"
     }
 
     /** 与迁移前一致：每 200ms 采样一次播放进度，交给 UiState 做二次节流。 */
@@ -679,6 +917,7 @@ class VideoPlayerActivity @Inject constructor() :
                         lastKnownPositionMs = position
                         val isPlaying = controller.isPlaying
                         val isBuffering = controller.playbackState == Player.STATE_BUFFERING
+                        updateKeepScreenOn()
                         // 数据层先按 ≥200ms 节流（VideoPlayerVideoModel.progressThrottle），
                         // 只有真正需要刷新时才写表现层 UiState，避免无效重组。
                         if (viewModel.publishProgress(
@@ -1103,6 +1342,7 @@ class VideoPlayerActivity @Inject constructor() :
         )
         playerViewModel.showSeekHint(target, duration)
         player.seekTo(target)
+        playbackStateManager?.onSeek()
         playerViewModel.onPlaybackProgress(target, duration, force = true)
     }
 
@@ -1466,6 +1706,7 @@ class VideoPlayerActivity @Inject constructor() :
         playerListener = null
         mediaSessionManager.disconnect()
         mediaController = null
+        updateKeepScreenOn()
 
         // Release tempCache to avoid SimpleCache conflicts when the host is recreated
         tempCache?.let { cache ->
@@ -1555,6 +1796,7 @@ class VideoPlayerActivity @Inject constructor() :
 
                 // Set up player listeners
                 setupPlayerListeners()
+                updateKeepScreenOn()
 
                 // T7: 本地探测早于 controller 连接完成时, 在这里补上 file:// 起播
                 pendingLocalPlayback?.let { uri ->
@@ -1607,6 +1849,7 @@ class VideoPlayerActivity @Inject constructor() :
             override fun onPlaybackStateChanged(playbackState: Int) {
                 super.onPlaybackStateChanged(playbackState)
                 Log.d("VideoPlayerFragment", "playState:${playbackState}")
+                updateKeepScreenOn()
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         stallDetector?.onBufferingStart()
@@ -1642,6 +1885,7 @@ class VideoPlayerActivity @Inject constructor() :
                         if (!isInitialized) {
                             return
                         }
+                        playbackStateManager?.saveCompleted()
                         if (autoPlayEnabled) {
                             val episodeCount = episodeAdapter?.list?.size ?: 0
                             val currentPosition = currentEpisodeId()
@@ -1663,23 +1907,42 @@ class VideoPlayerActivity @Inject constructor() :
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 super.onPlayWhenReadyChanged(playWhenReady, reason)
+                updateKeepScreenOn()
                 // FR-6：用户主动暂停期间不计时
-                if (playWhenReady) stallDetector?.onResumed() else stallDetector?.onPaused()
+                if (playWhenReady) {
+                    stallDetector?.onResumed()
+                    playbackStateManager?.onResumed()
+                } else {
+                    stallDetector?.onPaused()
+                    playbackStateManager?.onPaused()
+                }
                 // 暂停时换源没有可见打断 → 待生效的手动换源立刻执行
                 if (!playWhenReady) flushManualSwitch()
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    playbackStateManager?.onSeek()
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateKeepScreenOn()
                 playerViewModel.onPlaybackState(
-                isPlaying = isPlaying,
-                isBuffering = mediaController?.playbackState == Player.STATE_BUFFERING,
-            )
+                    isPlaying = isPlaying,
+                    isBuffering = mediaController?.playbackState == Player.STATE_BUFFERING,
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 super.onPlayerError(error)
                 Log.e("VideoPlayerFragment", "Playback error occurred", error)
                 lastPlaybackError = error
+                updateKeepScreenOn()
                 // T7 / MANA-12 双阶段回退: 本地 file:// 或 content:// 播放失败(文件截断/损坏)->
                 // 不跳反馈页, 异步核实并回退 Room 状态, 同时保位无缝回退在线播放 + 节点路由链路.
                 if (isLocalPlaybackError()) {
@@ -2645,4 +2908,40 @@ internal fun resolveNextAutoPlayPosition(
     if (episodeCount <= 1) return null
     if (currentPosition !in 1 until episodeCount) return null
     return currentPosition - 1
+}
+
+/**
+ * Pure decision for how `VideoPlayerActivity.onNewIntent` handles an incoming Intent.
+ *
+ * 决定 `singleTask` 播放页收到新 Intent 时应忽略（含悬浮小窗恢复）、原地切集还是重建会话。
+ */
+internal sealed interface PlayerNewIntentAction {
+    data object Ignore : PlayerNewIntentAction
+    data class SwitchEpisodeInPlace(val index: Int) : PlayerNewIntentAction
+    data object RecreateWithNewIntent : PlayerNewIntentAction
+}
+
+internal fun resolvePlayerNewIntentAction(
+    isRestoreFromFloating: Boolean,
+    currentBangumiId: String?,
+    currentEpisodeId: String?,
+    incomingBangumiId: String?,
+    incomingEpisodeId: String?,
+    matchedEpisodeIndex: Int?,
+): PlayerNewIntentAction {
+    if (isRestoreFromFloating) return PlayerNewIntentAction.Ignore
+    if (!PlaybackSessionSnapshot.isValidUuid(incomingBangumiId) ||
+        !PlaybackSessionSnapshot.isValidUuid(incomingEpisodeId)
+    ) {
+        return PlayerNewIntentAction.Ignore
+    }
+    val sameBangumi = incomingBangumiId.equals(currentBangumiId, ignoreCase = true)
+    val sameEpisode = incomingEpisodeId.equals(currentEpisodeId, ignoreCase = true)
+    if (sameBangumi && sameEpisode) {
+        return PlayerNewIntentAction.Ignore
+    }
+    if (sameBangumi && matchedEpisodeIndex != null && matchedEpisodeIndex >= 0) {
+        return PlayerNewIntentAction.SwitchEpisodeInPlace(matchedEpisodeIndex)
+    }
+    return PlayerNewIntentAction.RecreateWithNewIntent
 }
