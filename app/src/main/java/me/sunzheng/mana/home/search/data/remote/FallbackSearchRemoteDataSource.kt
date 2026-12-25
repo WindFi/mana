@@ -130,7 +130,7 @@ class LogcatSearchTelemetry(
 /**
  * C1-b 旧接口按 Host 自动回退装饰器(架构设计 v2.1 §3.2.3).
  *
- * 仅当主接口 `GET /api/v2/bangumi` 返回 HTTP `404` 或 `405` 时: 
+ * 仅当主接口 `GET /api/v2/bangumi` 返回 HTTP `404` 或 `405` 时:
  * 1. 按归一化 Host 写入 30 分钟 TTL `LEGACY_ONLY` 缓存;
  * 2. 在同次挂起调用内透明回退至旧端点 `GET /api/home/bangumi`.
  * 401/403/5xx/网络超时/非法 Host/取消均严禁回退或缓存为旧 Host.

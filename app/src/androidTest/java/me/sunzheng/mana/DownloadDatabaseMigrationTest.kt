@@ -40,9 +40,9 @@ import java.util.UUID
 class DownloadDatabaseMigrationTest {
 
     private companion object {
-        const val DB_NAME_V7 = "mana-migration-7-10-test.db"
-        const val DB_NAME_V8 = "mana-migration-8-10-test.db"
-        const val DB_NAME_V9 = "mana-migration-9-10-test.db"
+        const val DB_NAME_V7 = "mana-migration-7-11-test.db"
+        const val DB_NAME_V8 = "mana-migration-8-11-test.db"
+        const val DB_NAME_V9 = "mana-migration-9-11-test.db"
 
         /** 真实 v7 建表 SQL(v7 -> v8 只新增 `download_task`, 既有表结构未变). */
         val V7_SCHEMA = listOf(
@@ -149,7 +149,7 @@ class DownloadDatabaseMigrationTest {
     }
 
     @Test
-    fun migration7To8To9To10KeepsExistingDataAndMatchesRoomSchema() {
+    fun migration7To8To9To10To11KeepsExistingDataAndMatchesRoomSchema() {
         createV7Database(DB_NAME_V7)
         val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_V7)
             .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
@@ -228,7 +228,7 @@ class DownloadDatabaseMigrationTest {
     }
 
     @Test
-    fun migration8To9To10PreservesLegacyDownloadTasksWithDefaults() {
+    fun migration8To9To10To11PreservesLegacyDownloadTasksWithDefaults() {
         val existingEpisodeId = UUID.randomUUID()
         val existingBangumiId = UUID.randomUUID()
         val existingVideoFileId = UUID.randomUUID()
@@ -340,7 +340,7 @@ class DownloadDatabaseMigrationTest {
     }
 
     @Test
-    fun migration9To10AddsPendingWatchProgressTableLosslessly() {
+    fun migration9To10To11AddsPendingWatchProgressTableLosslessly() {
         val existingEpisodeId = UUID.randomUUID()
         val existingBangumiId = UUID.randomUUID()
         val existingVideoFileId = UUID.randomUUID()

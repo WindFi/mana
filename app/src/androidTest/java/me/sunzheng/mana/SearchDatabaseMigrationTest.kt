@@ -31,7 +31,25 @@ import java.util.UUID
 class SearchDatabaseMigrationTest {
 
     private companion object {
-        const val DB_NAME_V9 = "mana-search-migration-9-10-test.db"
+        const val DB_NAME_V9 = "mana-search-migration-9-11-test.db"
+        const val DB_NAME_BRANCH_V10 = "mana-search-migration-branch-10-11-test.db"
+
+        val BRANCH_V10_FTS_SCHEMA = listOf(
+            """CREATE VIRTUAL TABLE IF NOT EXISTS `bangumi_fts` USING FTS4(
+                `bangumiId` TEXT NOT NULL,
+                `nameTokens` TEXT NOT NULL,
+                `nameCnTokens` TEXT NOT NULL,
+                `summaryTokens` TEXT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS `bangumi_search_meta` (
+                `bangumiId` TEXT NOT NULL,
+                `contentHash` INTEGER NOT NULL,
+                `indexedAt` INTEGER NOT NULL,
+                `indexVersion` INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(`bangumiId`)
+            )""",
+            "CREATE INDEX IF NOT EXISTS `index_bangumi_search_meta_indexVersion` ON `bangumi_search_meta` (`indexVersion`)",
+        )
 
         val V9_SCHEMA = listOf(
             "CREATE TABLE IF NOT EXISTS `bangumi` (`id` TEXT NOT NULL, `bgmId` INTEGER NOT NULL, `name` TEXT, `nameCn` TEXT, `summary` TEXT, `image` TEXT, `cover` TEXT, `cover_color` TEXT, `createTime` INTEGER NOT NULL, `updateTime` INTEGER NOT NULL, `epsNoOffset` INTEGER NOT NULL, `bangumiMoe` TEXT, `libykSo` TEXT, `dmhy` TEXT, `type` INTEGER NOT NULL, `airDate` TEXT, `airWeekday` INTEGER NOT NULL, `deleteMark` INTEGER NOT NULL, `acgRip` TEXT, `rss` TEXT, `epsRegex` TEXT, `eps` INTEGER NOT NULL, `status` INTEGER NOT NULL, `coverImage` TEXT, PRIMARY KEY(`id`))",
@@ -83,15 +101,17 @@ class SearchDatabaseMigrationTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.deleteDatabase(DB_NAME_V9)
+        context.deleteDatabase(DB_NAME_BRANCH_V10)
     }
 
     @After
     fun tearDown() {
         context.deleteDatabase(DB_NAME_V9)
+        context.deleteDatabase(DB_NAME_BRANCH_V10)
     }
 
     @Test
-    fun migration9To10PreservesAllSevenTablesAndSupportsSafeUpsertAndDeduplicatedFts() {
+    fun migration9To11PreservesAllSevenTablesAndSupportsSafeUpsertAndDeduplicatedFts() {
         val bangumiId = UUID.fromString("11111111-1111-1111-1111-111111111111")
         val episodeId = UUID.fromString("22222222-2222-2222-2222-222222222222")
         val videoFileId = UUID.fromString("33333333-3333-3333-3333-333333333333")
@@ -238,6 +258,178 @@ class SearchDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrationBranchV10To11AddsPendingWatchProgressAndPreservesFtsAndBusinessData() {
+        val bangumiId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        val episodeId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+        val videoFileId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc")
+        val watchProgressId = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd")
+
+        createBranchV10FtsOnlyDatabase(
+            dbName = DB_NAME_BRANCH_V10,
+            bangumiId = bangumiId,
+            episodeId = episodeId,
+            videoFileId = videoFileId,
+            watchProgressId = watchProgressId,
+        )
+
+        val database = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME_BRANCH_V10)
+            .addMigrations(MIGRATION_10_11)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val sqlite = database.openHelper.writableDatabase
+            assertEquals(11, sqlite.version)
+
+            // 1. MANA-90 pending_watch_progress table & both indices are idempotently created
+            assertEquals(
+                "1",
+                queryString(
+                    sqlite,
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_watch_progress'"
+                )
+            )
+            val pendingIndices = queryIndices(sqlite, "pending_watch_progress")
+            assertTrue(pendingIndices.contains("index_pending_watch_progress_user_origin_status"))
+            assertTrue(pendingIndices.contains("index_pending_watch_progress_bangumiId"))
+
+            // 2. Existing 7 business tables are preserved without data loss
+            assertEquals(
+                "葬送のフリーレン",
+                queryString(sqlite, "SELECT name FROM bangumi WHERE id = '$bangumiId'")
+            )
+            assertEquals(
+                "3",
+                queryString(sqlite, "SELECT status FROM favorite WHERE bangumiId = '$bangumiId'")
+            )
+            assertEquals(
+                "5",
+                queryString(sqlite, "SELECT episodeNo FROM episode WHERE id = '$episodeId'")
+            )
+            assertEquals(
+                "/media/e5.mp4",
+                queryString(sqlite, "SELECT url FROM videofile WHERE id = '$videoFileId'")
+            )
+            assertEquals(
+                "42.5",
+                queryString(sqlite, "SELECT lastWatchPosition FROM watchprogress WHERE rid = '$watchProgressId'")
+            )
+            assertEquals(
+                "1",
+                queryString(sqlite, "SELECT COUNT(*) FROM OnAir WHERE bangumiId = '$bangumiId'")
+            )
+            assertEquals(
+                "/storage/emulated/0/e5.mp4",
+                queryString(sqlite, "SELECT localFilePath FROM download_task WHERE episodeId = '$episodeId'")
+            )
+
+            // 3. Existing FTS4 & meta rows remain intact and searchable
+            val ftsDao = database.bangumiFtsDao()
+            val idStr = bangumiId.toString()
+            assertEquals(1, ftsDao.countFtsRowsForBangumi(idStr))
+            assertEquals(
+                "1",
+                queryString(sqlite, "SELECT COUNT(*) FROM bangumi_search_meta WHERE bangumiId = '$idStr'")
+            )
+            val plan = SearchTokenizer.buildQueryPlan("既有索引") as SearchTokenizer.FtsQueryPlan.Match
+            assertEquals(listOf(idStr), ftsDao.searchMatchingBangumiIds(plan.matchExpression, 10))
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun createBranchV10FtsOnlyDatabase(
+        dbName: String,
+        bangumiId: UUID,
+        episodeId: UUID,
+        videoFileId: UUID,
+        watchProgressId: UUID,
+    ) {
+        context.deleteDatabase(dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(10) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        V9_SCHEMA.forEach { db.execSQL(it) }
+                        BRANCH_V10_FTS_SCHEMA.forEach { db.execSQL(it) }
+                        seedBusinessTables(db, bangumiId, episodeId, videoFileId, watchProgressId)
+                        val idStr = bangumiId.toString()
+                        db.execSQL(
+                            "INSERT INTO bangumi_fts (bangumiId, nameTokens, nameCnTokens, summaryTokens) VALUES (?, ?, ?, ?)",
+                            arrayOf<Any>(
+                                idStr,
+                                SearchTokenizer.indexText("葬送のフリーレン"),
+                                SearchTokenizer.indexText("葬送的芙莉莲"),
+                                SearchTokenizer.indexText("既有索引简介内容"),
+                            )
+                        )
+                        db.execSQL(
+                            "INSERT INTO bangumi_search_meta (bangumiId, contentHash, indexedAt, indexVersion) VALUES (?, ?, ?, ?)",
+                            arrayOf<Any>(idStr, 999L, 123456L, 1)
+                        )
+                    }
+
+                    override fun onUpgrade(
+                        db: SupportSQLiteDatabase,
+                        oldVersion: Int,
+                        newVersion: Int,
+                    ) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+    }
+
+    private fun seedBusinessTables(
+        db: SupportSQLiteDatabase,
+        bangumiId: UUID,
+        episodeId: UUID,
+        videoFileId: UUID,
+        watchProgressId: UUID,
+    ) {
+        db.execSQL(
+            "INSERT INTO bangumi (id, bgmId, name, nameCn, summary, createTime, updateTime, epsNoOffset, type, airWeekday, deleteMark, eps, status) " +
+                "VALUES (?, 101, '葬送のフリーレン', '葬送的芙莉莲', '初始简介', 1700000000, 1700000100, 0, 2, 5, 0, 28, 2)",
+            arrayOf<Any>(bangumiId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO episode (id, status, episodeNo, updateTime, bgmEpsId, bangumiId, createTime) " +
+                "VALUES (?, 2, 5, 1, 15, ?, 1)",
+            arrayOf<Any>(episodeId.toString(), bangumiId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO favorite (bangumiId, status, userName, unwatched_count, favorite_update_time) " +
+                "VALUES (?, 3, 'tester', 2, 777)",
+            arrayOf<Any>(bangumiId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO videofile (id, status, resolutionW, resolutionH, duration, episodeId, bangumiId, url, downloadUrl) " +
+                "VALUES (?, 2, 1920, 1080, 0, ?, ?, '/media/e5.mp4', '/media/e5-download.mp4')",
+            arrayOf<Any>(videoFileId.toString(), episodeId.toString(), bangumiId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO watchprogress (rid, userName, lastWatchPosition, bangumiId, watchStatus, episodeId, percentage, lastWatchTime, isFinised) " +
+                "VALUES (?, 'tester', 42.5, ?, 0, ?, 0.5, 1.5, 0)",
+            arrayOf<Any>(watchProgressId.toString(), bangumiId.toString(), episodeId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO OnAir (bangumiId) VALUES (?)",
+            arrayOf<Any>(bangumiId.toString())
+        )
+        db.execSQL(
+            "INSERT INTO download_task (episodeId, bangumiId, videoFileId, bangumiName, episodeNo, localFilePath, downloadedBytes, totalBytes, status, createdAt, updatedAt, storageRootUri, fileLastModified) " +
+                "VALUES (?, ?, ?, '葬送のフリーレン', 5, '/storage/emulated/0/e5.mp4', 2048, 2048, ?, 10, 100, NULL, 0)",
+            arrayOf<Any>(
+                episodeId.toString(),
+                bangumiId.toString(),
+                videoFileId.toString(),
+                DownloadStatus.COMPLETED.code,
+            )
+        )
+    }
+
     private fun createV9Database(
         dbName: String,
         bangumiId: UUID,
@@ -252,45 +444,7 @@ class SearchDatabaseMigrationTest {
                 .callback(object : SupportSQLiteOpenHelper.Callback(9) {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         V9_SCHEMA.forEach { db.execSQL(it) }
-                        db.execSQL(
-                            "INSERT INTO bangumi (id, bgmId, name, nameCn, summary, createTime, updateTime, epsNoOffset, type, airWeekday, deleteMark, eps, status) " +
-                                "VALUES (?, 101, '葬送のフリーレン', '葬送的芙莉莲', '初始简介', 1700000000, 1700000100, 0, 2, 5, 0, 28, 2)",
-                            arrayOf<Any>(bangumiId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO episode (id, status, episodeNo, updateTime, bgmEpsId, bangumiId, createTime) " +
-                                "VALUES (?, 2, 5, 1, 15, ?, 1)",
-                            arrayOf<Any>(episodeId.toString(), bangumiId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO favorite (bangumiId, status, userName, unwatched_count, favorite_update_time) " +
-                                "VALUES (?, 3, 'tester', 2, 777)",
-                            arrayOf<Any>(bangumiId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO videofile (id, status, resolutionW, resolutionH, duration, episodeId, bangumiId, url, downloadUrl) " +
-                                "VALUES (?, 2, 1920, 1080, 0, ?, ?, '/media/e5.mp4', '/media/e5-download.mp4')",
-                            arrayOf<Any>(videoFileId.toString(), episodeId.toString(), bangumiId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO watchprogress (rid, userName, lastWatchPosition, bangumiId, watchStatus, episodeId, percentage, lastWatchTime, isFinised) " +
-                                "VALUES (?, 'tester', 42.5, ?, 0, ?, 0.5, 1.5, 0)",
-                            arrayOf<Any>(watchProgressId.toString(), bangumiId.toString(), episodeId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO OnAir (bangumiId) VALUES (?)",
-                            arrayOf<Any>(bangumiId.toString())
-                        )
-                        db.execSQL(
-                            "INSERT INTO download_task (episodeId, bangumiId, videoFileId, bangumiName, episodeNo, localFilePath, downloadedBytes, totalBytes, status, createdAt, updatedAt, storageRootUri, fileLastModified) " +
-                                "VALUES (?, ?, ?, '葬送のフリーレン', 5, '/storage/emulated/0/e5.mp4', 2048, 2048, ?, 10, 100, NULL, 0)",
-                            arrayOf<Any>(
-                                episodeId.toString(),
-                                bangumiId.toString(),
-                                videoFileId.toString(),
-                                DownloadStatus.COMPLETED.code,
-                            )
-                        )
+                        seedBusinessTables(db, bangumiId, episodeId, videoFileId, watchProgressId)
                     }
 
                     override fun onUpgrade(
@@ -302,6 +456,17 @@ class SearchDatabaseMigrationTest {
                 .build()
         )
         helper.writableDatabase.close()
+    }
+
+    private fun queryIndices(db: SupportSQLiteDatabase, tableName: String): Set<String> {
+        val indices = mutableSetOf<String>()
+        db.query("PRAGMA index_list('$tableName')").use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                indices.add(cursor.getString(nameIndex))
+            }
+        }
+        return indices
     }
 
     private fun queryString(db: SupportSQLiteDatabase, sql: String): String? =

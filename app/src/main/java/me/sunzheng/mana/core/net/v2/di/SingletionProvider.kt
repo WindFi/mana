@@ -320,47 +320,58 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
 }
 
 /**
+ * Idempotently creates the foreign-key-free `pending_watch_progress` table and its indices
+ * (MANA-90 section 3.2.2). Shared by [MIGRATION_9_10] and [MIGRATION_10_11] so both
+ * canonical master v10 and pre-merge feat/mana-25 v10 (FTS-only) converge to the v11 schema.
+ */
+private fun createPendingWatchProgressSchema(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+    database.execSQL(
+        """CREATE TABLE IF NOT EXISTS `pending_watch_progress` (
+            `userName` TEXT NOT NULL,
+            `episodeId` TEXT NOT NULL,
+            `bangumiId` TEXT NOT NULL,
+            `hostOrigin` TEXT NOT NULL,
+            `lastWatchPosition` REAL NOT NULL,
+            `percentage` REAL NOT NULL,
+            `isFinished` INTEGER NOT NULL DEFAULT 0,
+            `lastWatchTimeMs` INTEGER NOT NULL,
+            `updatedAtMs` INTEGER NOT NULL,
+            `syncStatus` INTEGER NOT NULL DEFAULT 0,
+            `retryCount` INTEGER NOT NULL DEFAULT 0,
+            `nextRetryAtMs` INTEGER NOT NULL DEFAULT 0,
+            `lastError` TEXT,
+            PRIMARY KEY(`userName`, `episodeId`)
+        )"""
+    )
+    database.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_user_origin_status` " +
+            "ON `pending_watch_progress` (`userName`, `hostOrigin`, `syncStatus`, `nextRetryAtMs`)"
+    )
+    database.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_bangumiId` " +
+            "ON `pending_watch_progress` (`bangumiId`)"
+    )
+}
+
+/**
  * v9 -> v10 lossless migration: create foreign-key-free `pending_watch_progress` table
  * and its indices for offline-first watch progress sync (MANA-90 section 3.2.2).
  */
 internal val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
-        database.execSQL(
-            """CREATE TABLE IF NOT EXISTS `pending_watch_progress` (
-                `userName` TEXT NOT NULL,
-                `episodeId` TEXT NOT NULL,
-                `bangumiId` TEXT NOT NULL,
-                `hostOrigin` TEXT NOT NULL,
-                `lastWatchPosition` REAL NOT NULL,
-                `percentage` REAL NOT NULL,
-                `isFinished` INTEGER NOT NULL DEFAULT 0,
-                `lastWatchTimeMs` INTEGER NOT NULL,
-                `updatedAtMs` INTEGER NOT NULL,
-                `syncStatus` INTEGER NOT NULL DEFAULT 0,
-                `retryCount` INTEGER NOT NULL DEFAULT 0,
-                `nextRetryAtMs` INTEGER NOT NULL DEFAULT 0,
-                `lastError` TEXT,
-                PRIMARY KEY(`userName`, `episodeId`)
-            )"""
-        )
-        database.execSQL(
-            "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_user_origin_status` " +
-                "ON `pending_watch_progress` (`userName`, `hostOrigin`, `syncStatus`, `nextRetryAtMs`)"
-        )
-        database.execSQL(
-            "CREATE INDEX IF NOT EXISTS `index_pending_watch_progress_bangumiId` " +
-                "ON `pending_watch_progress` (`bangumiId`)"
-        )
+        createPendingWatchProgressSchema(database)
     }
 }
 
 /**
  * v10 -> v11 无损迁移(MANA-25 / T2, 合入 master MANA-90 v10 后顺延版本号):
- * 仅新增派生索引表 `bangumi_fts` 与 `bangumi_search_meta`,
+ * 幂等补齐 `pending_watch_progress` 表与索引(兼容合入前已升至 v10 的本分支旧 APK)
+ * 并新增派生索引表 `bangumi_fts` 与 `bangumi_search_meta`,
  * 严禁触碰既有 8 张业务表, 且禁止在迁移回调中执行同步存量回填.
  */
 internal val MIGRATION_10_11 = object : Migration(10, 11) {
     override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        createPendingWatchProgressSchema(database)
         database.execSQL(
             """CREATE VIRTUAL TABLE IF NOT EXISTS `bangumi_fts` USING FTS4(
                 `bangumiId` TEXT NOT NULL,
