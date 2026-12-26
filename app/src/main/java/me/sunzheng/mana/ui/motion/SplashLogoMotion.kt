@@ -53,6 +53,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
+import me.sunzheng.mana.ui.theme.LocalManaSplashThemeKey
+import me.sunzheng.mana.ui.theme.SplashThemeKey
+import me.sunzheng.mana.ui.theme.SplashThemeRegistry
+import me.sunzheng.mana.ui.theme.SplashThemeSpec
 
 internal const val DEFAULT_SPLASH_RULE_ALPHA = 0.92f
 internal const val DEFAULT_SPLASH_LIGHT_SYSTEM_BAR_ICONS = true
@@ -111,12 +115,14 @@ internal fun resolveSplashThemeTokensOrDefaults(
     fallbackBackground: Int,
     fallbackWordmark: Int,
     fallbackRule: Int,
+    fallbackRuleAlpha: Float = DEFAULT_SPLASH_RULE_ALPHA,
+    fallbackLightSystemBarIcons: Boolean = DEFAULT_SPLASH_LIGHT_SYSTEM_BAR_ICONS,
 ): SplashThemeTokens = SplashThemeTokens(
     background = Color(resolvedBackground ?: fallbackBackground),
     wordmark = Color(resolvedWordmark ?: fallbackWordmark),
     rule = Color(resolvedRule ?: fallbackRule),
-    ruleAlpha = (resolvedRuleAlpha ?: DEFAULT_SPLASH_RULE_ALPHA).coerceIn(0f, 1f),
-    lightSystemBarIcons = resolvedLightSystemBarIcons ?: DEFAULT_SPLASH_LIGHT_SYSTEM_BAR_ICONS,
+    ruleAlpha = (resolvedRuleAlpha ?: fallbackRuleAlpha).coerceIn(0f, 1f),
+    lightSystemBarIcons = resolvedLightSystemBarIcons ?: fallbackLightSystemBarIcons,
 )
 
 /**
@@ -129,10 +135,11 @@ internal fun resolveSplashThemeTokensOrDefaults(
 fun resolveSplashThemeTokens(
     theme: Resources.Theme,
     resources: Resources,
+    fallbackSpec: SplashThemeSpec = SplashThemeRegistry.Default.resolve(SplashThemeKey.LIGHT),
 ): SplashThemeTokens {
-    val fallbackBackground = resolveColorRes(resources, R.color.ic_launcher_background, theme)
-    val fallbackWordmark = resolveColorRes(resources, R.color.mana_splash_wordmark, theme)
-    val fallbackRule = resolveColorRes(resources, R.color.mana_splash_rule, theme)
+    val fallbackBackground = resolveColorRes(resources, fallbackSpec.fallbackBackgroundRes, theme)
+    val fallbackWordmark = resolveColorRes(resources, fallbackSpec.fallbackWordmarkRes, theme)
+    val fallbackRule = resolveColorRes(resources, fallbackSpec.fallbackRuleRes, theme)
     return resolveSplashThemeTokensOrDefaults(
         resolvedBackground = resolveColorAttr(theme, resources, R.attr.manaSplashBackground),
         resolvedWordmark = resolveColorAttr(theme, resources, R.attr.manaSplashWordmark),
@@ -142,6 +149,8 @@ fun resolveSplashThemeTokens(
         fallbackBackground = fallbackBackground,
         fallbackWordmark = fallbackWordmark,
         fallbackRule = fallbackRule,
+        fallbackRuleAlpha = fallbackSpec.fallbackRuleAlpha,
+        fallbackLightSystemBarIcons = fallbackSpec.fallbackLightSystemBarIcons,
     )
 }
 
@@ -186,14 +195,21 @@ private fun resolveBooleanAttr(
 }
 
 /**
- * Remembers [SplashThemeTokens] from explicit parameter or the current theme attributes.
+ * Remembers [SplashThemeTokens] using 3-tier priority:
+ * explicit [tokens] > current theme `manaSplash*` attrs > [SplashThemeRegistry] fallback for [themeKey].
  */
 @Composable
-fun rememberSplashThemeTokens(tokens: SplashThemeTokens? = null): SplashThemeTokens {
+fun rememberSplashThemeTokens(
+    tokens: SplashThemeTokens? = null,
+    themeKey: SplashThemeKey = LocalManaSplashThemeKey.current,
+): SplashThemeTokens {
     val context = LocalContext.current
     val resources = LocalResources.current
-    return remember(tokens, context, resources) {
-        tokens ?: resolveSplashThemeTokens(context.theme, resources)
+    val fallbackSpec = remember(themeKey) {
+        SplashThemeRegistry.Default.resolve(themeKey)
+    }
+    return remember(tokens, context, resources, fallbackSpec) {
+        tokens ?: resolveSplashThemeTokens(context.theme, resources, fallbackSpec)
     }
 }
 

@@ -2,6 +2,8 @@ package me.sunzheng.mana
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,7 +25,11 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.delay
 import me.sunzheng.mana.account.AccountViewModel
 import me.sunzheng.mana.account.auth.SessionStateHolder
@@ -33,7 +39,10 @@ import me.sunzheng.mana.ui.motion.SplashThemeTokens
 import me.sunzheng.mana.ui.motion.resolveSplashThemeTokens
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
+import me.sunzheng.mana.ui.theme.SplashThemeRegistry
 import me.sunzheng.mana.ui.theme.ThemeModeController
+import me.sunzheng.mana.ui.theme.resolveActiveSplashThemeKey
+import me.sunzheng.mana.ui.theme.resolveSplashOverlayToApply
 import java.util.UUID
 import javax.inject.Inject
 
@@ -87,10 +96,34 @@ class MainActivity @Inject constructor() : ComponentActivity() {
     private var splashSystemBarsReleased by mutableStateOf(false)
     private var splashMotionDone by mutableStateOf(false)
 
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface SplashThemeEntryPoint {
+        fun themeModeController(): ThemeModeController
+    }
+
     @OptIn(ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        // FIX-8: Read ThemeMode via Hilt EntryPoint before super.onCreate()/installSplashScreen()
+        // because field injection has not run yet.
+        val initialThemeMode = EntryPointAccessors.fromApplication(
+            applicationContext,
+            SplashThemeEntryPoint::class.java,
+        ).themeModeController().themeMode.value
+        val isConfigNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val activeThemeKey = resolveActiveSplashThemeKey(initialThemeMode, isConfigNight)
+        val activeSpec = SplashThemeRegistry.Default.resolve(activeThemeKey)
+        val overlayRes = resolveSplashOverlayToApply(
+            spec = activeSpec,
+            isConfigNight = isConfigNight,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+        if (overlayRes != null) {
+            theme.applyStyle(overlayRes, true)
+        }
         // FIX-4a: Snapshot splash theme attributes before installSplashScreen() switches to postSplashScreenTheme.
-        splashTokens = resolveSplashThemeTokens(theme, resources)
+        splashTokens = resolveSplashThemeTokens(theme, resources, fallbackSpec = activeSpec)
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

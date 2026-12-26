@@ -3,6 +3,7 @@ package me.sunzheng.mana.ui.motion
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -25,10 +26,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -39,6 +42,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import me.sunzheng.mana.R
+import me.sunzheng.mana.ui.theme.LocalManaFavoriteStatusColors
+import me.sunzheng.mana.ui.theme.ManaFavoriteStatusColors
 
 /** Test tag for the favorite chip's delayed independent loading indicator. */
 const val FavoriteChipProgressTestTag = "mana-detail-favorite-progress"
@@ -48,7 +53,25 @@ private const val FAVORITE_PROGRESS_FADE_IN_MS = 120
 private const val FAVORITE_PROGRESS_EXPAND_MS = 160
 private const val FAVORITE_PROGRESS_FADE_OUT_MS = 100
 private const val FAVORITE_PROGRESS_SHRINK_MS = 120
+private const val FAVORITE_LABEL_COLOR_DURATION_MS = 160
 private const val FAVORITE_REDUCED_PROGRESS_FRACTION = 0.75f
+
+/**
+ * Maps a favorite status index (`0..5`) to its semantic label color token (locked F-2 / D2b-1).
+ *
+ * Out-of-range values fall back to [ManaFavoriteStatusColors.uncollected].
+ */
+internal fun resolveFavoriteStatusLabelColor(
+    status: Int,
+    colors: ManaFavoriteStatusColors,
+): Color = when (status) {
+    1 -> colors.wish
+    2 -> colors.watched
+    3 -> colors.watching
+    4 -> colors.pause
+    5 -> colors.abandoned
+    else -> colors.uncollected
+}
 
 private val FAVORITE_PROGRESS_SIZE = 16.dp
 private val FAVORITE_PROGRESS_STROKE = 2.dp
@@ -87,10 +110,25 @@ fun FavoriteStatusChipWithLoading(
         }
     }
 
+    val favoriteColors = LocalManaFavoriteStatusColors.current
+    val targetLabelColor = resolveFavoriteStatusLabelColor(status, favoriteColors)
+    val labelColor by if (reducedMotion) {
+        rememberUpdatedState(targetLabelColor)
+    } else {
+        animateColorAsState(
+            targetValue = targetLabelColor,
+            animationSpec = tween(
+                durationMillis = FAVORITE_LABEL_COLOR_DURATION_MS,
+                easing = ManaMotionSpec.StandardEasing,
+            ),
+            label = "FavoriteChipLabelColor",
+        )
+    }
     val defaultColors = AssistChipDefaults.assistChipColors()
     val chipColors = AssistChipDefaults.assistChipColors(
+        labelColor = labelColor,
         disabledContainerColor = defaultColors.containerColor,
-        disabledLabelColor = defaultColors.labelColor,
+        disabledLabelColor = labelColor,
         disabledLeadingIconContentColor = defaultColors.leadingIconContentColor,
         disabledTrailingIconContentColor = defaultColors.trailingIconContentColor,
     )
@@ -193,7 +231,12 @@ fun FavoriteStatusChipWithLoading(
         ) {
             labels.forEachIndexed { index, label ->
                 DropdownMenuItem(
-                    text = { Text(text = label) },
+                    text = {
+                        Text(
+                            text = label,
+                            color = resolveFavoriteStatusLabelColor(index, favoriteColors),
+                        )
+                    },
                     onClick = {
                         expanded = false
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
