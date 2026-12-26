@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.sunzheng.mana.home.bangumi.prefersJapaneseName
+import me.sunzheng.mana.ui.motion.PlayerDoubleTapFeedback
 import me.sunzheng.mana.videoplayer.ProgressThrottle
 import javax.inject.Inject
 
@@ -91,6 +92,7 @@ data class PlayerUiState(
     val gestureHint: PlayerGestureHint? = null,
     val seekHint: PlayerSeekHint? = null,
     val watchProgressPrompt: PlayerWatchProgressPrompt? = null,
+    val doubleTapFeedback: PlayerDoubleTapFeedback? = null,
     val errorMessage: String? = null,
 ) {
     /** 片源入口仅在多片源时出现（与旧 `action_source` 的可见性一致）。 */
@@ -144,6 +146,9 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
 
     /** 200ms 进度节流器；与数据层 `VideoPlayerVideoModel.progressThrottle` 共用同一实现。 */
     private val progressThrottle = ProgressThrottle(PROGRESS_THROTTLE_MS)
+
+    /** Monotonically increasing token for centered double-tap feedback overlay events. */
+    private var doubleTapFeedbackToken = 0L
 
     // ---------------------------------------------------------------- 引擎 → UI
 
@@ -334,6 +339,17 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
 
     fun togglePlayPause() {
         actions?.togglePlayPause()
+    }
+
+    /** Emits a new centered double-tap feedback event reflecting the toggled play state. */
+    fun showDoubleTapFeedback(resultPlaying: Boolean) {
+        doubleTapFeedbackToken += 1L
+        _uiState.value = _uiState.value.copy(
+            doubleTapFeedback = PlayerDoubleTapFeedback(
+                token = doubleTapFeedbackToken,
+                resultPlaying = resultPlaying,
+            ),
+        )
     }
 
     fun seekTo(positionMs: Long) {

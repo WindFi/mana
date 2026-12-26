@@ -6,6 +6,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.liveData
+import androidx.lifecycle.map
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -19,7 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.sunzheng.mana.core.AnnounceModel
 import me.sunzheng.mana.core.WatchProgress
+import me.sunzheng.mana.core.net.ApiErrorResponse
 import me.sunzheng.mana.core.net.ApiResponse
+import me.sunzheng.mana.core.net.ApiSuccessResponse
 import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.Status
 import me.sunzheng.mana.core.net.v2.ApiService
@@ -389,8 +392,31 @@ class BangumiRepository {
             }
 
             override fun createCall(): LiveData<ApiResponse<Response>> =
-                apiService.putBangumiFavoriteStatus(id.toString(),
-                    FavoriteStatusRequest().apply { this.status = status }
-                )
+                apiService.putBangumiFavoriteStatus(
+                    id.toString(),
+                    FavoriteStatusRequest().apply { this.status = status },
+                ).map(::normalizeFavoriteUpdateResponse)
         }.asLiveData()
+}
+
+/**
+ * Normalizes HTTP 200 responses whose business status code is non-zero into [ApiErrorResponse],
+ * preventing silent false-success favorite updates (FIX-6 / Gap-4).
+ */
+internal fun normalizeFavoriteUpdateResponse(
+    apiResponse: ApiResponse<Response>,
+): ApiResponse<Response> = when (apiResponse) {
+    is ApiSuccessResponse -> {
+        if (apiResponse.body.status != 0L) {
+            ApiErrorResponse(
+                apiResponse.body.message
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Favorite update failed (status=${apiResponse.body.status})",
+            )
+        } else {
+            apiResponse
+        }
+    }
+
+    else -> apiResponse
 }

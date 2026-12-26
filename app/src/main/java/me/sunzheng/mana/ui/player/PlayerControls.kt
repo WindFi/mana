@@ -1,6 +1,9 @@
 package me.sunzheng.mana.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +41,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,6 +53,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.home.bangumi.prefersJapaneseName
 import me.sunzheng.mana.ui.components.ManaImage
+import me.sunzheng.mana.ui.motion.ManaMotionSpec
+import me.sunzheng.mana.ui.motion.rememberReducedMotion
 import me.sunzheng.mana.videoplayer.gesture.GestureMath
 
 /** 播放页覆盖层控件与手势浮层的测试锚点（TC-116 / TC-117 / TC-118）。 */
@@ -346,6 +358,38 @@ private fun PlayerProgressBar(
 }
 
 /**
+ * Resolves the initial scroll index for [PlayerEpisodePanel] on frame 0 (Req-7 / TC-117).
+ * Returns [currentIndex] when valid, otherwise `0`.
+ */
+internal fun resolveEpisodePanelInitialScrollIndex(
+    currentIndex: Int,
+    episodeCount: Int,
+): Int = if (currentIndex in 0 until episodeCount) currentIndex else 0
+
+/**
+ * Resolves whether a one-shot deferred `scrollToItem` should run for [PlayerEpisodePanel].
+ *
+ * Returns a non-null target only while the panel is open, has not yet been positioned,
+ * the user has not interacted/scrolled, and [currentIndex] is inside `0 until episodeCount`.
+ */
+internal fun resolveEpisodePanelDeferredScrollTarget(
+    isPanelOpen: Boolean,
+    hasInitialPositioned: Boolean,
+    hasUserInteracted: Boolean,
+    currentIndex: Int,
+    episodeCount: Int,
+): Int? = if (
+    isPanelOpen &&
+    !hasInitialPositioned &&
+    !hasUserInteracted &&
+    currentIndex in 0 until episodeCount
+) {
+    currentIndex
+} else {
+    null
+}
+
+/**
  * 播放页选集面板（TC-117）：右侧约 240dp、半透明深色底、占满屏高、单列纵向。
  *
  * 每行封面约 128dp 高，封面上叠加集数与标题（标题最多 2 行）；列表按 `episodeNo` 倒序，
@@ -360,15 +404,48 @@ fun PlayerEpisodePanel(
     modifier: Modifier = Modifier,
     jaFirst: Boolean = false,
     appLanguage: String? = null,
+    isPanelOpen: Boolean = true,
+    listState: LazyListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = resolveEpisodePanelInitialScrollIndex(
+            currentIndex = currentIndex,
+            episodeCount = episodes.size,
+        ),
+    ),
 ) {
     val localLanguage = LocalConfiguration.current.locales.let { locales ->
         if (locales.isEmpty) null else locales[0].language
     }
     val preferJapanese = prefersJapaneseName(appLanguage ?: localLanguage, jaFirst)
-    val listState = rememberLazyListState()
-    LaunchedEffect(currentIndex, episodes.size) {
-        if (currentIndex in episodes.indices) {
-            listState.scrollToItem(currentIndex)
+    var hasInitialPositioned by remember {
+        mutableStateOf(currentIndex in episodes.indices)
+    }
+    var hasUserInteracted by remember { mutableStateOf(false) }
+
+    if (!hasInitialPositioned) {
+        LaunchedEffect(listState) {
+            snapshotFlow {
+                listState.isScrollInProgress ||
+                    listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0
+            }.collect { interacted ->
+                if (interacted) {
+                    hasUserInteracted = true
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isPanelOpen, currentIndex, episodes.size) {
+        val target = resolveEpisodePanelDeferredScrollTarget(
+            isPanelOpen = isPanelOpen,
+            hasInitialPositioned = hasInitialPositioned,
+            hasUserInteracted = hasUserInteracted,
+            currentIndex = currentIndex,
+            episodeCount = episodes.size,
+        )
+        if (target != null) {
+            listState.scrollToItem(target)
+            hasInitialPositioned = true
         }
     }
     LazyColumn(
@@ -393,15 +470,19 @@ fun PlayerEpisodePanel(
                 preferJapanese = preferJapanese,
                 episodeNo = episode.episodeNo,
             )
-            val interactionModifier = if (selected) {
+            val interactionModifier = if (selected || !isPanelOpen) {
                 Modifier
                     .clickable(enabled = false, onClick = {})
                     .pointerInput(Unit) {
-                        // 当前播放项不可二次点击：仅拦截单点避免穿透到视频区，不阻断列表滚动
+                        // Disable repeat clicks during exit and swallow taps so they do not reach the video surface.
                         detectTapGestures { }
                     }
             } else {
-                Modifier.clickable { onSelect(episode.index) }
+                Modifier.clickable {
+                    hasUserInteracted = true
+                    hasInitialPositioned = true
+                    onSelect(episode.index)
+                }
             }
             Box(
                 modifier = Modifier
@@ -634,11 +715,34 @@ fun PlayerWatchProgressPrompt(
     }
 }
 
-/** 缓冲指示。 */
+/** Buffering indicator with instant hide when suppressed and 120ms fade-back on resume. */
 @Composable
-fun PlayerBufferingIndicator(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = OnVideoContent)
+fun PlayerBufferingIndicator(
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    reducedMotion: Boolean = rememberReducedMotion(),
+) {
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!visible || reducedMotion) {
+            snap()
+        } else {
+            tween(
+                durationMillis = BUFFERING_FADE_BACK_MS,
+                easing = ManaMotionSpec.EmphasizedDecelerate,
+            )
+        },
+        label = "playerBufferingAlpha",
+    )
+    if (alpha > 0.001f) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .graphicsLayer { this.alpha = alpha },
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = OnVideoContent)
+        }
     }
 }
 
@@ -727,3 +831,4 @@ private val PlayerCloseIcon: ImageVector by lazy {
 private val PANEL_WIDTH = 240.dp
 private val EPISODE_COVER_HEIGHT = 128.dp
 private val PROGRESS_BAR_HEIGHT = 13.dp
+private const val BUFFERING_FADE_BACK_MS = 120

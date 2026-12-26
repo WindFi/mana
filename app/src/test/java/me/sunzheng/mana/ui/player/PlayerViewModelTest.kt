@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui.player
 
+import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
 import me.sunzheng.mana.EpisodeClickAutoPlayTracker
 import me.sunzheng.mana.OnlineVideoFileAction
@@ -12,6 +13,7 @@ import me.sunzheng.mana.onLocalProbeMissedWithoutDeferred
 import me.sunzheng.mana.onVideoFilesFetchTerminated
 import me.sunzheng.mana.resolveNextAutoPlayPosition
 import me.sunzheng.mana.resolveOnlineVideoFileAction
+import me.sunzheng.mana.resolvePlayStateDoubleTapOutcome
 import me.sunzheng.mana.resolvePlaybackUriApplyAction
 import me.sunzheng.mana.videoplayer.VideoRepository
 import me.sunzheng.mana.videoplayer.compareEpisodeEntitiesAscending
@@ -765,5 +767,240 @@ class PlayerViewModelTest {
         assertNull(resolveNextAutoPlayPosition(currentPosition = 0, episodeCount = 0))
         assertNull(resolveNextAutoPlayPosition(currentPosition = -1, episodeCount = 4))
         assertNull(resolveNextAutoPlayPosition(currentPosition = 4, episodeCount = 4))
+    }
+
+    // ---------------------------- Gap-1: double-tap feedback ----------------------------
+
+    @Test
+    fun `double tap feedback token increments monotonically and reflects resultPlaying`() {
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        val first = checkNotNull(viewModel.uiState.value.doubleTapFeedback)
+        assertEquals(1L, first.token)
+        assertFalse(first.resultPlaying)
+
+        viewModel.showDoubleTapFeedback(resultPlaying = true)
+        val second = checkNotNull(viewModel.uiState.value.doubleTapFeedback)
+        assertEquals(2L, second.token)
+        assertTrue(second.resultPlaying)
+
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        val third = checkNotNull(viewModel.uiState.value.doubleTapFeedback)
+        assertEquals(3L, third.token)
+        assertFalse(third.resultPlaying)
+    }
+
+    @Test
+    fun `togglePlayPause button does not emit double tap feedback`() {
+        viewModel.togglePlayPause()
+
+        assertEquals(1, actions.playPauseCount)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+    }
+
+    @Test
+    fun `resolvePlayStateDoubleTapOutcome covers inactive ended and toggle branches`() {
+        // Inactive / error sessions return null
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = false,
+                isConnected = true,
+                playbackState = Player.STATE_READY,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = true,
+                isPlaying = true,
+            ),
+        )
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = false,
+                playbackState = Player.STATE_READY,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = true,
+                isPlaying = true,
+            ),
+        )
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_IDLE,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = false,
+                isPlaying = false,
+            ),
+        )
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_READY,
+                itemCount = 0,
+                hasError = false,
+                playWhenReady = false,
+                isPlaying = false,
+            ),
+        )
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_READY,
+                itemCount = 1,
+                hasError = true,
+                playWhenReady = false,
+                isPlaying = false,
+            ),
+        )
+
+        // STATE_ENDED replays to true only if replay succeeded
+        assertEquals(
+            true,
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_ENDED,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = true,
+                isPlaying = false,
+                replaySucceeded = true,
+            ),
+        )
+        assertNull(
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_ENDED,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = true,
+                isPlaying = false,
+                replaySucceeded = false,
+            ),
+        )
+
+        // Normal toggle branches
+        assertEquals(
+            false,
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_READY,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = true,
+                isPlaying = false,
+            ),
+        )
+        assertEquals(
+            false,
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_BUFFERING,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = false,
+                isPlaying = true,
+            ),
+        )
+        assertEquals(
+            true,
+            resolvePlayStateDoubleTapOutcome(
+                hasController = true,
+                isConnected = true,
+                playbackState = Player.STATE_READY,
+                itemCount = 1,
+                hasError = false,
+                playWhenReady = false,
+                isPlaying = false,
+            ),
+        )
+    }
+
+    // ---------------------------- Req-7: episode panel positioning ----------------------------
+
+    @Test
+    fun `resolveEpisodePanelInitialScrollIndex returns valid index or zero`() {
+        assertEquals(0, resolveEpisodePanelInitialScrollIndex(currentIndex = -1, episodeCount = 10))
+        assertEquals(0, resolveEpisodePanelInitialScrollIndex(currentIndex = 0, episodeCount = 10))
+        assertEquals(6, resolveEpisodePanelInitialScrollIndex(currentIndex = 6, episodeCount = 10))
+        assertEquals(9, resolveEpisodePanelInitialScrollIndex(currentIndex = 9, episodeCount = 10))
+        assertEquals(0, resolveEpisodePanelInitialScrollIndex(currentIndex = 10, episodeCount = 10))
+        assertEquals(0, resolveEpisodePanelInitialScrollIndex(currentIndex = 0, episodeCount = 0))
+    }
+
+    @Test
+    fun `resolveEpisodePanelDeferredScrollTarget enforces triple lock`() {
+        // Only open + not yet positioned + not yet interacted + valid index returns target
+        assertEquals(
+            5,
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = true,
+                hasInitialPositioned = false,
+                hasUserInteracted = false,
+                currentIndex = 5,
+                episodeCount = 12,
+            ),
+        )
+
+        // Panel closing/closed blocks scroll
+        assertNull(
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = false,
+                hasInitialPositioned = false,
+                hasUserInteracted = false,
+                currentIndex = 5,
+                episodeCount = 12,
+            ),
+        )
+
+        // Already positioned blocks scroll
+        assertNull(
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = true,
+                hasInitialPositioned = true,
+                hasUserInteracted = false,
+                currentIndex = 5,
+                episodeCount = 12,
+            ),
+        )
+
+        // User already interacted/scrolled blocks scroll
+        assertNull(
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = true,
+                hasInitialPositioned = false,
+                hasUserInteracted = true,
+                currentIndex = 5,
+                episodeCount = 12,
+            ),
+        )
+
+        // Out-of-bounds or empty list returns null
+        assertNull(
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = true,
+                hasInitialPositioned = false,
+                hasUserInteracted = false,
+                currentIndex = -1,
+                episodeCount = 12,
+            ),
+        )
+        assertNull(
+            resolveEpisodePanelDeferredScrollTarget(
+                isPanelOpen = true,
+                hasInitialPositioned = false,
+                hasUserInteracted = false,
+                currentIndex = 0,
+                episodeCount = 0,
+            ),
+        )
     }
 }

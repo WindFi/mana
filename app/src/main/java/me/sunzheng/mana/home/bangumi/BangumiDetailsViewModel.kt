@@ -227,9 +227,18 @@ internal fun reduceBangumiAndFavorite(
     )
 }
 
+/** Pure re-entry guard for 2a-A favorite status selection. */
+internal fun shouldAcceptFavoriteStatusUpdate(
+    isFavoriteUpdating: Boolean,
+    previousStatus: Int,
+    requestedStatus: Int,
+): Boolean = !isFavoriteUpdating && requestedStatus != previousStatus
+
 /**
- * 收藏切换的归约：成功保持新状态，失败回滚到 [previousStatus] 并记录提示
- * （对位基线「失败回滚 + Toast」）。
+ * Reduces favorite status updates using 2a-A semantics:
+ * - LOADING keeps [previousStatus] while flagging `isFavoriteUpdating = true`;
+ * - SUCCESS switches to server-confirmed `resource.data` (falling back to [requestedStatus]);
+ * - ERROR retains [previousStatus] and exposes the error message.
  */
 internal fun reduceFavoriteState(
     previous: BangumiDetailsUiState,
@@ -238,13 +247,13 @@ internal fun reduceFavoriteState(
     resource: Resource<Int>,
 ): BangumiDetailsUiState = when (resource.code) {
     Status.LOADING -> previous.copy(
-        favoriteStatus = requestedStatus,
+        favoriteStatus = previousStatus,
         isFavoriteUpdating = true,
         errorMessage = null,
     )
 
     Status.SUCCESS -> previous.copy(
-        favoriteStatus = requestedStatus,
+        favoriteStatus = resource.data ?: requestedStatus,
         isFavoriteUpdating = false,
         errorMessage = null,
     )
@@ -379,13 +388,21 @@ class BangumiDetailsViewModel @Inject constructor(
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
     }
 
-    /** 收藏切换：先乐观更新，成功后保持；失败回滚（TC-055）。 */
+    /** Updates favorite status using 2a-A semantics with re-entry guard while syncing. */
     fun selectFavoriteStatus(status: Int) {
         val bangumiId = currentBangumiId ?: return
         val previousStatus = _uiState.value.favoriteStatus
-        if (status == previousStatus) return
+        if (
+            !shouldAcceptFavoriteStatusUpdate(
+                isFavoriteUpdating = _uiState.value.isFavoriteUpdating,
+                previousStatus = previousStatus,
+                requestedStatus = status,
+            )
+        ) {
+            return
+        }
         _uiState.update {
-            it.copy(favoriteStatus = status, isFavoriteUpdating = true, errorMessage = null)
+            it.copy(isFavoriteUpdating = true, errorMessage = null)
         }
         favoriteJob?.cancel()
         favoriteJob = viewModelScope.launch {

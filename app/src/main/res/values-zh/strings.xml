@@ -236,8 +236,11 @@
     <string name="mana_state_retry">重试</string>
     <string name="compose_detail_back">返回</string>
     <string name="compose_detail_favorite">收藏状态</string>
+    <string name="compose_detail_favorite_updating">正在更新收藏状态</string>
     <string name="compose_detail_summary_expand">展开</string>
     <string name="compose_detail_summary_collapse">收起</string>
+    <string name="compose_detail_summary_expand_a11y">展开简介</string>
+    <string name="compose_detail_summary_collapse_a11y">收起简介</string>
     <string name="compose_detail_load_failed">详情加载失败，请重试</string>
     <string name="compose_search_back">返回</string>
     <string name="compose_search_clear">清除</string>
