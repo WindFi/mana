@@ -343,13 +343,24 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
 
     /** Emits a new centered double-tap feedback event reflecting the toggled play state. */
     fun showDoubleTapFeedback(resultPlaying: Boolean) {
+        val current = _uiState.value
+        if (current.gestureHint != null || current.seekHint != null) {
+            return
+        }
         doubleTapFeedbackToken += 1L
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = current.copy(
             doubleTapFeedback = PlayerDoubleTapFeedback(
                 token = doubleTapFeedbackToken,
                 resultPlaying = resultPlaying,
             ),
         )
+    }
+
+    /** Clears a consumed double-tap feedback event so it never replays after suppression or recreation. */
+    fun consumeDoubleTapFeedback(token: Long) {
+        val current = _uiState.value.doubleTapFeedback ?: return
+        if (current.token != token) return
+        _uiState.value = _uiState.value.copy(doubleTapFeedback = null)
     }
 
     fun seekTo(positionMs: Long) {
@@ -372,6 +383,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             gestureHint = PlayerGestureHint(PlayerGestureKind.BRIGHTNESS, value.coerceIn(0, 100)),
             seekHint = null,
+            doubleTapFeedback = null,
         )
     }
 
@@ -379,6 +391,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             gestureHint = PlayerGestureHint(PlayerGestureKind.VOLUME, value.coerceAtLeast(0)),
             seekHint = null,
+            doubleTapFeedback = null,
         )
     }
 
@@ -386,6 +399,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             seekHint = PlayerSeekHint(positionMs.coerceAtLeast(0L), durationMs.coerceAtLeast(0L)),
             gestureHint = null,
+            doubleTapFeedback = null,
         )
     }
 

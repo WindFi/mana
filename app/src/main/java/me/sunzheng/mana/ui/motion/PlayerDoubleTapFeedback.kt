@@ -69,6 +69,9 @@ private const val DOUBLE_TAP_EXIT_SCALE = 1.06f
  * - Exit: concurrent alpha (1 -> 0) + scale (1.0 -> 1.06) over 200ms EmphasizedAccelerate (800ms total).
  * - Rapid repeat: keeps alpha at 1.0, swaps icon immediately, re-bounces scale from 0.88.
  * - Reduced motion: snaps at full size/opacity for 450ms then snaps out.
+ * - One-shot consumption: each token is consumed once and cleared via [onFeedbackConsumed];
+ *   suppression hides/cancels in-flight feedback and discards events arriving while suppressed
+ *   without replaying on release or recreation.
  */
 @Composable
 fun PlayerDoubleTapFeedbackOverlay(
@@ -77,10 +80,16 @@ fun PlayerDoubleTapFeedbackOverlay(
     suppressed: Boolean = false,
     reducedMotion: Boolean = rememberReducedMotion(),
     onActiveChanged: (Boolean) -> Unit = {},
+    onFeedbackConsumed: (Long) -> Unit = {},
 ) {
+    val currentSuppressed by rememberUpdatedState(suppressed)
+    val currentReducedMotion by rememberUpdatedState(reducedMotion)
     val currentOnActiveChanged by rememberUpdatedState(onActiveChanged)
+    val currentOnFeedbackConsumed by rememberUpdatedState(onFeedbackConsumed)
     var visible by remember { mutableStateOf(false) }
     var displayedPlaying by remember { mutableStateOf(true) }
+    var lastHandledToken by remember { mutableStateOf<Long?>(null) }
+    var activeFeedback by remember { mutableStateOf<PlayerDoubleTapFeedback?>(null) }
     val alpha = remember { Animatable(0f) }
     val scale = remember { Animatable(DOUBLE_TAP_ENTRY_SCALE) }
 
@@ -90,28 +99,62 @@ fun PlayerDoubleTapFeedbackOverlay(
         }
     }
 
-    LaunchedEffect(feedback?.token, suppressed, reducedMotion) {
-        if (feedback == null || suppressed) {
+    // Consume each incoming token at most once so clearing feedback to null does not cancel
+    // an active animation keyed on activeFeedback?.token.
+    LaunchedEffect(feedback?.token) {
+        val incoming = feedback ?: return@LaunchedEffect
+        if (incoming.token == lastHandledToken) return@LaunchedEffect
+        lastHandledToken = incoming.token
+        currentOnFeedbackConsumed(incoming.token)
+        if (currentSuppressed) {
+            if (visible || activeFeedback != null || alpha.value > 0f) {
+                activeFeedback = null
+                visible = false
+                currentOnActiveChanged(false)
+                alpha.snapTo(0f)
+                scale.snapTo(DOUBLE_TAP_ENTRY_SCALE)
+            }
+            return@LaunchedEffect
+        }
+        activeFeedback = incoming
+    }
+
+    // Suppression only hides and cancels in-flight feedback; releasing it never replays old tokens.
+    LaunchedEffect(suppressed) {
+        if (suppressed && (visible || activeFeedback != null || alpha.value > 0f)) {
+            activeFeedback = null
             visible = false
+            currentOnActiveChanged(false)
             alpha.snapTo(0f)
             scale.snapTo(DOUBLE_TAP_ENTRY_SCALE)
+        }
+    }
+
+    LaunchedEffect(activeFeedback?.token) {
+        val target = activeFeedback ?: return@LaunchedEffect
+        if (currentSuppressed) {
+            activeFeedback = null
+            visible = false
             currentOnActiveChanged(false)
+            alpha.snapTo(0f)
+            scale.snapTo(DOUBLE_TAP_ENTRY_SCALE)
             return@LaunchedEffect
         }
 
         val isRestart = visible && alpha.value > 0.01f
-        displayedPlaying = feedback.resultPlaying
+        displayedPlaying = target.resultPlaying
         visible = true
         currentOnActiveChanged(true)
 
-        if (reducedMotion) {
+        if (currentReducedMotion) {
             alpha.snapTo(1f)
             scale.snapTo(1f)
             delay(DOUBLE_TAP_REDUCED_HOLD_MS)
             visible = false
+            activeFeedback = null
+            currentOnActiveChanged(false)
             alpha.snapTo(0f)
             scale.snapTo(DOUBLE_TAP_ENTRY_SCALE)
-            currentOnActiveChanged(false)
             return@LaunchedEffect
         }
 
@@ -167,7 +210,10 @@ fun PlayerDoubleTapFeedbackOverlay(
         }
 
         visible = false
+        activeFeedback = null
         currentOnActiveChanged(false)
+        alpha.snapTo(0f)
+        scale.snapTo(DOUBLE_TAP_ENTRY_SCALE)
     }
 
     if (visible && alpha.value > 0.001f) {

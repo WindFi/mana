@@ -107,6 +107,7 @@ fun PlayerScreen(
             feedback = state.doubleTapFeedback,
             suppressed = state.gestureHint != null || state.seekHint != null,
             onActiveChanged = { doubleTapFeedbackActive = it },
+            onFeedbackConsumed = viewModel::consumeDoubleTapFeedback,
         )
 
         PlayerControlsAnimation(

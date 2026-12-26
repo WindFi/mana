@@ -20,6 +20,7 @@ import me.sunzheng.mana.videoplayer.compareEpisodeEntitiesAscending
 import me.sunzheng.mana.videoplayer.mergeAndSortUnique
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -796,6 +797,64 @@ class PlayerViewModelTest {
         viewModel.togglePlayPause()
 
         assertEquals(1, actions.playPauseCount)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+    }
+
+    @Test
+    fun `consumeDoubleTapFeedback clears matching token and ignores stale token`() {
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        val first = checkNotNull(viewModel.uiState.value.doubleTapFeedback)
+
+        // Stale or mismatched token must not clear the current event
+        viewModel.consumeDoubleTapFeedback(first.token + 99L)
+        assertEquals(first, viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.consumeDoubleTapFeedback(first.token)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        // Re-consuming the cleared token is a safe no-op
+        viewModel.consumeDoubleTapFeedback(first.token)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+    }
+
+    @Test
+    fun `double tap feedback is dropped while gesture or seek hint is active`() {
+        viewModel.showSeekHint(positionMs = 10_000L, durationMs = 60_000L)
+        viewModel.showDoubleTapFeedback(resultPlaying = true)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.clearTransientHints()
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.showBrightnessHint(40)
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.clearTransientHints()
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        // Next double-tap after hints clear emits normally
+        viewModel.showDoubleTapFeedback(resultPlaying = true)
+        assertEquals(true, viewModel.uiState.value.doubleTapFeedback?.resultPlaying)
+    }
+
+    @Test
+    fun `showing gesture or seek hint clears pending double tap feedback`() {
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        assertNotNull(viewModel.uiState.value.doubleTapFeedback)
+        viewModel.showSeekHint(positionMs = 15_000L, durationMs = 60_000L)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.clearTransientHints()
+        viewModel.showDoubleTapFeedback(resultPlaying = true)
+        assertNotNull(viewModel.uiState.value.doubleTapFeedback)
+        viewModel.showBrightnessHint(55)
+        assertNull(viewModel.uiState.value.doubleTapFeedback)
+
+        viewModel.clearTransientHints()
+        viewModel.showDoubleTapFeedback(resultPlaying = false)
+        assertNotNull(viewModel.uiState.value.doubleTapFeedback)
+        viewModel.showVolumeHint(10)
         assertNull(viewModel.uiState.value.doubleTapFeedback)
     }
 
