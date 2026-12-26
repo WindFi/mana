@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MANA-89 Gap-3 (Option D): Default splash wordmark and rule colors.
+  Override via ThemeOverlay or inject SplashThemeTokens in Compose for multi-theme support.
+-->
+<resources>
+    <color name="mana_splash_wordmark">#FFFFFFFF</color>
+    <color name="mana_splash_rule">#FFFFFFFF</color>
+</resources>

@@ -4,7 +4,10 @@ import android.content.Context
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
 import coil3.intercept.Interceptor
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.network.CacheStrategy
+import coil3.network.ConnectivityChecker
+import coil3.network.NetworkFetcher
+import coil3.network.okhttp.asNetworkClient
 import coil3.request.ImageResult
 import coil3.size.Dimension
 import dagger.hilt.EntryPoint
@@ -65,11 +68,26 @@ class ManaImageLoader @Inject constructor(
     okHttpClient: OkHttpClient,
 ) {
 
+    private val networkScheduler = LifoPermitScheduler(LifoPermitScheduler.DEFAULT_NETWORK_PERMITS)
+    private val decoderDispatcher = createLifoDecoderDispatcher()
+
     val imageLoader: ImageLoader = ImageLoader.Builder(context)
         .components {
             add(ImageKitRewriteInterceptor())
-            add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+            add(
+                NetworkFetcher.Factory(
+                    networkClient = {
+                        LifoNetworkClient(
+                            delegate = okHttpClient.asNetworkClient(),
+                            scheduler = networkScheduler,
+                        )
+                    },
+                    cacheStrategy = { CacheStrategy.DEFAULT },
+                    connectivityChecker = ::ConnectivityChecker,
+                ),
+            )
         }
+        .decoderCoroutineContext(decoderDispatcher)
         .build()
 
     companion object {

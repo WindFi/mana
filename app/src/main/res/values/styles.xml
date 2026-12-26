@@ -111,6 +111,18 @@
         <item name="android:textAppearanceListItem">@style/TextAppearance.ListItem.Title</item>
     </style>
 
+    <!-- MANA-89 Gap-3 (Option D): Pure brand background splash handed off to Compose kinetic wordmark -->
+    <style name="Theme.Mana.Splash.Kinetic" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">?attr/manaSplashBackground</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.MainActivity</item>
+        <item name="manaSplashBackground">@color/ic_launcher_background</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark</item>
+        <item name="manaSplashRule">@color/mana_splash_rule</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
     <style name="AppTheme.BangumiDetailsActivity" parent="AppTheme.NoActionBar.NoStatusBar">
         <item name="colorAccent">@color/colorPrimary</item>
         <item name="cardViewStyle">@style/CardView</item>
