@@ -61,14 +61,14 @@ import me.sunzheng.mana.ui.theme.SplashThemeSpec
 internal const val DEFAULT_SPLASH_RULE_ALPHA = 0.92f
 internal const val DEFAULT_SPLASH_LIGHT_SYSTEM_BAR_ICONS = true
 
-internal const val SPLASH_LETTER_M_DELAY_MS = 40L
-internal const val SPLASH_LETTER_A_DELAY_MS = 120L
-internal const val SPLASH_RULE_DELAY_MS = 220L
-internal const val SPLASH_LETTER_ALPHA_DURATION_MS = 180
-internal const val SPLASH_LETTER_TRANSLATE_DURATION_MS = 300
-internal const val SPLASH_LETTER_SCALE_WINDOW_MS = 420L
-internal const val SPLASH_RULE_WIDTH_DURATION_MS = 280
-internal const val SPLASH_RULE_ALPHA_DURATION_MS = 100
+internal const val SPLASH_LETTER_M_DELAY_MS = 8L
+internal const val SPLASH_LETTER_A_DELAY_MS = 64L
+internal const val SPLASH_RULE_DELAY_MS = 120L
+internal const val SPLASH_LETTER_ALPHA_DURATION_MS = 120
+internal const val SPLASH_LETTER_TRANSLATE_DURATION_MS = 220
+internal const val SPLASH_LETTER_SCALE_WINDOW_MS = 320L
+internal const val SPLASH_RULE_WIDTH_DURATION_MS = 220
+internal const val SPLASH_RULE_ALPHA_DURATION_MS = 80
 internal const val SPLASH_LOCKUP_HOLD_MS = 640L
 internal const val SPLASH_EXIT_RULE_WIDTH_DURATION_MS = 140
 internal const val SPLASH_EXIT_RULE_ALPHA_DURATION_MS = 120
@@ -78,8 +78,8 @@ internal const val SPLASH_EXIT_BG_DELAY_MS = 80L
 internal const val SPLASH_EXIT_BG_DURATION_MS = 180
 internal const val SPLASH_REDUCED_MOTION_HOLD_MS = 120L
 
-internal const val SPLASH_LETTER_INITIAL_TRANSLATE_Y_DP = 20f
-internal const val SPLASH_LETTER_INITIAL_SCALE = 0.82f
+internal const val SPLASH_LETTER_INITIAL_TRANSLATE_Y_DP = 16f
+internal const val SPLASH_LETTER_INITIAL_SCALE = 0.86f
 internal const val SPLASH_RULE_WIDTH_DP = 112f
 internal const val SPLASH_RULE_HEIGHT_DP = 3f
 internal const val SPLASH_RULE_CORNER_RADIUS_DP = 1.5f
@@ -214,14 +214,16 @@ fun rememberSplashThemeTokens(
 }
 
 /**
- * Option D kinetic wordmark cold-start splash overlay (900ms timeline, content-gated).
+ * Option D kinetic wordmark cold-start splash overlay (E3 balanced stagger, 900ms timeline,
+ * content-gated).
  *
  * Timeline:
- * - 0..40ms: pure splash background handoff
- * - 40ms: letter M fades, translates (+20dp -> 0), and springs (0.82 -> 1.0)
- * - 120ms: letter a enters with 80ms stagger (same curves)
- * - 220ms: brand rule expands (0 -> 112dp) and fades in to ruleAlpha
- * - 500..640ms: static lockup hold, gated on [contentReady]
+ * - 0..8ms: pure splash background handoff
+ * - 8ms: letter M fades (120ms), translates (+16dp -> 0, 220ms), and springs (0.86 -> 1.0,
+ *   320ms window); visibly present on 60Hz frame 1 (16.7ms)
+ * - 64ms: letter a enters with 56ms stagger (same curves)
+ * - 120ms: brand rule expands (0 -> 112dp, 220ms) and fades in to ruleAlpha (80ms)
+ * - 384..640ms: static lockup hold (rule full at 340ms), gated on [contentReady]
  * - Exit (260ms): rule retracts, wordmark fades/scales to 1.06x, at +80ms (720ms) calls
  *   [onReleaseSystemBars] and fades background out over 180ms, then calls [onFinished].
  */
