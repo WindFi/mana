@@ -11,11 +11,13 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -24,10 +26,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.preference.PreferenceManager
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.MainViewModel
+import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
 import me.sunzheng.mana.ui.onair.OnAirScreen
 
 /** 首页仪器 / UI 测试锚点。 */
@@ -73,6 +78,17 @@ fun HomeScreen(
     }
     val pagerState = rememberPagerState(pageCount = { HOME_TABS.size })
     val scope = rememberCoroutineScope()
+    val bottomBarController = LocalShellBottomBarController.current
+    // FIX-3: drop initial emission so returning from a detail page does not break the 320ms freeze.
+    LaunchedEffect(pagerState, bottomBarController) {
+        if (bottomBarController == null) return@LaunchedEffect
+        snapshotFlow { pagerState.currentPage }
+            .drop(1)
+            .distinctUntilChanged()
+            .collect {
+                bottomBarController.show()
+            }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(

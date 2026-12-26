@@ -301,4 +301,67 @@ class ShellChromeCompositionTest {
         assertEquals(68.dp, insets.calculateTopPadding())
         assertEquals(0.dp, insets.calculateBottomPadding())
     }
+
+    @Test
+    fun computeShellTabInsetsHiddenWithZeroNavBarDoesNotFallbackToExpandedBottom() {
+        val insets = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 80.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 80.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 0.dp,
+            bottomBarHideProgress = 1f,
+        )
+
+        assertEquals(0.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsInterpolatesBottomWithNavBarInsetOnNarrowScreen() {
+        val halfHidden = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 104.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 0.5f,
+        )
+        val hidden = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 0.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 1f,
+        )
+
+        assertEquals(64.dp, halfHidden.calculateBottomPadding())
+        assertEquals(24.dp, hidden.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsKeepsBottomZeroOnWideScreenRegardlessOfHideProgress() {
+        val insets = computeShellTabInsets(
+            isWide = true,
+            topInset = 68.dp,
+            bottomInset = 104.dp,
+            startInset = 88.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 84.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 0.5f,
+        )
+
+        assertEquals(0.dp, insets.calculateBottomPadding())
+    }
 }
