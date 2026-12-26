@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui.theme
 
+import android.app.UiModeManager
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import org.junit.Assert.assertEquals
@@ -33,10 +34,12 @@ class ThemeModeControllerTest {
     private fun controller(
         store: FakeStore,
         supportsFollowSystem: Boolean,
+        systemNightModeApplier: SystemNightModeApplier = SystemNightModeApplier {},
     ) = ThemeModeController(
         store = store,
         options = allOptions(),
         supportsFollowSystem = supportsFollowSystem,
+        systemNightModeApplier = systemNightModeApplier,
     )
 
     @Test
@@ -139,5 +142,40 @@ class ThemeModeControllerTest {
         }
         assertEquals(ThemeMode.LIGHT, ThemeMode.fromPreferenceValue(null))
         assertEquals(ThemeMode.LIGHT, ThemeMode.fromPreferenceValue(""))
+    }
+
+    @Test
+    fun `toUiModeManagerNightMode maps every theme mode`() {
+        assertEquals(UiModeManager.MODE_NIGHT_NO, toUiModeManagerNightMode(ThemeMode.LIGHT))
+        assertEquals(UiModeManager.MODE_NIGHT_YES, toUiModeManagerNightMode(ThemeMode.DARK))
+        assertEquals(UiModeManager.MODE_NIGHT_AUTO, toUiModeManagerNightMode(ThemeMode.SYSTEM))
+    }
+
+    @Test
+    fun `system night mode applier is invoked only on setThemeMode with normalized value`() {
+        val applied = mutableListOf<ThemeMode>()
+        val applier = SystemNightModeApplier { applied += it }
+
+        // Init (even when repairing persisted SYSTEM on API < 29) must not trigger global side effects.
+        val repairingController = controller(
+            store = FakeStore(ThemeMode.VALUE_SYSTEM),
+            supportsFollowSystem = false,
+            systemNightModeApplier = applier,
+        )
+        assertEquals(ThemeMode.LIGHT, repairingController.themeMode.value)
+        assertTrue(applied.isEmpty())
+
+        repairingController.setThemeMode(ThemeMode.DARK)
+        repairingController.setThemeMode(ThemeMode.SYSTEM)
+        assertEquals(listOf(ThemeMode.DARK, ThemeMode.LIGHT), applied)
+
+        val api29Applied = mutableListOf<ThemeMode>()
+        val api29Controller = controller(
+            store = FakeStore(),
+            supportsFollowSystem = true,
+            systemNightModeApplier = SystemNightModeApplier { api29Applied += it },
+        )
+        api29Controller.setThemeMode(ThemeMode.SYSTEM)
+        assertEquals(listOf(ThemeMode.SYSTEM), api29Applied)
     }
 }
