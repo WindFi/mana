@@ -622,10 +622,21 @@ class MainScaffoldTest {
 
         val afterRailBounds =
             composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getUnclippedBoundsInRoot()
+        val afterTopBarBounds =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot()
         assertEquals(initialRailBounds.left.value, afterRailBounds.left.value, 0.5f)
-        assertEquals(initialRailBounds.top.value, afterRailBounds.top.value, 0.5f)
+        assertEquals(initialRailBounds.right.value, afterRailBounds.right.value, 0.5f)
+        assertEquals(initialRailBounds.bottom.value, afterRailBounds.bottom.value, 0.5f)
+        // NavigationRail intentionally tracks the collapsing TopAppBar flush (no empty gap).
+        assertEquals(afterTopBarBounds.bottom.value, afterRailBounds.top.value, 0.5f)
         composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
+
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
     }
 }
 

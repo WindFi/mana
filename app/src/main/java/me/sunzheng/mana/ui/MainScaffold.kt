@@ -58,7 +58,8 @@ import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
 import me.sunzheng.mana.ui.motion.animatedBottomInset
 import me.sunzheng.mana.ui.motion.rememberShellBottomBarMotionState
 import me.sunzheng.mana.ui.motion.resolveBottomBarRouteTransition
-import me.sunzheng.mana.ui.motion.shellBottomBarMotion
+import me.sunzheng.mana.ui.motion.shellBottomBarSemantics
+import me.sunzheng.mana.ui.motion.shellBottomBarTranslation
 import me.sunzheng.mana.ui.navigation.ManaNavHost
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
@@ -437,8 +438,12 @@ fun MainScaffold(
                 if (shellChrome && !isWide) {
                     NavigationBar(
                         modifier = Modifier
+                            // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
+                            // translationY; keep clearAndSetSemantics after testTag so the
+                            // container tag remains queryable while descendants are cleared.
+                            .shellBottomBarTranslation(bottomBarState)
                             .testTag(ShellTestTags.NAV_BAR)
-                            .shellBottomBarMotion(bottomBarState)
+                            .shellBottomBarSemantics(bottomBarState)
                             .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
                     ) {
                         ShellTab.entries.forEach { tab ->

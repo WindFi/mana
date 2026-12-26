@@ -275,14 +275,25 @@ fun rememberShellBottomBarMotionState(
  * or alpha, and clears descendant accessibility semantics once hidden past the threshold.
  */
 fun Modifier.shellBottomBarMotion(state: ShellBottomBarMotionState): Modifier = this
-    .graphicsLayer {
+    .shellBottomBarTranslation(state)
+    .shellBottomBarSemantics(state)
+
+/**
+ * Applies only the draw-layer `translationY` for the bottom bar so callers can place `testTag`
+ * inside the translated coordinate space while keeping [shellBottomBarSemantics] after `testTag`.
+ */
+internal fun Modifier.shellBottomBarTranslation(state: ShellBottomBarMotionState): Modifier =
+    this.graphicsLayer {
         val progress = state.hideProgress.coerceIn(0f, 1f)
         translationY = progress * size.height
     }
-    .then(
-        if (state.isHiddenForSemantics) {
-            Modifier.clearAndSetSemantics {}
-        } else {
-            Modifier
-        },
-    )
+
+/**
+ * Clears descendant accessibility semantics once the bottom bar hides past the threshold.
+ */
+internal fun Modifier.shellBottomBarSemantics(state: ShellBottomBarMotionState): Modifier =
+    if (state.isHiddenForSemantics) {
+        this.clearAndSetSemantics {}
+    } else {
+        this
+    }
