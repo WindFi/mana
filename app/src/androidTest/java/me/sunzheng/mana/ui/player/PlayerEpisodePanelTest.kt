@@ -2,12 +2,13 @@ package me.sunzheng.mana.ui.player
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +66,7 @@ class PlayerEpisodePanelTest {
 
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                Box(modifier = Modifier.fillMaxSize().height(600.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(600.dp)) {
                     PlayerEpisodePanel(
                         episodes = episodes,
                         currentIndex = 6,
@@ -108,7 +109,7 @@ class PlayerEpisodePanelTest {
         try {
             composeRule.setContent {
                 ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                    Box(modifier = Modifier.fillMaxSize().height(600.dp), contentAlignment = Alignment.CenterEnd) {
+                    Box(modifier = Modifier.fillMaxWidth().height(600.dp), contentAlignment = Alignment.CenterEnd) {
                         PlayerPanelAnimation(visible = isOpen) {
                             PlayerEpisodePanel(
                                 episodes = episodes,
@@ -175,7 +176,7 @@ class PlayerEpisodePanelTest {
         try {
             composeRule.setContent {
                 ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                    Box(modifier = Modifier.fillMaxSize().height(600.dp), contentAlignment = Alignment.CenterEnd) {
+                    Box(modifier = Modifier.fillMaxWidth().height(600.dp), contentAlignment = Alignment.CenterEnd) {
                         PlayerPanelAnimation(visible = isOpen) {
                             PlayerEpisodePanel(
                                 episodes = episodes,
@@ -217,14 +218,16 @@ class PlayerEpisodePanelTest {
 
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                Box(modifier = Modifier.fillMaxSize().height(600.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(modifier = Modifier.fillMaxWidth().height(600.dp), contentAlignment = Alignment.CenterEnd) {
                     PlayerPanelAnimation(visible = isOpen) {
-                        val state = LazyListState(
-                            firstVisibleItemIndex = resolveEpisodePanelInitialScrollIndex(
-                                currentIndex = currentIndex,
-                                episodeCount = episodes.size,
-                            ),
-                        )
+                        val state = remember {
+                            LazyListState(
+                                firstVisibleItemIndex = resolveEpisodePanelInitialScrollIndex(
+                                    currentIndex = currentIndex,
+                                    episodeCount = episodes.size,
+                                ),
+                            )
+                        }
                         latestListState = state
                         PlayerEpisodePanel(
                             episodes = episodes,
@@ -270,7 +273,7 @@ class PlayerEpisodePanelTest {
 
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                Box(modifier = Modifier.fillMaxSize().height(600.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(modifier = Modifier.fillMaxWidth().height(600.dp), contentAlignment = Alignment.CenterEnd) {
                     PlayerEpisodePanel(
                         episodes = episodes,
                         currentIndex = currentIndex,
@@ -302,7 +305,7 @@ class PlayerEpisodePanelTest {
 
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-                Box(modifier = Modifier.fillMaxSize().height(600.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(modifier = Modifier.fillMaxWidth().height(600.dp), contentAlignment = Alignment.CenterEnd) {
                     PlayerEpisodePanel(
                         episodes = episodes,
                         currentIndex = currentIndex,

@@ -674,13 +674,17 @@ internal fun SummarySection(
             return@BoxWithConstraints
         }
 
-        val expandedFraction by animateFloatAsState(
-            targetValue = if (expanded) 1f else 0f,
+        val targetExpandedFraction = if (expanded) 1f else 0f
+        val animatedExpandedFraction by animateFloatAsState(
+            targetValue = targetExpandedFraction,
             animationSpec = if (reducedMotion) snap() else ManaMotionSpec.spatialNoOvershoot(),
             label = "summaryExpandFraction",
         )
-        val chevronRotation by animateFloatAsState(
-            targetValue = resolveSummaryChevronRotationDeg(expanded),
+        // Bypass animateFloatAsState's async Channel/LaunchedEffect lag so Reduced Motion snaps on frame 0.
+        val expandedFraction = if (reducedMotion) targetExpandedFraction else animatedExpandedFraction
+        val targetChevronRotation = resolveSummaryChevronRotationDeg(expanded)
+        val animatedChevronRotation by animateFloatAsState(
+            targetValue = targetChevronRotation,
             animationSpec = if (reducedMotion) {
                 snap()
             } else {
@@ -691,6 +695,7 @@ internal fun SummarySection(
             },
             label = "summaryChevronRotation",
         )
+        val chevronRotation = if (reducedMotion) targetChevronRotation else animatedChevronRotation
         val displayHeightPx = resolveSummaryDisplayHeightPx(
             collapsedHeightPx = measurement.collapsedHeightPx,
             fullHeightPx = measurement.fullHeightPx,
