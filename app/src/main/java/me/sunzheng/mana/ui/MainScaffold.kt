@@ -395,148 +395,148 @@ fun MainScaffold(
 
         Box(modifier = Modifier.fillMaxSize().then(nestedScrollModifier)) {
 
-        // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
-        // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
-        // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
-        @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                if (shellChrome) {
-                    ManaBrandTopAppBar(
-                        title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
-                        modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                        primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
-                            {
-                                IconButton(
-                                    onClick = {
-                                        if (chromeInteractive) {
-                                            navController.navigate(ManaRoutes.searchRoute())
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = ShellIcons.Search,
-                                        contentDescription = stringResource(
-                                            R.string.action_search
-                                        ),
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        scrollBehavior = scrollBehavior,
-                        // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
-                        onSizeChanged = { topInset = with(density) { it.height.toDp() } },
-                    )
-                }
-            },
-            bottomBar = {
-                if (shellChrome && !isWide) {
-                    NavigationBar(
-                        modifier = Modifier
-                            // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
-                            // translationY; keep clearAndSetSemantics after testTag so the
-                            // container tag remains queryable while descendants are cleared.
-                            .shellBottomBarTranslation(bottomBarState)
-                            .testTag(ShellTestTags.NAV_BAR)
-                            .shellBottomBarSemantics(bottomBarState)
-                            .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
-                    ) {
-                        ShellTab.entries.forEach { tab ->
-                            val selected = tab.route == chromeTab?.route
-                            NavigationBarItem(
-                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                                selected = selected,
-                                // Guard against clicks during secondary transitions or while the
-                                // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
-                                onClick = {
-                                    val canClick = chromeInteractive &&
-                                        !bottomBarState.isHidden &&
-                                        !bottomBarState.isHiddenForSemantics &&
-                                        !selected
-                                    if (canClick) navigateToTab(tab.route)
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) {
-                                            tab.selectedIcon
-                                        } else {
-                                            tab.unselectedIcon
+            // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
+            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
+            // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
+            @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    if (shellChrome) {
+                        ManaBrandTopAppBar(
+                            title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
+                            modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                            primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            if (chromeInteractive) {
+                                                navController.navigate(ManaRoutes.searchRoute())
+                                            }
                                         },
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = { Text(text = stringResource(tab.labelRes)) },
-                            )
+                                    ) {
+                                        Icon(
+                                            imageVector = ShellIcons.Search,
+                                            contentDescription = stringResource(
+                                                R.string.action_search
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            scrollBehavior = scrollBehavior,
+                            // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
+                            onSizeChanged = { topInset = with(density) { it.height.toDp() } },
+                        )
+                    }
+                },
+                bottomBar = {
+                    if (shellChrome && !isWide) {
+                        NavigationBar(
+                            modifier = Modifier
+                                // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
+                                // translationY; keep clearAndSetSemantics after testTag so the
+                                // container tag remains queryable while descendants are cleared.
+                                .shellBottomBarTranslation(bottomBarState)
+                                .testTag(ShellTestTags.NAV_BAR)
+                                .shellBottomBarSemantics(bottomBarState)
+                                .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
+                        ) {
+                            ShellTab.entries.forEach { tab ->
+                                val selected = tab.route == chromeTab?.route
+                                NavigationBarItem(
+                                    modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                                    selected = selected,
+                                    // Guard against clicks during secondary transitions or while the
+                                    // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
+                                    onClick = {
+                                        val canClick = chromeInteractive &&
+                                            !bottomBarState.isHidden &&
+                                            !bottomBarState.isHiddenForSemantics &&
+                                            !selected
+                                        if (canClick) navigateToTab(tab.route)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) {
+                                                tab.selectedIcon
+                                            } else {
+                                                tab.unselectedIcon
+                                            },
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    label = { Text(text = stringResource(tab.labelRes)) },
+                                )
+                            }
                         }
                     }
-                }
-            },
-        ) {
-            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
-        }
+                },
+            ) {
+                // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
+            }
 
-        if (shellChrome && isWide) {
-            NavigationRail(
+            if (shellChrome && isWide) {
+                NavigationRail(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = tabInsets.calculateTopPadding())
+                        .testTag(ShellTestTags.NAV_RAIL)
+                        .onSizeChanged { startInset = with(density) { it.width.toDp() } },
+                ) {
+                    ShellTab.entries.forEach { tab ->
+                        val selected = tab.route == chromeTab?.route
+                        NavigationRailItem(
+                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                            selected = selected,
+                            onClick = {
+                                if (chromeInteractive && !selected) navigateToTab(tab.route)
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) {
+                                        tab.selectedIcon
+                                    } else {
+                                        tab.unselectedIcon
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(text = stringResource(tab.labelRes)) },
+                        )
+                    }
+                }
+            }
+
+            // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
+            // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
+            // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
+            Box(
+                // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+                // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+                // 顶栏 / 底栏 / 侧栏的内边距留给下层真实的壳层栏。
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = tabInsets.calculateTopPadding())
-                    .testTag(ShellTestTags.NAV_RAIL)
-                    .onSizeChanged { startInset = with(density) { it.width.toDp() } },
+                    .fillMaxSize()
+                    .testTag(ShellTestTags.CONTENT),
             ) {
-                ShellTab.entries.forEach { tab ->
-                    val selected = tab.route == chromeTab?.route
-                    NavigationRailItem(
-                        modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                        selected = selected,
-                        onClick = {
-                            if (chromeInteractive && !selected) navigateToTab(tab.route)
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) {
-                                    tab.selectedIcon
-                                } else {
-                                    tab.unselectedIcon
-                                },
-                                contentDescription = null,
-                            )
-                        },
-                        label = { Text(text = stringResource(tab.labelRes)) },
-                    )
+                CompositionLocalProvider(
+                    LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                    LocalTabCurrentRoute provides currentRoute,
+                    LocalShellTabInsets provides tabInsets,
+                    LocalShellBottomBarController provides if (!isWide) bottomBarState else null,
+                    // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
+                    // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
+                    // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
+                    // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                ) {
+                    navHostContent(navController)
                 }
             }
-        }
-
-        // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
-        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
-        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
-        Box(
-            // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
-            // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
-            // 顶栏 / 底栏 / 侧栏的内边距留给下层真实的壳层栏。
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag(ShellTestTags.CONTENT),
-        ) {
-            CompositionLocalProvider(
-                LocalTabViewModelStoreOwner provides tabViewModelOwner,
-                LocalTabCurrentRoute provides currentRoute,
-                LocalShellTabInsets provides tabInsets,
-                LocalShellBottomBarController provides if (!isWide) bottomBarState else null,
-                // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
-                // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
-                // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
-                // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
-                LocalContentColor provides MaterialTheme.colorScheme.onBackground,
-            ) {
-                navHostContent(navController)
-            }
-        }
         }
     }
 }

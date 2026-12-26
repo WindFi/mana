@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -190,8 +191,9 @@ private fun resolveBooleanAttr(
 @Composable
 fun rememberSplashThemeTokens(tokens: SplashThemeTokens? = null): SplashThemeTokens {
     val context = LocalContext.current
-    return remember(tokens, context) {
-        tokens ?: resolveSplashThemeTokens(context.theme, context.resources)
+    val resources = LocalResources.current
+    return remember(tokens, context, resources) {
+        tokens ?: resolveSplashThemeTokens(context.theme, resources)
     }
 }
 
@@ -211,13 +213,13 @@ fun rememberSplashThemeTokens(tokens: SplashThemeTokens? = null): SplashThemeTok
 fun SplashLogoMotion(
     start: Boolean,
     contentReady: Boolean,
-    tokens: SplashThemeTokens? = null,
-    systemBarsReleased: Boolean = false,
-    reducedMotion: Boolean = rememberReducedMotion(),
     onFirstFrame: () -> Unit,
     onReleaseSystemBars: () -> Unit,
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    tokens: SplashThemeTokens? = null,
+    systemBarsReleased: Boolean = false,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
     val resolvedTokens = rememberSplashThemeTokens(tokens)
     val currentOnFirstFrame = rememberUpdatedState(onFirstFrame)
