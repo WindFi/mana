@@ -27,30 +27,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import kotlin.math.roundToInt
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
 import me.sunzheng.mana.ui.navigation.ManaNavHost
@@ -78,7 +83,7 @@ object ShellTestTags {
  * 高出一个顶栏高度（真机录屏实测 ~144px），进入方向会「先跳一下再飞」，返回方向也会落在
  * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
  */
-internal val LocalShellTabInsets = staticCompositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
+internal val LocalShellTabInsets = staticCompositionLocalOf { ShellTabInsetsState() }
 
 /**
  * M3 `TopAppBar` 展开态容器高度（壳层统一顶栏的内容高度；状态栏 inset 另加）。
@@ -220,9 +225,15 @@ private fun computeBottomTabInset(
 /**
  * Stable [PaddingValues] holder for primary tab insets.
  *
- * Measured chrome sizes (`topInset`, `bottomInset`, `startInset`) are backed by snapshot state
- * and read only during the layout phase by `Modifier.padding(...)`, avoiding frame-by-frame
- * recomposition of `MainScaffold` and the entire `NavHost` subtree during top bar collapse/expand.
+ * Chrome dimensions and live top-bar scroll offset (`topHeightOffsetPx`) are read only during the
+ * layout, placement, or draw phase, avoiding frame-by-frame recomposition and height-constraint
+ * remeasurement of `MainScaffold` and the `NavHost` subtree during top bar collapse/expand.
+ *
+ * - `collapsedTopInset`: constant status-bar band height remaining when the top bar collapses.
+ * - `topInset`: calibrated expanded top-bar height recorded only when `heightOffset == 0f`
+ *   (falls back to `expandedTopInset` before first measurement).
+ * - `topHeightOffsetPx`: reads `scrollBehavior.state.heightOffset` (<= 0f); freezes automatically
+ *   on secondary pages because `nestedScroll` is only attached while `showChrome == true`.
  */
 @Stable
 internal class ShellTabInsetsState(
@@ -230,17 +241,40 @@ internal class ShellTabInsetsState(
     topInset: Dp = 0.dp,
     bottomInset: Dp = 0.dp,
     startInset: Dp = 0.dp,
+    collapsedTopInset: Dp = 0.dp,
     expandedTopInset: Dp = 0.dp,
     expandedBottomInset: Dp = 0.dp,
     expandedStartInset: Dp = 0.dp,
+    topHeightOffsetPxProvider: (() -> Float)? = null,
 ) : PaddingValues {
     var isWide by mutableStateOf(isWide)
     var topInset by mutableStateOf(topInset)
     var bottomInset by mutableStateOf(bottomInset)
     var startInset by mutableStateOf(startInset)
+    var collapsedTopInset by mutableStateOf(collapsedTopInset)
     var expandedTopInset by mutableStateOf(expandedTopInset)
     var expandedBottomInset by mutableStateOf(expandedBottomInset)
     var expandedStartInset by mutableStateOf(expandedStartInset)
+    var density by mutableFloatStateOf(1f)
+    var topHeightOffsetPx: () -> Float = topHeightOffsetPxProvider ?: { 0f }
+
+    fun collapsedTopPx(density: Density): Int =
+        with(density) { collapsedTopInset.roundToPx() }.coerceAtLeast(0)
+
+    fun expandedTopPx(density: Density): Int {
+        val collapsedPx = collapsedTopPx(density)
+        val expandedDp = computeTopTabInset(topInset, expandedTopInset)
+        return with(density) { expandedDp.roundToPx() }.coerceAtLeast(collapsedPx)
+    }
+
+    fun currentTopPx(density: Density): Int {
+        val collapsedPx = collapsedTopPx(density)
+        val expandedPx = expandedTopPx(density)
+        return (expandedPx + topHeightOffsetPx()).roundToInt().coerceIn(collapsedPx, expandedPx)
+    }
+
+    fun topExpandOverlapPx(density: Density): Int =
+        (currentTopPx(density) - collapsedTopPx(density)).coerceAtLeast(0)
 
     override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
         if (layoutDirection == LayoutDirection.Ltr) {
@@ -256,8 +290,16 @@ internal class ShellTabInsetsState(
             0.dp
         }
 
-    override fun calculateTopPadding(): Dp =
-        computeTopTabInset(topInset, expandedTopInset)
+    override fun calculateTopPadding(): Dp {
+        val expanded = computeTopTabInset(topInset, expandedTopInset)
+        val offsetPx = topHeightOffsetPx()
+        if (offsetPx == 0f) {
+            return expanded
+        }
+        val safeCollapsed = collapsedTopInset.coerceIn(0.dp, expanded)
+        val safeDensity = density.takeIf { it > 0f } ?: 1f
+        return (expanded + (offsetPx / safeDensity).dp).coerceIn(safeCollapsed, expanded)
+    }
 
     override fun calculateBottomPadding(): Dp =
         computeBottomTabInset(isWide, bottomInset, expandedBottomInset)
@@ -362,7 +404,8 @@ fun MainScaffold(
     val navBarInsets = WindowInsets.navigationBars
     val navRailInsets = NavigationRailDefaults.windowInsets
     val layoutDirection = LocalLayoutDirection.current
-    val expandedTopInset = with(density) { statusBarInsets.getTop(this).toDp() } + ShellTopBarHeight
+    val collapsedTopInset = with(density) { statusBarInsets.getTop(this).toDp() }
+    val expandedTopInset = collapsedTopInset + ShellTopBarHeight
     val expandedBottomInset =
         with(density) { navBarInsets.getBottom(this).toDp() } + ShellBottomBarHeight
     val startSystemInset = with(density) {
@@ -397,21 +440,33 @@ fun MainScaffold(
         val shellChrome = composeChrome
         // Primary tab pages apply padding via LocalShellTabInsets so content coordinates remain
         // invariant across chrome entry/exit transitions. Keep one stable ShellTabInsetsState
-        // instance and never read measured topInset/bottomInset/startInset during composition.
+        // instance and derive live top offset from scrollBehavior.state.heightOffset only during
+        // placement/draw phases (never read during composition or scrolling measure passes).
+        val topHeightOffsetProvider = remember(scrollBehavior) {
+            { scrollBehavior.state.heightOffset }
+        }
         val tabInsetsState = remember {
             ShellTabInsetsState(
                 isWide = isWide,
+                collapsedTopInset = collapsedTopInset,
                 expandedTopInset = expandedTopInset,
                 expandedBottomInset = expandedBottomInset,
                 expandedStartInset = expandedStartInset,
+                topHeightOffsetPxProvider = topHeightOffsetProvider,
             )
         }
         SideEffect {
+            val prevExpandedFallback = tabInsetsState.expandedTopInset
             if (tabInsetsState.isWide != isWide) {
                 tabInsetsState.isWide = isWide
             }
-            if (tabInsetsState.expandedTopInset != expandedTopInset) {
+            if (tabInsetsState.collapsedTopInset != collapsedTopInset) {
+                tabInsetsState.collapsedTopInset = collapsedTopInset
+            }
+            if (prevExpandedFallback != expandedTopInset) {
                 tabInsetsState.expandedTopInset = expandedTopInset
+                // Re-calibrate expanded top bar height only when system bar / density changes.
+                tabInsetsState.topInset = 0.dp
             }
             if (tabInsetsState.expandedBottomInset != expandedBottomInset) {
                 tabInsetsState.expandedBottomInset = expandedBottomInset
@@ -419,13 +474,11 @@ fun MainScaffold(
             if (tabInsetsState.expandedStartInset != expandedStartInset) {
                 tabInsetsState.expandedStartInset = expandedStartInset
             }
-        }
-        val railTopOnlyInsets = remember(tabInsetsState) {
-            object : PaddingValues {
-                override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
-                override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
-                override fun calculateTopPadding(): Dp = tabInsetsState.calculateTopPadding()
-                override fun calculateBottomPadding(): Dp = 0.dp
+            if (tabInsetsState.density != density.density) {
+                tabInsetsState.density = density.density
+            }
+            if (tabInsetsState.topHeightOffsetPx !== topHeightOffsetProvider) {
+                tabInsetsState.topHeightOffsetPx = topHeightOffsetProvider
             }
         }
 
@@ -463,12 +516,14 @@ fun MainScaffold(
                             null
                         },
                         scrollBehavior = scrollBehavior,
-                        // Record measured height changes into snapshot state for layout-phase reads;
-                        // once chrome leaves composition on secondary pages, the last value stays frozen.
+                        // Calibrate expanded height once at heightOffset == 0f; never write state
+                        // during scroll collapse/expand so no post-frame dirty layout is queued.
                         onSizeChanged = {
-                            val measured = with(density) { it.height.toDp() }
-                            if (tabInsetsState.topInset != measured) {
-                                tabInsetsState.topInset = measured
+                            if (scrollBehavior.state.heightOffset == 0f) {
+                                val measured = with(density) { it.height.toDp() }
+                                if (tabInsetsState.topInset != measured) {
+                                    tabInsetsState.topInset = measured
+                                }
                             }
                         },
                     )
@@ -518,7 +573,25 @@ fun MainScaffold(
             NavigationRail(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(railTopOnlyInsets)
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val measureDensity = this
+                        val collapsedTopPx = tabInsetsState.collapsedTopPx(measureDensity)
+                        val maxHeight = if (constraints.hasBoundedHeight) {
+                            (constraints.maxHeight - collapsedTopPx).coerceAtLeast(0)
+                        } else {
+                            constraints.maxHeight
+                        }
+                        val placeable = measurable.measure(
+                            constraints.copy(
+                                minHeight = constraints.minHeight.coerceAtMost(maxHeight),
+                                maxHeight = maxHeight,
+                            ),
+                        )
+                        layout(placeable.width, constraints.maxHeight) {
+                            placeable.place(0, tabInsetsState.currentTopPx(measureDensity))
+                        }
+                    }
                     .testTag(ShellTestTags.NAV_RAIL)
                     .onSizeChanged {
                         val measured = with(density) { it.width.toDp() }

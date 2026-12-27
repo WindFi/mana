@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui
 
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import me.sunzheng.mana.ui.navigation.ManaRoutes
@@ -352,5 +353,60 @@ class ShellChromeCompositionTest {
         state.isWide = false
         assertEquals(0.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
         assertEquals(92.dp, state.calculateBottomPadding())
+    }
+
+    @Test
+    fun shellTabInsetsStateDerivesCurrentTopAndOverlapFromHeightOffset() {
+        var heightOffsetPx = 0f
+        val density = Density(density = 2f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            collapsedTopInset = 24.dp,
+            expandedTopInset = 88.dp,
+            expandedBottomInset = 80.dp,
+            topHeightOffsetPxProvider = { heightOffsetPx },
+        ).apply {
+            this.density = density.density
+        }
+        val initialRef = state
+
+        // Expanded state (heightOffset = 0): full 64dp (128px) overlap.
+        assertEquals(48, state.collapsedTopPx(density))
+        assertEquals(176, state.expandedTopPx(density))
+        assertEquals(176, state.currentTopPx(density))
+        assertEquals(128, state.topExpandOverlapPx(density))
+        assertEquals(88.dp, state.calculateTopPadding())
+
+        // Half collapsed (heightOffset = -64px = -32dp): overlap halves with same instance.
+        heightOffsetPx = -64f
+        assertSame(initialRef, state)
+        assertEquals(112, state.currentTopPx(density))
+        assertEquals(64, state.topExpandOverlapPx(density))
+        assertEquals(56.dp, state.calculateTopPadding())
+
+        // Fully collapsed and over-collapsed clamp cleanly to collapsedTopInset.
+        heightOffsetPx = -128f
+        assertEquals(48, state.currentTopPx(density))
+        assertEquals(0, state.topExpandOverlapPx(density))
+        assertEquals(24.dp, state.calculateTopPadding())
+
+        heightOffsetPx = -200f
+        assertEquals(48, state.currentTopPx(density))
+        assertEquals(0, state.topExpandOverlapPx(density))
+        assertEquals(24.dp, state.calculateTopPadding())
+
+        // Positive offset clamps cleanly to expanded top height.
+        heightOffsetPx = 20f
+        assertEquals(176, state.currentTopPx(density))
+        assertEquals(128, state.topExpandOverlapPx(density))
+        assertEquals(88.dp, state.calculateTopPadding())
+
+        // Calibrated expanded height (topInset) overrides fallback.
+        heightOffsetPx = -20f
+        state.topInset = 92.dp
+        assertEquals(184, state.expandedTopPx(density))
+        assertEquals(164, state.currentTopPx(density))
+        assertEquals(116, state.topExpandOverlapPx(density))
+        assertEquals(82.dp, state.calculateTopPadding())
     }
 }
