@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.feedback.FeedbackReason
 import me.sunzheng.mana.feedback.FeedbackViewModel
 import me.sunzheng.mana.ui.bangumi.BangumiDetailsRoute
@@ -111,14 +112,15 @@ fun ManaNavHost(
                 ) {
                     TabPage(ManaRoutes.HOME) {
                         ProvideTransitionScope {
-                            HomeScreen(
-                                onBangumiClick = { entity ->
+                            val onBangumiClick = remember(navController) {
+                                { entity: BangumiEntity ->
                                     BangumiPreviewCache.remember(entity)
                                     navController.navigate(
                                         ManaRoutes.detailRoute(entity.id.toString()),
                                     )
-                                },
-                            )
+                                }
+                            }
+                            HomeScreen(onBangumiClick = onBangumiClick)
                         }
                     }
                 }

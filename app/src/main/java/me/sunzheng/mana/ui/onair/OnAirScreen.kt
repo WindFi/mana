@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -20,13 +21,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.MainViewModel
+import me.sunzheng.mana.ui.LocalShellTabInsets
 import me.sunzheng.mana.ui.components.ManaStateViews
 
 /** 首页列表的测试锚点。 */
@@ -57,6 +63,12 @@ fun OnAirScreen(
     val stateFlow = remember(viewModel, type) { viewModel.onAirState(type) }
     val state by stateFlow.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val host = remember(context) { readConfiguredHost(context) }
+    val weeks = remember(resources) { resources.getStringArray(R.array.weeks) }
+    val visibleRows = remember(state.rows, state.visibleCount) { state.visibleRows }
+    val tabInsets = LocalShellTabInsets.current
 
     // 首次进入（或空列表）时加载；已有数据不重复请求。
     LaunchedEffect(type) {
@@ -120,17 +132,22 @@ fun OnAirScreen(
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     items(
-                        items = state.visibleRows,
+                        items = visibleRows,
                         key = { row -> row.bangumi.id.toString() },
                         contentType = { "onair" },
                     ) { row ->
+                        val onItemClick = remember(onBangumiClick, row.bangumi) {
+                            { onBangumiClick(row.bangumi) }
+                        }
                         OnAirItem(
                             row = row,
                             jaFirst = jaFirst,
+                            host = host,
+                            weeks = weeks,
                             modifier = Modifier
                                 .animateItem()
                                 .testTag(OnAirTestTags.item(row.bangumi.id.toString())),
-                            onClick = { onBangumiClick(row.bangumi) },
+                            onClick = onItemClick,
                         )
                     }
                     item(key = "page-footer-$type") {
@@ -147,9 +164,12 @@ fun OnAirScreen(
             }
         }
         // TC-030：显式使用 inverse 配色，保证提示文字与底色对比清晰、可读。
+        // Keep Snackbar flush above the bottom bar while TabPage shifts downward with an expanded top bar.
         SnackbarHost(
             hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .offset { IntOffset(0, -tabInsets.topExpandOverlapPx(this)) },
         ) { data ->
             Snackbar(
                 snackbarData = data,
