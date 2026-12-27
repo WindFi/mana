@@ -55,25 +55,26 @@ fun OnAirItem(
     row: OnAirRow,
     jaFirst: Boolean,
     modifier: Modifier = Modifier,
+    host: String? = null,
+    weeks: Array<String>? = null,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val bangumi = row.bangumi
-    val host = remember(context) {
-        context.getSharedPreferences(PreferenceManager.Global.STR_SP_NAME, Context.MODE_PRIVATE)
-            .getString(PreferenceManager.Global.STR_KEY_HOST, "")
+    val resolvedHost = remember(context, host) {
+        host ?: readConfiguredHost(context)
     }
-    val coverUrl = remember(host, bangumi.image, bangumi.coverImage?.url) {
+    val coverUrl = remember(resolvedHost, bangumi.image, bangumi.coverImage?.url) {
         (bangumi.image ?: bangumi.coverImage?.url)
             ?.takeIf { it.isNotBlank() }
-            ?.let { HostUtil.makeUp(host, it) }
+            ?.let { HostUtil.makeUp(resolvedHost, it) }
     }
     val coverPlaceholderColor = remember(bangumi.coverImage?.dominantColor, bangumi.cover_color) {
         bangumi.coverImage?.dominantColor ?: bangumi.cover_color
     }
     val title = displayTitle(bangumi, jaFirst)
-    val airDate = remember(context, bangumi.airDate, bangumi.airWeekday) {
-        airDateText(context, bangumi.airDate, bangumi.airWeekday)
+    val airDate = remember(context, weeks, bangumi.airDate, bangumi.airWeekday) {
+        airDateText(context, bangumi.airDate, bangumi.airWeekday, weeks)
     }
 
     Card(
@@ -162,10 +163,20 @@ internal fun displayTitle(bangumi: BangumiEntity, jaFirst: Boolean): String {
     return picked
 }
 
+internal fun readConfiguredHost(context: Context): String =
+    context.getSharedPreferences(PreferenceManager.Global.STR_SP_NAME, Context.MODE_PRIVATE)
+        .getString(PreferenceManager.Global.STR_KEY_HOST, "")
+        .orEmpty()
+
 /** 放送日：`formatter_day_airdate` + `weeks` 数组（基线 `ArrarysResourceUtils.dayInWeek` 同语义）。 */
-internal fun airDateText(context: Context, date: String?, weekday: Long): String {
-    val days = context.resources.getStringArray(R.array.weeks)
-    val day = days.getOrNull((weekday % days.size).toInt()).orEmpty()
+internal fun airDateText(
+    context: Context,
+    date: String?,
+    weekday: Long,
+    weeks: Array<String>? = null,
+): String {
+    val days = weeks ?: context.resources.getStringArray(R.array.weeks)
+    val day = if (days.isEmpty()) "" else days.getOrNull((weekday % days.size).toInt()).orEmpty()
     return context.getString(R.string.formatter_day_airdate, date.orEmpty(), day)
 }
 
@@ -188,6 +199,11 @@ internal fun favoriteStatusLabel(status: Int): Int? = when (status) {
  * 没有作用域时返回原 `Modifier`，保证组件在仪器测试 / 预览里可独立组合。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
+private val CoverBoundsTransform = BoundsTransform { _, _ ->
+    tween(300, easing = FastOutSlowInEasing)
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
     val sharedScope: SharedTransitionScope = LocalManaSharedTransitionScope.current ?: return this
@@ -197,14 +213,13 @@ internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
     // @android:transition/move`（ChangeBounds + ChangeTransform + ChangeClipBounds + ChangeImageTransform），
     // 时长为平台默认 300ms、插值器为 FastOutSlowIn。这里用同一参数复刻，
     // 并与 `ManaNavHost` 详情 enter 的 300ms 整页淡入同时结束——转场结束、来源页出组合时飞行刚好落位。
-    val boundsTransform = BoundsTransform { _, _ -> tween(300, easing = FastOutSlowInEasing) }
     return with(sharedScope) {
         this@sharedBangumiCover.sharedElement(
             sharedContentState = rememberSharedContentState(
                 ManaRoutes.sharedElementCoverKey(bangumiId),
             ),
             animatedVisibilityScope = animatedScope,
-            boundsTransform = boundsTransform,
+            boundsTransform = CoverBoundsTransform,
         )
     }
 }
