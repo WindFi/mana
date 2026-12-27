@@ -219,8 +219,11 @@
     <string name="mana_state_retry">再試行</string>
     <string name="compose_detail_back">戻る</string>
     <string name="compose_detail_favorite">お気に入り状態</string>
+    <string name="compose_detail_favorite_updating">お気に入り状態を更新中</string>
     <string name="compose_detail_summary_expand">もっと見る</string>
     <string name="compose_detail_summary_collapse">折りたたむ</string>
+    <string name="compose_detail_summary_expand_a11y">あらすじを展開</string>
+    <string name="compose_detail_summary_collapse_a11y">あらすじを折りたたむ</string>
     <string name="compose_detail_load_failed">詳細の読み込みに失敗しました。再試行してください。</string>
     <string name="compose_search_back">戻る</string>
     <string name="compose_search_clear">クリア</string>

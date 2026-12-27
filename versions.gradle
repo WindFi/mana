@@ -34,6 +34,7 @@ versions.compose_lifecycle = '2.9.4'
 versions.coil = '3.2.0'
 versions.appfunctions = '1.0.0'
 versions.work = '2.9.1'
+versions.core_splashscreen = '1.0.1'
 
 ext.versions = versions
 def deps = [:]
@@ -130,6 +131,7 @@ appfunctions.compiler = "androidx.appfunctions:appfunctions-compiler:$versions.a
 deps.appfunctions = appfunctions
 
 deps.work_runtime_ktx = "androidx.work:work-runtime-ktx:$versions.work"
+deps.core_splashscreen = "androidx.core:core-splashscreen:$versions.core_splashscreen"
 
 ext.deps = deps
 

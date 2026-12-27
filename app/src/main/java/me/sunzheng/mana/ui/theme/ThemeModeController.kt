@@ -1,5 +1,6 @@
 package me.sunzheng.mana.ui.theme
 
+import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
@@ -35,6 +36,25 @@ data class ThemeOption(
     val mode: ThemeMode,
 )
 
+/** Persists per-app night mode to the OS (API 31+ UiModeManager) so cold-start SplashScreen matches. */
+fun interface SystemNightModeApplier {
+    fun apply(mode: ThemeMode)
+}
+
+internal fun toUiModeManagerNightMode(mode: ThemeMode): Int = when (mode) {
+    ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+    ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+    ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+}
+
+internal fun applySystemApplicationNightMode(context: Context, mode: ThemeMode) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    runCatching {
+        context.getSystemService(UiModeManager::class.java)
+            ?.setApplicationNightMode(toUiModeManagerNightMode(mode))
+    }
+}
+
 /** 偏好读写的最小抽象：让主题状态机可以脱离 Android framework 做纯 JVM 单测。 */
 interface ThemeModeStore {
     fun read(): String?
@@ -67,6 +87,7 @@ class ThemeModeController(
     private val store: ThemeModeStore,
     options: List<ThemeOption>,
     private val supportsFollowSystem: Boolean,
+    private val systemNightModeApplier: SystemNightModeApplier = SystemNightModeApplier {},
 ) {
 
     /** 当前系统真正可用的主题项；API < 29 过滤掉「跟随系统」。 */
@@ -86,6 +107,7 @@ class ThemeModeController(
         val normalized = normalize(mode)
         store.write(normalized.preferenceValue)
         _themeMode.value = normalized
+        systemNightModeApplier.apply(normalized)
     }
 
     private fun resolveInitialMode(): ThemeMode {
@@ -117,6 +139,9 @@ object ThemeModeModule {
             ),
             options = readThemeOptions(context),
             supportsFollowSystem = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+            systemNightModeApplier = SystemNightModeApplier { mode ->
+                applySystemApplicationNightMode(context, mode)
+            },
         )
 
     /** 动态读取 `theme_values`，禁止在 Compose 侧硬编码三项；名称只保留资源 id。 */

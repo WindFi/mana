@@ -17,6 +17,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -76,6 +77,76 @@ val LocalManaBrandContainerColor = staticCompositionLocalOf { ManaLightColorSche
 
 /** 一级页 AppBar 前景色：浅色 onPrimary → 深色 onSurface，同样跟随主题进度。 */
 val LocalManaBrandContentColor = staticCompositionLocalOf { ManaLightColorScheme.onPrimary }
+
+/**
+ * Semantic text colors for the 6 favorite status chip states (locked F-2 + D2b-1).
+ *
+ * Reuses 3 M3 roles (`uncollected`=`onSurfaceVariant`, `pause`=`tertiary`, `abandoned`=`error`)
+ * and adds 3 WCAG AA (>= 4.5:1) hues (amber/green/indigo), lerped on the same progress clock as M3.
+ */
+@Immutable
+data class ManaFavoriteStatusColors(
+    val uncollected: Color,
+    val wish: Color,
+    val watched: Color,
+    val watching: Color,
+    val pause: Color,
+    val abandoned: Color,
+)
+
+private val ManaLightFavoriteWishColor = Color(0xFFB24D00)
+private val ManaLightFavoriteWatchedColor = Color(0xFF386A20)
+private val ManaLightFavoriteWatchingColor = Color(0xFF0061A4)
+
+private val ManaDarkFavoriteWishColor = Color(0xFFFFB686)
+private val ManaDarkFavoriteWatchedColor = Color(0xFF9CD67D)
+private val ManaDarkFavoriteWatchingColor = Color(0xFF9ECAFF)
+
+internal fun favoriteStatusColorsFor(
+    colorScheme: ColorScheme,
+    isDark: Boolean,
+): ManaFavoriteStatusColors = ManaFavoriteStatusColors(
+    uncollected = colorScheme.onSurfaceVariant,
+    wish = if (isDark) ManaDarkFavoriteWishColor else ManaLightFavoriteWishColor,
+    watched = if (isDark) ManaDarkFavoriteWatchedColor else ManaLightFavoriteWatchedColor,
+    watching = if (isDark) ManaDarkFavoriteWatchingColor else ManaLightFavoriteWatchingColor,
+    pause = colorScheme.tertiary,
+    abandoned = colorScheme.error,
+)
+
+val ManaLightFavoriteStatusColors: ManaFavoriteStatusColors =
+    favoriteStatusColorsFor(ManaLightColorScheme, isDark = false)
+
+val ManaDarkFavoriteStatusColors: ManaFavoriteStatusColors =
+    favoriteStatusColorsFor(ManaDarkColorScheme, isDark = true)
+
+fun lerpFavoriteStatusColors(
+    light: ManaFavoriteStatusColors,
+    dark: ManaFavoriteStatusColors,
+    fraction: Float,
+): ManaFavoriteStatusColors {
+    val progress = fraction.coerceIn(0f, 1f)
+    return ManaFavoriteStatusColors(
+        uncollected = lerp(light.uncollected, dark.uncollected, progress),
+        wish = lerp(light.wish, dark.wish, progress),
+        watched = lerp(light.watched, dark.watched, progress),
+        watching = lerp(light.watching, dark.watching, progress),
+        pause = lerp(light.pause, dark.pause, progress),
+        abandoned = lerp(light.abandoned, dark.abandoned, progress),
+    )
+}
+
+val LocalManaFavoriteStatusColors = staticCompositionLocalOf { ManaLightFavoriteStatusColors }
+
+/** Shared effective dark-theme resolver reused by [ManaTheme] and Splash theme resolution. */
+internal fun resolveEffectiveDarkTheme(
+    themeMode: ThemeMode,
+    isSystemInDarkTheme: Boolean,
+): Boolean = when (themeMode) {
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+    ThemeMode.SYSTEM -> isSystemInDarkTheme
+}
 
 /** Expressive 字阶（emphasized 系列）已内置于 Material 3 的默认 [Typography]。 */
 val ManaTypography: Typography = Typography()
@@ -161,11 +232,7 @@ fun ManaTheme(
 ) {
     val context = LocalContext.current
     val systemInDarkTheme = isSystemInDarkTheme()
-    val darkTheme = when (themeMode) {
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-        ThemeMode.SYSTEM -> systemInDarkTheme
-    }
+    val darkTheme = resolveEffectiveDarkTheme(themeMode, systemInDarkTheme)
     // 同一主题时钟：Material 3 Expressive 的空间动效 spec
     val motionScheme = MotionScheme.expressive()
     val progress by animateFloatAsState(
@@ -185,6 +252,18 @@ fun ManaTheme(
     val colorScheme = lerpColorScheme(lightColors, darkColors, progress)
     val brandContainerColor = lerp(lightColors.primary, darkColors.surface, progress)
     val brandContentColor = lerp(lightColors.onPrimary, darkColors.onSurface, progress)
+    val lightFavoriteColors = remember(lightColors) {
+        favoriteStatusColorsFor(lightColors, isDark = false)
+    }
+    val darkFavoriteColors = remember(darkColors) {
+        favoriteStatusColorsFor(darkColors, isDark = true)
+    }
+    val favoriteStatusColors = lerpFavoriteStatusColors(
+        light = lightFavoriteColors,
+        dark = darkFavoriteColors,
+        fraction = progress,
+    )
+    val splashThemeKey = resolveActiveSplashThemeKey(themeMode, systemInDarkTheme)
 
     // 系统栏图标与整页同步换相：进度跨过 0.5 才翻转，避免图标先变。
     val useDarkSystemBars = progress >= 0.5f
@@ -209,6 +288,8 @@ fun ManaTheme(
         LocalManaDarkTheme provides darkTheme,
         LocalManaBrandContainerColor provides brandContainerColor,
         LocalManaBrandContentColor provides brandContentColor,
+        LocalManaFavoriteStatusColors provides favoriteStatusColors,
+        LocalManaSplashThemeKey provides splashThemeKey,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

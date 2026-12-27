@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.support.v4.media.MediaDescriptionCompat
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -1359,7 +1360,7 @@ class VideoPlayerActivity @Inject constructor() :
         playerViewModel.toggleControls()
     }
 
-    private fun playState() {
+    private fun playState(showDoubleTapFeedback: Boolean = false) {
         val controller = mediaController
         if (controller == null) {
             Log.d(TAG, "playState controller=null")
@@ -1392,18 +1393,54 @@ class VideoPlayerActivity @Inject constructor() :
         }
         if (playbackState == Player.STATE_ENDED) {
             // 已播完时点播放等于重播；不能因为 playWhenReady 仍为 true 走 pause。
-            runCatching {
+            val replaySucceeded = runCatching {
                 controller.seekTo(0L)
                 controller.prepare()
                 controller.play()
+            }.isSuccess
+            if (showDoubleTapFeedback) {
+                val outcome = resolvePlayStateDoubleTapOutcome(
+                    hasController = true,
+                    isConnected = true,
+                    playbackState = playbackState,
+                    itemCount = itemCount,
+                    hasError = hasError,
+                    playWhenReady = playWhenReady,
+                    isPlaying = false,
+                    replaySucceeded = replaySucceeded,
+                )
+                if (outcome != null) {
+                    emitDoubleTapFeedback(outcome)
+                }
             }
             return
         }
-        if (playWhenReady || runCatching { controller.isPlaying }.getOrDefault(false)) {
+        val isPlaying = runCatching { controller.isPlaying }.getOrDefault(false)
+        val outcome = resolvePlayStateDoubleTapOutcome(
+            hasController = true,
+            isConnected = true,
+            playbackState = playbackState,
+            itemCount = itemCount,
+            hasError = hasError,
+            playWhenReady = playWhenReady,
+            isPlaying = isPlaying,
+        )
+        if (outcome == false) {
             viewModel.isPlaying.postValue(false)
+            if (showDoubleTapFeedback) {
+                emitDoubleTapFeedback(false)
+            }
             return
         }
         viewModel.isPlaying.postValue(true)
+        if (showDoubleTapFeedback && outcome != null) {
+            emitDoubleTapFeedback(outcome)
+        }
+    }
+
+    private fun emitDoubleTapFeedback(resultPlaying: Boolean) {
+        playerViewModel.showDoubleTapFeedback(resultPlaying = resultPlaying)
+        playerView?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
     /**
@@ -1773,7 +1810,7 @@ class VideoPlayerActivity @Inject constructor() :
                     }
 
                     override fun onDoubleTap() {
-                        playState()
+                        playState(showDoubleTapFeedback = true)
                     }
 
                     override fun onBrightnessChange(deltaValue: Float) {
@@ -2944,4 +2981,28 @@ internal fun resolvePlayerNewIntentAction(
         return PlayerNewIntentAction.SwitchEpisodeInPlace(matchedEpisodeIndex)
     }
     return PlayerNewIntentAction.RecreateWithNewIntent
+}
+
+/**
+ * Pure decision helper for whether a double-tap play/pause toggle emits a feedback badge.
+ *
+ * Returns `true` for play icon, `false` for pause icon, or `null` when no effective toggle occurs.
+ */
+internal fun resolvePlayStateDoubleTapOutcome(
+    hasController: Boolean,
+    isConnected: Boolean,
+    playbackState: Int,
+    itemCount: Int,
+    hasError: Boolean,
+    playWhenReady: Boolean,
+    isPlaying: Boolean,
+    replaySucceeded: Boolean = true,
+): Boolean? {
+    if (!hasController || !isConnected || playbackState == Player.STATE_IDLE || itemCount == 0 || hasError) {
+        return null
+    }
+    if (playbackState == Player.STATE_ENDED) {
+        return if (replaySucceeded) true else null
+    }
+    return !(playWhenReady || isPlaying)
 }

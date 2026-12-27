@@ -305,6 +305,69 @@ class ShellChromeCompositionTest {
     }
 
     @Test
+    fun computeShellTabInsetsHiddenWithZeroNavBarDoesNotFallbackToExpandedBottom() {
+        val insets = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 80.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 80.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 0.dp,
+            bottomBarHideProgress = 1f,
+        )
+
+        assertEquals(0.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsInterpolatesBottomWithNavBarInsetOnNarrowScreen() {
+        val halfHidden = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 104.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 0.5f,
+        )
+        val hidden = computeShellTabInsets(
+            isWide = false,
+            topInset = 72.dp,
+            bottomInset = 0.dp,
+            startInset = 0.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 80.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 1f,
+        )
+
+        assertEquals(64.dp, halfHidden.calculateBottomPadding())
+        assertEquals(24.dp, hidden.calculateBottomPadding())
+    }
+
+    @Test
+    fun computeShellTabInsetsKeepsBottomZeroOnWideScreenRegardlessOfHideProgress() {
+        val insets = computeShellTabInsets(
+            isWide = true,
+            topInset = 68.dp,
+            bottomInset = 104.dp,
+            startInset = 88.dp,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 84.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgress = 0.5f,
+        )
+
+        assertEquals(0.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
     fun shellTabInsetsStateHandlesNarrowFallbackMeasuredAndWideSwitchWithStableReference() {
         val state = ShellTabInsetsState(
             isWide = false,
@@ -408,5 +471,35 @@ class ShellChromeCompositionTest {
         assertEquals(164, state.currentTopPx(density))
         assertEquals(116, state.topExpandOverlapPx(density))
         assertEquals(82.dp, state.calculateTopPadding())
+    }
+
+    @Test
+    fun shellTabInsetsStateInterpolatesBottomBarHideProgressWithStableReference() {
+        var hideProgress = 0f
+        val state = ShellTabInsetsState(
+            isWide = false,
+            bottomInset = 104.dp,
+            expandedBottomInset = 104.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgressProvider = { hideProgress },
+        )
+        val initialRef = state
+
+        assertEquals(104.dp, state.calculateBottomPadding())
+
+        hideProgress = 0.5f
+        assertSame(initialRef, state)
+        assertEquals(64.dp, state.calculateBottomPadding())
+
+        hideProgress = 1f
+        assertSame(initialRef, state)
+        assertEquals(24.dp, state.calculateBottomPadding())
+
+        state.navBarInset = 0.dp
+        assertEquals(0.dp, state.calculateBottomPadding())
+
+        state.isWide = true
+        hideProgress = 0.5f
+        assertEquals(0.dp, state.calculateBottomPadding())
     }
 }

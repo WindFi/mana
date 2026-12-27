@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.sunzheng.mana.home.bangumi.prefersJapaneseName
+import me.sunzheng.mana.ui.motion.PlayerDoubleTapFeedback
 import me.sunzheng.mana.videoplayer.ProgressThrottle
 import javax.inject.Inject
 
@@ -91,6 +92,7 @@ data class PlayerUiState(
     val gestureHint: PlayerGestureHint? = null,
     val seekHint: PlayerSeekHint? = null,
     val watchProgressPrompt: PlayerWatchProgressPrompt? = null,
+    val doubleTapFeedback: PlayerDoubleTapFeedback? = null,
     val errorMessage: String? = null,
 ) {
     /** 片源入口仅在多片源时出现（与旧 `action_source` 的可见性一致）。 */
@@ -144,6 +146,9 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
 
     /** 200ms 进度节流器；与数据层 `VideoPlayerVideoModel.progressThrottle` 共用同一实现。 */
     private val progressThrottle = ProgressThrottle(PROGRESS_THROTTLE_MS)
+
+    /** Monotonically increasing token for centered double-tap feedback overlay events. */
+    private var doubleTapFeedbackToken = 0L
 
     // ---------------------------------------------------------------- 引擎 → UI
 
@@ -336,6 +341,28 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         actions?.togglePlayPause()
     }
 
+    /** Emits a new centered double-tap feedback event reflecting the toggled play state. */
+    fun showDoubleTapFeedback(resultPlaying: Boolean) {
+        val current = _uiState.value
+        if (current.gestureHint != null || current.seekHint != null) {
+            return
+        }
+        doubleTapFeedbackToken += 1L
+        _uiState.value = current.copy(
+            doubleTapFeedback = PlayerDoubleTapFeedback(
+                token = doubleTapFeedbackToken,
+                resultPlaying = resultPlaying,
+            ),
+        )
+    }
+
+    /** Clears a consumed double-tap feedback event so it never replays after suppression or recreation. */
+    fun consumeDoubleTapFeedback(token: Long) {
+        val current = _uiState.value.doubleTapFeedback ?: return
+        if (current.token != token) return
+        _uiState.value = _uiState.value.copy(doubleTapFeedback = null)
+    }
+
     fun seekTo(positionMs: Long) {
         val target = if (_uiState.value.durationMs > 0) {
             positionMs.coerceIn(0L, _uiState.value.durationMs)
@@ -356,6 +383,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             gestureHint = PlayerGestureHint(PlayerGestureKind.BRIGHTNESS, value.coerceIn(0, 100)),
             seekHint = null,
+            doubleTapFeedback = null,
         )
     }
 
@@ -363,6 +391,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             gestureHint = PlayerGestureHint(PlayerGestureKind.VOLUME, value.coerceAtLeast(0)),
             seekHint = null,
+            doubleTapFeedback = null,
         )
     }
 
@@ -370,6 +399,7 @@ class PlayerViewModel @Inject constructor() : ViewModel() {
         _uiState.value = _uiState.value.copy(
             seekHint = PlayerSeekHint(positionMs.coerceAtLeast(0L), durationMs.coerceAtLeast(0L)),
             gestureHint = null,
+            doubleTapFeedback = null,
         )
     }
 

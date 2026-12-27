@@ -2,6 +2,8 @@ package me.sunzheng.mana
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,16 +21,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.delay
 import me.sunzheng.mana.account.AccountViewModel
 import me.sunzheng.mana.account.auth.SessionStateHolder
 import me.sunzheng.mana.ui.MainScaffold
+import me.sunzheng.mana.ui.motion.SplashLogoMotion
+import me.sunzheng.mana.ui.motion.SplashThemeTokens
+import me.sunzheng.mana.ui.motion.resolveSplashThemeTokens
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
+import me.sunzheng.mana.ui.theme.SplashThemeRegistry
 import me.sunzheng.mana.ui.theme.ThemeModeController
+import me.sunzheng.mana.ui.theme.resolveActiveSplashThemeKey
+import me.sunzheng.mana.ui.theme.resolveSplashOverlayToApply
 import java.util.UUID
 import javax.inject.Inject
 
@@ -75,44 +89,127 @@ class MainActivity @Inject constructor() : ComponentActivity() {
      */
     private var navController: NavHostController? = null
 
+    private var splashTokens: SplashThemeTokens? = null
+    private var showSplashMotion by mutableStateOf(false)
+    private var splashComposeReady by mutableStateOf(false)
+    private var splashSystemDismissed by mutableStateOf(false)
+    private var splashSystemBarsReleased by mutableStateOf(false)
+    private var splashMotionDone by mutableStateOf(false)
+
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface SplashThemeEntryPoint {
+        fun themeModeController(): ThemeModeController
+    }
+
     @OptIn(ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        // FIX-8: Read ThemeMode via Hilt EntryPoint before super.onCreate()/installSplashScreen()
+        // because field injection has not run yet.
+        val initialThemeMode = EntryPointAccessors.fromApplication(
+            applicationContext,
+            SplashThemeEntryPoint::class.java,
+        ).themeModeController().themeMode.value
+        val isConfigNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val activeThemeKey = resolveActiveSplashThemeKey(initialThemeMode, isConfigNight)
+        val activeSpec = SplashThemeRegistry.Default.resolve(activeThemeKey)
+        val overlayRes = resolveSplashOverlayToApply(
+            spec = activeSpec,
+            isConfigNight = isConfigNight,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+        if (overlayRes != null) {
+            theme.applyStyle(overlayRes, true)
+        }
+        // FIX-4a: Snapshot splash theme attributes before installSplashScreen() switches to postSplashScreenTheme.
+        splashTokens = resolveSplashThemeTokens(theme, resources, fallbackSpec = activeSpec)
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         SessionExitCoordinator.install(application, sessionState)
 
         startRoute = resolveStartRouteFromIntent()
         pendingTargetRoute = parseAllowedTargetRoute(intent)
+        showSplashMotion = shouldShowSplashMotion(
+            hasSavedInstanceState = savedInstanceState != null,
+            hasStartRouteExtra = intent.hasExtra(EXTRA_START_ROUTE),
+            hasLoggedInExtra = intent.hasExtra(EXTRA_LOGGED_IN),
+            allowedTargetRoute = pendingTargetRoute,
+        )
+        if (!showSplashMotion) {
+            splashSystemDismissed = true
+            splashSystemBarsReleased = true
+            splashMotionDone = true
+        }
+        splashScreen.setKeepOnScreenCondition {
+            shouldKeepSystemSplash(
+                showSplashMotion = showSplashMotion,
+                splashComposeReady = splashComposeReady,
+                startRouteReady = startRoute != null,
+            )
+        }
+        if (showSplashMotion) {
+            splashScreen.setOnExitAnimationListener { provider ->
+                provider.remove()
+                splashSystemDismissed = true
+            }
+        }
         setContent {
-            ManaTheme(controller = themeModeController) {
-                val route = startRoute
-                if (route == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                    )
-                } else {
-                    // 共享元素作用域必须在 Composition 内、NavHost 之上；T4 把 AnimatedContentScope 透传给列表项。
-                    SharedTransitionLayout {
-                        val controller = rememberNavController()
-                        SideEffect { navController = controller }
-                        val currentBackStackEntry by controller.currentBackStackEntryAsState()
-                        val currentDestinationRoute = currentBackStackEntry?.destination?.route
-                        val targetRoute = pendingTargetRoute
-                        LaunchedEffect(targetRoute, currentDestinationRoute) {
-                            if (targetRoute != null &&
-                                shouldConsumePendingTargetRoute(targetRoute, currentDestinationRoute)
-                            ) {
-                                controller.navigate(targetRoute) {
-                                    launchSingleTop = true
+            // FIX-4b: Keep overlay mounted through 900ms exit while releasing system bars at 720ms.
+            val splashOverlayActive = showSplashMotion && !splashMotionDone
+            val splashSystemBarsOwned = splashOverlayActive && !splashSystemBarsReleased
+            LaunchedEffect(showSplashMotion, splashComposeReady, splashSystemDismissed) {
+                if (showSplashMotion && splashComposeReady && !splashSystemDismissed) {
+                    delay(SPLASH_EXIT_WATCHDOG_MS)
+                    splashSystemDismissed = true
+                }
+            }
+            ManaTheme(
+                controller = themeModeController,
+                applySystemBars = !splashSystemBarsOwned,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val route = startRoute
+                    if (route == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        )
+                    } else {
+                        // 共享元素作用域必须在 Composition 内、NavHost 之上；T4 把 AnimatedContentScope 透传给列表项。
+                        SharedTransitionLayout {
+                            val controller = rememberNavController()
+                            SideEffect { navController = controller }
+                            val currentBackStackEntry by controller.currentBackStackEntryAsState()
+                            val currentDestinationRoute = currentBackStackEntry?.destination?.route
+                            val targetRoute = pendingTargetRoute
+                            LaunchedEffect(targetRoute, currentDestinationRoute) {
+                                if (targetRoute != null &&
+                                    shouldConsumePendingTargetRoute(targetRoute, currentDestinationRoute)
+                                ) {
+                                    controller.navigate(targetRoute) {
+                                        launchSingleTop = true
+                                    }
+                                    pendingTargetRoute = null
                                 }
-                                pendingTargetRoute = null
                             }
+                            MainScaffold(
+                                navController = controller,
+                                startRoute = route,
+                            )
                         }
-                        MainScaffold(
-                            navController = controller,
-                            startRoute = route,
+                    }
+                    if (splashOverlayActive) {
+                        SplashLogoMotion(
+                            start = splashSystemDismissed,
+                            contentReady = route != null,
+                            tokens = splashTokens,
+                            systemBarsReleased = splashSystemBarsReleased,
+                            onFirstFrame = { splashComposeReady = true },
+                            onReleaseSystemBars = { splashSystemBarsReleased = true },
+                            onFinished = { splashMotionDone = true },
                         )
                     }
                 }
@@ -133,7 +230,18 @@ class MainActivity @Inject constructor() : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        parseAllowedTargetRoute(intent)?.let { pendingTargetRoute = it }
+        val allowedRoute = parseAllowedTargetRoute(intent)
+        allowedRoute?.let { pendingTargetRoute = it }
+        if (allowedRoute != null ||
+            intent.hasExtra(EXTRA_START_ROUTE) ||
+            intent.hasExtra(EXTRA_LOGGED_IN)
+        ) {
+            // Double-clear splash immediately on deep-link or explicit route interruption.
+            if (showSplashMotion && !splashMotionDone) {
+                splashSystemBarsReleased = true
+                splashMotionDone = true
+            }
+        }
     }
 
     /**
@@ -227,6 +335,39 @@ internal fun parseAllowedTargetRoute(route: String?): String? {
 
 internal fun parseAllowedTargetRoute(intent: Intent?): String? =
     parseAllowedTargetRoute(intent?.getStringExtra(MainActivity.EXTRA_TARGET_ROUTE))
+
+internal const val SPLASH_EXIT_WATCHDOG_MS = 150L
+
+/**
+ * Pure launch policy deciding whether the Option D cold-start splash overlay should run.
+ */
+internal fun shouldShowSplashMotion(
+    hasSavedInstanceState: Boolean,
+    hasStartRouteExtra: Boolean,
+    hasLoggedInExtra: Boolean,
+    allowedTargetRoute: String?,
+): Boolean =
+    !hasSavedInstanceState &&
+        !hasStartRouteExtra &&
+        !hasLoggedInExtra &&
+        allowedTargetRoute == null
+
+/**
+ * Pure condition for `SplashScreen.setKeepOnScreenCondition`.
+ *
+ * When Option D runs, only waits for the Compose first frame (startRoute is gated in Compose).
+ * When splash is skipped (e.g. cold-start deep link), waits for startRoute to avoid white flash.
+ */
+internal fun shouldKeepSystemSplash(
+    showSplashMotion: Boolean,
+    splashComposeReady: Boolean,
+    startRouteReady: Boolean,
+): Boolean =
+    if (showSplashMotion) {
+        !splashComposeReady
+    } else {
+        !startRouteReady
+    }
 
 /**
  * Determines whether a validated external target route can be navigated right now.

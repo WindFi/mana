@@ -359,8 +359,11 @@
     <!-- T4：详情页 / 搜索页（复用的基线文案不在此重复定义） -->
     <string name="compose_detail_back">Back</string>
     <string name="compose_detail_favorite">Favorite status</string>
+    <string name="compose_detail_favorite_updating">Updating favorite status</string>
     <string name="compose_detail_summary_expand">Show more</string>
     <string name="compose_detail_summary_collapse">Show less</string>
+    <string name="compose_detail_summary_expand_a11y">Expand summary</string>
+    <string name="compose_detail_summary_collapse_a11y">Collapse summary</string>
     <string name="compose_detail_load_failed">Failed to load the details. Please retry.</string>
 
     <string name="compose_search_back">Back</string>

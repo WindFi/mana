@@ -56,8 +56,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.ui.motion.BOTTOM_BAR_SECONDARY_EXIT_DELAY_MS
+import me.sunzheng.mana.ui.motion.BottomBarRouteTransition
+import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
+import me.sunzheng.mana.ui.motion.animatedBottomInset
+import me.sunzheng.mana.ui.motion.rememberShellBottomBarMotionState
+import me.sunzheng.mana.ui.motion.resolveBottomBarRouteTransition
+import me.sunzheng.mana.ui.motion.shellBottomBarSemantics
+import me.sunzheng.mana.ui.motion.shellBottomBarTranslation
 import me.sunzheng.mana.ui.navigation.ManaNavHost
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
@@ -191,8 +200,9 @@ internal fun shellChromeInteractive(
 /**
  * Computes [LocalShellTabInsets] for primary tab pages across narrow and wide layouts.
  *
- * - Narrow (`isWide == false`): `start = 0.dp`, `bottom` uses measured [bottomInset] or
- *   [expandedBottomInset] on the first frame.
+ * - Narrow (`isWide == false`): `start = 0.dp`, `bottom` interpolates between measured
+ *   [bottomInset] (or [expandedBottomInset] on the first frame) and [navBarInset] according to
+ *   [bottomBarHideProgress], avoiding fallback to [expandedBottomInset] when [navBarInset] is `0.dp`.
  * - Wide (`isWide == true`): `bottom = 0.dp`, `start` uses measured [startInset] or
  *   [expandedStartInset] on the first frame so `NavigationRail` stays in Layer (1) without
  *   shifting tab content horizontally during transitions.
@@ -216,24 +226,34 @@ private fun computeBottomTabInset(
     isWide: Boolean,
     bottomInset: Dp,
     expandedBottomInset: Dp,
-): Dp = when {
-    isWide -> 0.dp
-    bottomInset > 0.dp -> bottomInset
-    else -> expandedBottomInset
+    navBarInset: Dp = 0.dp,
+    bottomBarHideProgress: Float = 0f,
+): Dp = if (isWide) {
+    0.dp
+} else {
+    val shownBottom = if (bottomInset > 0.dp) bottomInset else expandedBottomInset
+    animatedBottomInset(
+        shownInset = shownBottom,
+        navBarInset = navBarInset,
+        hideProgress = bottomBarHideProgress,
+    )
 }
 
 /**
  * Stable [PaddingValues] holder for primary tab insets.
  *
- * Chrome dimensions and live top-bar scroll offset (`topHeightOffsetPx`) are read only during the
- * layout, placement, or draw phase, avoiding frame-by-frame recomposition and height-constraint
- * remeasurement of `MainScaffold` and the `NavHost` subtree during top bar collapse/expand.
+ * Chrome dimensions, live top-bar scroll offset (`topHeightOffsetPx`), and bottom-bar hide progress
+ * (`bottomBarHideProgress`) are read only during the layout, placement, or draw phase, avoiding
+ * frame-by-frame recomposition and top-bar height-constraint remeasurement of `MainScaffold` and the
+ * `NavHost` subtree during top bar collapse/expand or bottom bar hide/show.
  *
  * - `collapsedTopInset`: constant status-bar band height remaining when the top bar collapses.
  * - `topInset`: calibrated expanded top-bar height recorded only when `heightOffset == 0f`
  *   (falls back to `expandedTopInset` before first measurement).
  * - `topHeightOffsetPx`: reads `scrollBehavior.state.heightOffset` (<= 0f); freezes automatically
  *   on secondary pages because `nestedScroll` is only attached while `showChrome == true`.
+ * - `navBarInset`: system navigation bar bottom inset kept when the bottom bar is hidden.
+ * - `bottomBarHideProgress`: reads `bottomBarState.hideProgress` in `[0f, 1f]`.
  */
 @Stable
 internal class ShellTabInsetsState(
@@ -245,7 +265,9 @@ internal class ShellTabInsetsState(
     expandedTopInset: Dp = 0.dp,
     expandedBottomInset: Dp = 0.dp,
     expandedStartInset: Dp = 0.dp,
+    navBarInset: Dp = 0.dp,
     topHeightOffsetPxProvider: (() -> Float)? = null,
+    bottomBarHideProgressProvider: (() -> Float)? = null,
 ) : PaddingValues {
     var isWide by mutableStateOf(isWide)
     var topInset by mutableStateOf(topInset)
@@ -255,8 +277,10 @@ internal class ShellTabInsetsState(
     var expandedTopInset by mutableStateOf(expandedTopInset)
     var expandedBottomInset by mutableStateOf(expandedBottomInset)
     var expandedStartInset by mutableStateOf(expandedStartInset)
+    var navBarInset by mutableStateOf(navBarInset)
     var density by mutableFloatStateOf(1f)
     var topHeightOffsetPx: () -> Float = topHeightOffsetPxProvider ?: { 0f }
+    var bottomBarHideProgress: () -> Float = bottomBarHideProgressProvider ?: { 0f }
 
     fun collapsedTopPx(density: Density): Int =
         with(density) { collapsedTopInset.roundToPx() }.coerceAtLeast(0)
@@ -302,7 +326,13 @@ internal class ShellTabInsetsState(
     }
 
     override fun calculateBottomPadding(): Dp =
-        computeBottomTabInset(isWide, bottomInset, expandedBottomInset)
+        computeBottomTabInset(
+            isWide = isWide,
+            bottomInset = bottomInset,
+            expandedBottomInset = expandedBottomInset,
+            navBarInset = navBarInset,
+            bottomBarHideProgress = bottomBarHideProgress(),
+        )
 }
 
 internal fun computeShellTabInsets(
@@ -313,10 +343,18 @@ internal fun computeShellTabInsets(
     expandedTopInset: Dp,
     expandedBottomInset: Dp,
     expandedStartInset: Dp,
+    navBarInset: Dp = 0.dp,
+    bottomBarHideProgress: Float = 0f,
 ): PaddingValues = PaddingValues(
     start = computeStartTabInset(isWide, startInset, expandedStartInset),
     top = computeTopTabInset(topInset, expandedTopInset),
-    bottom = computeBottomTabInset(isWide, bottomInset, expandedBottomInset),
+    bottom = computeBottomTabInset(
+        isWide = isWide,
+        bottomInset = bottomInset,
+        expandedBottomInset = expandedBottomInset,
+        navBarInset = navBarInset,
+        bottomBarHideProgress = bottomBarHideProgress,
+    ),
 )
 
 /**
@@ -363,18 +401,37 @@ fun MainScaffold(
     // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
     val chromeInteractive = shellChromeInteractive(visibleRoutes, tabRoutes)
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
-    // N1：gate 页（login / host）没有 shell 顶栏，但它的 verticalScroll 仍会把 nested scroll
-    // 传给 shell 的 enterAlwaysScrollBehavior，把隐藏中的 topBar offset 收起；登录成功回到
-    // 一级页时顶栏就会保持收起。只在「gate → 一级页」时复位展开，不改变 tab 互切 / 详情返回
-    // 时既有的顶栏状态（MANA-31）。
+    val bottomBarState = rememberShellBottomBarMotionState()
+    // Gate routes (login / host) have no shell chrome, yet their verticalScroll can still drive
+    // enterAlwaysScrollBehavior. Route transitions also coordinate bottom bar freeze/reveal so
+    // shared element bounds remain stable during secondary exit animations (Gap-2 / MANA-31).
     var previousRoute by remember { mutableStateOf(currentRoute) }
     LaunchedEffect(currentRoute) {
-        val cameFromGate =
-            previousRoute == ManaRoutes.LOGIN || previousRoute == ManaRoutes.HOST
-        if (selectedTab != null && cameFromGate) {
-            scrollBehavior.state.heightOffset = 0f
-        }
+        val transition = resolveBottomBarRouteTransition(
+            previousRoute = previousRoute,
+            currentRoute = currentRoute,
+            tabRoutes = tabRoutes,
+        )
         previousRoute = currentRoute
+        when (transition) {
+            BottomBarRouteTransition.NONE,
+            BottomBarRouteTransition.FREEZE,
+            -> Unit
+
+            BottomBarRouteTransition.SNAP_TO_SHOWN -> {
+                scrollBehavior.state.heightOffset = 0f
+                bottomBarState.snapToShown()
+            }
+
+            BottomBarRouteTransition.RESET_FOR_NEW_TAB -> {
+                bottomBarState.resetForNewTab()
+            }
+
+            BottomBarRouteTransition.SHOW_AFTER_SECONDARY_EXIT -> {
+                delay(BOTTOM_BAR_SECONDARY_EXIT_DELAY_MS)
+                bottomBarState.show()
+            }
+        }
     }
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
@@ -405,9 +462,9 @@ fun MainScaffold(
     val navRailInsets = NavigationRailDefaults.windowInsets
     val layoutDirection = LocalLayoutDirection.current
     val collapsedTopInset = with(density) { statusBarInsets.getTop(this).toDp() }
+    val navBarBottomInset = with(density) { navBarInsets.getBottom(this).toDp() }
     val expandedTopInset = collapsedTopInset + ShellTopBarHeight
-    val expandedBottomInset =
-        with(density) { navBarInsets.getBottom(this).toDp() } + ShellBottomBarHeight
+    val expandedBottomInset = navBarBottomInset + ShellBottomBarHeight
     val startSystemInset = with(density) {
         if (layoutDirection == LayoutDirection.Ltr) {
             navRailInsets.getLeft(this, layoutDirection).toDp()
@@ -420,30 +477,38 @@ fun MainScaffold(
     // 根 Box 让壳层（Scaffold）与页面栈成为**并列的两个子节点**：页面栈在 Scaffold 之后声明，
     // 永远绘制 / 命中在 Scaffold 之上 —— 不依赖 Scaffold 槽位的绘制顺序（`zIndex` 放在槽里实测不生效）。
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(
-                // 只有当前是一级页时才把滚动交给顶栏收起：二级页（详情 / 搜索）的滚动不应折叠
-                // 被它盖住的一级页顶栏，否则返回时顶栏会停在折叠高度、标题 / 搜索不恢复。
-                if (showChrome) {
-                    Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                } else {
-                    Modifier
-                },
-            ),
+        modifier = Modifier.fillMaxSize(),
     ) {
         // WindowWidthSizeClass.Medium = 600dp；不额外引入 material3-window-size-class 依赖。
         val isWide = maxWidth >= 600.dp
+        LaunchedEffect(isWide) {
+            if (isWide) {
+                bottomBarState.snapToShown()
+            }
+        }
+        val nestedScrollModifier = when {
+            !showChrome -> Modifier
+            !isWide -> Modifier
+                // Bottom bar listener must sit OUTSIDE scrollBehavior so downward scrolls reach
+                // onPreScroll before the top bar consumes them (FIX-1).
+                .nestedScroll(bottomBarState.nestedScrollConnection)
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+
+            else -> Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+        }
         // Unify wide and narrow shell chrome composition (Plan A): keep NavigationRail and TopAppBar
         // in Layer (1) while a source tab remains in visibleEntries so tab lists do not jump left
         // before the 300ms detail transition runs.
         val shellChrome = composeChrome
         // Primary tab pages apply padding via LocalShellTabInsets so content coordinates remain
         // invariant across chrome entry/exit transitions. Keep one stable ShellTabInsetsState
-        // instance and derive live top offset from scrollBehavior.state.heightOffset only during
-        // placement/draw phases (never read during composition or scrolling measure passes).
+        // instance and derive live top offset / bottom bar hide progress only during
+        // layout/placement/draw phases (never read during composition or top-bar scrolling measure).
         val topHeightOffsetProvider = remember(scrollBehavior) {
             { scrollBehavior.state.heightOffset }
+        }
+        val bottomBarHideProgressProvider = remember(bottomBarState) {
+            { bottomBarState.hideProgress }
         }
         val tabInsetsState = remember {
             ShellTabInsetsState(
@@ -452,7 +517,9 @@ fun MainScaffold(
                 expandedTopInset = expandedTopInset,
                 expandedBottomInset = expandedBottomInset,
                 expandedStartInset = expandedStartInset,
+                navBarInset = navBarBottomInset,
                 topHeightOffsetPxProvider = topHeightOffsetProvider,
+                bottomBarHideProgressProvider = bottomBarHideProgressProvider,
             )
         }
         SideEffect {
@@ -474,178 +541,200 @@ fun MainScaffold(
             if (tabInsetsState.expandedStartInset != expandedStartInset) {
                 tabInsetsState.expandedStartInset = expandedStartInset
             }
+            if (tabInsetsState.navBarInset != navBarBottomInset) {
+                tabInsetsState.navBarInset = navBarBottomInset
+            }
             if (tabInsetsState.density != density.density) {
                 tabInsetsState.density = density.density
             }
             if (tabInsetsState.topHeightOffsetPx !== topHeightOffsetProvider) {
                 tabInsetsState.topHeightOffsetPx = topHeightOffsetProvider
             }
-        }
-
-        // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
-        // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
-        // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
-        @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                if (shellChrome) {
-                    ManaBrandTopAppBar(
-                        title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
-                        modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                        primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
-                            {
-                                IconButton(
-                                    onClick = {
-                                        if (chromeInteractive) {
-                                            navController.navigate(ManaRoutes.searchRoute())
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = ShellIcons.Search,
-                                        contentDescription = stringResource(
-                                            R.string.action_search
-                                        ),
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        scrollBehavior = scrollBehavior,
-                        // Calibrate expanded height once at heightOffset == 0f; never write state
-                        // during scroll collapse/expand so no post-frame dirty layout is queued.
-                        onSizeChanged = {
-                            if (scrollBehavior.state.heightOffset == 0f) {
-                                val measured = with(density) { it.height.toDp() }
-                                if (tabInsetsState.topInset != measured) {
-                                    tabInsetsState.topInset = measured
-                                }
-                            }
-                        },
-                    )
-                }
-            },
-            bottomBar = {
-                if (shellChrome && !isWide) {
-                    NavigationBar(
-                        modifier = Modifier
-                            .testTag(ShellTestTags.NAV_BAR)
-                            .onSizeChanged {
-                                val measured = with(density) { it.height.toDp() }
-                                if (tabInsetsState.bottomInset != measured) {
-                                    tabInsetsState.bottomInset = measured
-                                }
-                            },
-                    ) {
-                        ShellTab.entries.forEach { tab ->
-                            val selected = tab.route == chromeTab?.route
-                            NavigationBarItem(
-                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                                selected = selected,
-                                // 二级页转场期间栏仍画在页面栈之下（可见但正被页面盖住），
-                                // 此时点它不应切栏（见 chromeInteractive）。
-                                onClick = { if (chromeInteractive && !selected) navigateToTab(tab.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) {
-                                            tab.selectedIcon
-                                        } else {
-                                            tab.unselectedIcon
-                                        },
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = { Text(text = stringResource(tab.labelRes)) },
-                            )
-                        }
-                    }
-                }
-            },
-        ) {
-            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
-        }
-
-        if (shellChrome && isWide) {
-            NavigationRail(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .clipToBounds()
-                    .layout { measurable, constraints ->
-                        val measureDensity = this
-                        val collapsedTopPx = tabInsetsState.collapsedTopPx(measureDensity)
-                        val maxHeight = if (constraints.hasBoundedHeight) {
-                            (constraints.maxHeight - collapsedTopPx).coerceAtLeast(0)
-                        } else {
-                            constraints.maxHeight
-                        }
-                        val placeable = measurable.measure(
-                            constraints.copy(
-                                minHeight = constraints.minHeight.coerceAtMost(maxHeight),
-                                maxHeight = maxHeight,
-                            ),
-                        )
-                        layout(placeable.width, constraints.maxHeight) {
-                            placeable.place(0, tabInsetsState.currentTopPx(measureDensity))
-                        }
-                    }
-                    .testTag(ShellTestTags.NAV_RAIL)
-                    .onSizeChanged {
-                        val measured = with(density) { it.width.toDp() }
-                        if (tabInsetsState.startInset != measured) {
-                            tabInsetsState.startInset = measured
-                        }
-                    },
-            ) {
-                ShellTab.entries.forEach { tab ->
-                    val selected = tab.route == chromeTab?.route
-                    NavigationRailItem(
-                        modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                        selected = selected,
-                        onClick = {
-                            if (chromeInteractive && !selected) navigateToTab(tab.route)
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) {
-                                    tab.selectedIcon
-                                } else {
-                                    tab.unselectedIcon
-                                },
-                                contentDescription = null,
-                            )
-                        },
-                        label = { Text(text = stringResource(tab.labelRes)) },
-                    )
-                }
+            if (tabInsetsState.bottomBarHideProgress !== bottomBarHideProgressProvider) {
+                tabInsetsState.bottomBarHideProgress = bottomBarHideProgressProvider
             }
         }
 
-        // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
-        // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
-        // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
-        Box(
-            // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
-            // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
-            // 顶栏 / 底栏 / 侧栏的内边距留给下层真实的壳层栏。
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag(ShellTestTags.CONTENT),
-        ) {
-            CompositionLocalProvider(
-                LocalTabViewModelStoreOwner provides tabViewModelOwner,
-                LocalTabCurrentRoute provides currentRoute,
-                LocalShellTabInsets provides tabInsetsState,
-                // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
-                // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
-                // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
-                // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
-                LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+        Box(modifier = Modifier.fillMaxSize().then(nestedScrollModifier)) {
+
+            // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
+            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
+            // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
+            @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    if (shellChrome) {
+                        ManaBrandTopAppBar(
+                            title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
+                            modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
+                            primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            if (chromeInteractive) {
+                                                navController.navigate(ManaRoutes.searchRoute())
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = ShellIcons.Search,
+                                            contentDescription = stringResource(
+                                                R.string.action_search
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            scrollBehavior = scrollBehavior,
+                            // Calibrate expanded height once at heightOffset == 0f; never write
+                            // state during scroll collapse/expand so no post-frame dirty layout is
+                            // queued.
+                            onSizeChanged = {
+                                if (scrollBehavior.state.heightOffset == 0f) {
+                                    val measured = with(density) { it.height.toDp() }
+                                    if (tabInsetsState.topInset != measured) {
+                                        tabInsetsState.topInset = measured
+                                    }
+                                }
+                            },
+                        )
+                    }
+                },
+                bottomBar = {
+                    if (shellChrome && !isWide) {
+                        NavigationBar(
+                            modifier = Modifier
+                                // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
+                                // translationY; keep clearAndSetSemantics after testTag so the
+                                // container tag remains queryable while descendants are cleared.
+                                .shellBottomBarTranslation(bottomBarState)
+                                .testTag(ShellTestTags.NAV_BAR)
+                                .shellBottomBarSemantics(bottomBarState)
+                                .onSizeChanged {
+                                    val measured = with(density) { it.height.toDp() }
+                                    if (tabInsetsState.bottomInset != measured) {
+                                        tabInsetsState.bottomInset = measured
+                                    }
+                                },
+                        ) {
+                            ShellTab.entries.forEach { tab ->
+                                val selected = tab.route == chromeTab?.route
+                                NavigationBarItem(
+                                    modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                                    selected = selected,
+                                    // Guard against clicks during secondary transitions or while the
+                                    // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
+                                    onClick = {
+                                        val canClick = chromeInteractive &&
+                                            !bottomBarState.isHidden &&
+                                            !bottomBarState.isHiddenForSemantics &&
+                                            !selected
+                                        if (canClick) navigateToTab(tab.route)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) {
+                                                tab.selectedIcon
+                                            } else {
+                                                tab.unselectedIcon
+                                            },
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    label = { Text(text = stringResource(tab.labelRes)) },
+                                )
+                            }
+                        }
+                    }
+                },
             ) {
-                navHostContent(navController)
+                // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
+            }
+
+            if (shellChrome && isWide) {
+                NavigationRail(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .clipToBounds()
+                        .layout { measurable, constraints ->
+                            val measureDensity = this
+                            val collapsedTopPx = tabInsetsState.collapsedTopPx(measureDensity)
+                            val maxHeight = if (constraints.hasBoundedHeight) {
+                                (constraints.maxHeight - collapsedTopPx).coerceAtLeast(0)
+                            } else {
+                                constraints.maxHeight
+                            }
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minHeight = constraints.minHeight.coerceAtMost(maxHeight),
+                                    maxHeight = maxHeight,
+                                ),
+                            )
+                            layout(placeable.width, constraints.maxHeight) {
+                                placeable.place(0, tabInsetsState.currentTopPx(measureDensity))
+                            }
+                        }
+                        .testTag(ShellTestTags.NAV_RAIL)
+                        .onSizeChanged {
+                            val measured = with(density) { it.width.toDp() }
+                            if (tabInsetsState.startInset != measured) {
+                                tabInsetsState.startInset = measured
+                            }
+                        },
+                ) {
+                    ShellTab.entries.forEach { tab ->
+                        val selected = tab.route == chromeTab?.route
+                        NavigationRailItem(
+                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                            selected = selected,
+                            onClick = {
+                                if (chromeInteractive && !selected) navigateToTab(tab.route)
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) {
+                                        tab.selectedIcon
+                                    } else {
+                                        tab.unselectedIcon
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(text = stringResource(tab.labelRes)) },
+                        )
+                    }
+                }
+            }
+
+            // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
+            // 整层（含全屏不透明的二级页）永远在壳层栏之上：进入 / 退场由二级页自己的 300ms alpha
+            // 盖住 / 揭开下面的「壳层栏 + 一级页内容」，chrome 不可能画在页面之上。
+            Box(
+                // 这里不铺整屏底色：它画在壳层栏之上，会把下面的 chrome 整个盖掉。底色由
+                // Scaffold 的 containerColor 垫底，一级页只铺自己的内容区（见 TabPage），
+                // 顶栏 / 底栏 / 侧栏的内边距留给下层真实的壳层栏。
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(ShellTestTags.CONTENT),
+            ) {
+                CompositionLocalProvider(
+                    LocalTabViewModelStoreOwner provides tabViewModelOwner,
+                    LocalTabCurrentRoute provides currentRoute,
+                    LocalShellTabInsets provides tabInsetsState,
+                    LocalShellBottomBarController provides if (!isWide) bottomBarState else null,
+                    // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
+                    // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
+                    // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，
+                    // 深色模式下就是黑字压深底（#000000 on #141218，1.13:1）。
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                ) {
+                    navHostContent(navController)
+                }
             }
         }
     }

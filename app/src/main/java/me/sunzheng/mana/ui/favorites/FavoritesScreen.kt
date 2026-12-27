@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -24,6 +26,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.OnAirRow
@@ -31,6 +35,7 @@ import me.sunzheng.mana.home.mybangumi.MyFavoriteViewModel
 import me.sunzheng.mana.ui.LocalShellTabInsets
 import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.home.readJaFirst
+import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
 import me.sunzheng.mana.ui.onair.OnAirItem
 
 /** 收藏页（筛选行 + 列表）的仪器测试锚点。 */
@@ -72,6 +77,22 @@ fun FavoritesScreen(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val bottomBarController = LocalShellBottomBarController.current
+    // FIX-3: drop initial emission so returning from a detail page does not break the 320ms freeze.
+    LaunchedEffect(listState, bottomBarController) {
+        if (bottomBarController == null) return@LaunchedEffect
+        snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+            .drop(1)
+            .distinctUntilChanged()
+            .collect { atTop ->
+                if (atTop) {
+                    bottomBarController.show()
+                }
+            }
+    }
     val errorMessage = state.errorMessage
     LaunchedEffect(errorMessage) {
         // 已有数据时错误只提示，不清空列表（基线 Toast 表现）。
@@ -84,7 +105,10 @@ fun FavoritesScreen(
         FavoritesFilterRow(
             labels = labels,
             selectedIndex = state.filterIndex,
-            onSelect = viewModel::selectFilter,
+            onSelect = { index ->
+                bottomBarController?.resetForNewTab()
+                viewModel.selectFilter(index)
+            },
         )
         // 列表容器必须自己裁剪（MANA-37）。`Modifier.animateItem()` 的离场 item 是被
         // `LazyLayoutItemAnimator` 以 DrawModifier 的形式画在 **滚动裁剪之外** 的
@@ -109,6 +133,7 @@ fun FavoritesScreen(
                 state.isEmpty -> ManaStateViews.Empty()
 
                 else -> LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag(FavoritesTestTags.LIST),

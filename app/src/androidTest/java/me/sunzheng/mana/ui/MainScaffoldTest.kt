@@ -27,8 +27,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -93,6 +95,7 @@ class MainScaffoldTest {
 
     private fun setShell(
         wideWindow: Boolean = false,
+        homeItemCount: Int = 60,
         onHomeItemClick: (() -> Unit)? = null,
         onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
         onHomeRecompose: (() -> Unit)? = null,
@@ -119,6 +122,7 @@ class MainScaffoldTest {
                             ) {
                                 TabPage(ManaRoutes.HOME) {
                                     FakeHomePage(
+                                        itemCount = homeItemCount,
                                         onItemClick = onHomeItemClick,
                                         onListPositioned = onHomeListPositioned,
                                         onRecompose = onHomeRecompose,
@@ -494,6 +498,163 @@ class MainScaffoldTest {
     }
 
     @Test
+    fun narrowScreenHidesBottomBarOnSwipeUpAndShowsOnSwipeDown() {
+        setShell()
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+        }
+        composeRule.waitForIdle()
+
+        val hiddenBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertTrue(
+            "Bottom bar should translate downward when scrolling up",
+            hiddenBarTop > initialBarTop + 16.dp,
+        )
+        // Semantics cleared while hidden past threshold.
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + height * 0.3f, endY = bottom * 0.7f)
+        }
+        composeRule.waitForIdle()
+
+        val restoredBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertEquals(initialBarTop.value, restoredBarTop.value, 1.0f)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+
+        // Restored bar accepts clicks again.
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowScreenNonScrollableListNeverHidesBottomBar() {
+        setShell(homeItemCount = 2)
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+
+        repeat(3) {
+            composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+                swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+            }
+            composeRule.waitForIdle()
+        }
+
+        val afterBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertEquals(initialBarTop.value, afterBarTop.value, 0.5f)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowScreenFreezesBottomBarDuringDetailTransitionAndRevealsAfterExit() {
+        setShell(
+            onHomeItemClick = { navController.navigate(ManaRoutes.detailRoute("1")) },
+        )
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+
+        // Hide the bottom bar via upward scroll (bounded distance, no wild fling past target items).
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.85f, endY = top + height * 0.15f, durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+
+        val hiddenBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertTrue("Bottom bar must be hidden before opening detail", hiddenBarTop > initialBarTop + 16.dp)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+
+        // Navigate to detail via a currently visible middle list item and verify bar stays frozen.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            val clickableItems = composeRule.onAllNodes(
+                hasAnyAncestor(hasTestTag(FakeHomeListTag)) and hasClickAction(),
+            )
+            val middleIndex = clickableItems.fetchSemanticsNodes().size / 2
+            clickableItems[middleIndex].performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.runOnIdle {
+                assertEquals(ManaRoutes.DETAIL, navController.currentDestination?.route)
+            }
+            val barTopDuringEnter =
+                composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+            assertEquals(hiddenBarTop.value, barTopDuringEnter.value, 1.0f)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeDetailScreenTag).assertIsDisplayed()
+
+        // Pop back and verify bar stays frozen during exit transition.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.runOnUiThread {
+                navController.popBackStack()
+            }
+            composeRule.mainClock.advanceTimeBy(100L)
+            val barTopDuringExit =
+                composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+            assertEquals(hiddenBarTop.value, barTopDuringExit.value, 1.0f)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        // After the 320ms delay + spring animation, the bottom bar reveals back to initial top.
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top <=
+                initialBarTop + 1.dp
+        }
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+    }
+
+    @Test
+    fun wideWindowKeepsNavigationRailPersistentOnScroll() {
+        setShell(wideWindow = true)
+        composeRule.waitForIdle()
+
+        val initialRailBounds =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+        }
+        composeRule.waitForIdle()
+
+        val afterRailBounds =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
+        val afterTopBarBounds =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot()
+        assertEquals(initialRailBounds.left.value, afterRailBounds.left.value, 0.5f)
+        assertEquals(initialRailBounds.right.value, afterRailBounds.right.value, 0.5f)
+        assertEquals(initialRailBounds.bottom.value, afterRailBounds.bottom.value, 0.5f)
+        // NavigationRail tracks the collapsing TopAppBar flush (no empty gap), clipped at window bottom.
+        assertEquals(afterTopBarBounds.bottom.value, afterRailBounds.top.value, 0.5f)
+        composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
+
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+    }
+
+    @Test
     fun topBarCollapseAndExpandDoesNotRecomposeHomePage() {
         var homeRecomposeCount = 0
         var latestHomeCoords: LayoutCoordinates? = null
@@ -509,7 +670,7 @@ class MainScaffoldTest {
         val initialRecomposeCount = homeRecomposeCount
         assertEquals("Home should compose once initially", 1, initialRecomposeCount)
 
-        // Collapse top bar by scrolling up.
+        // Collapse top bar by scrolling up (narrow screen also hides bottom bar per MANA-89 Gap-2).
         composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
             swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
         }
@@ -522,29 +683,21 @@ class MainScaffoldTest {
             collapsedHeight < initialHeight,
         )
         assertEquals(
-            "Home subtree must not recompose while top bar collapses",
+            "Home subtree must not recompose while top bar collapses and bottom bar hides",
             initialRecomposeCount,
             homeRecomposeCount,
         )
-        assertEquals(
-            "Home content height must remain constant while top bar collapses",
-            initialHomeHeightPx,
-            collapsedHomeHeightPx,
+        assertTrue(
+            "Home content height should not shrink while top bar collapses (before=$initialHomeHeightPx, after=$collapsedHomeHeightPx)",
+            collapsedHomeHeightPx >= initialHomeHeightPx,
         )
         assertTrue(
             "Home content top should move up with collapsed top bar (before=$initialHomeTopPx, after=$collapsedHomeTopPx)",
             collapsedHomeTopPx < initialHomeTopPx,
         )
 
-        // Bottom bar remains reachable while top bar is collapsed.
+        // Expand top bar and reveal bottom bar by scrolling down.
         val searchDesc = composeRule.activity.getString(R.string.action_search)
-        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
-        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).performClick()
-        composeRule.waitForIdle()
-
-        // Expand top bar by scrolling down.
         composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
             swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
         }
@@ -557,7 +710,12 @@ class MainScaffoldTest {
             expandedHeight > collapsedHeight,
         )
         assertEquals(
-            "Home content height must remain constant while top bar expands",
+            "Home subtree must not recompose while top bar expands and bottom bar shows",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+        assertEquals(
+            "Home content height must return to initial height once top and bottom bars are restored",
             initialHomeHeightPx,
             expandedHomeHeightPx,
         )
@@ -565,6 +723,13 @@ class MainScaffoldTest {
             "Home content top should move down with expanded top bar (collapsed=$collapsedHomeTopPx, after=$expandedHomeTopPx)",
             expandedHomeTopPx > collapsedHomeTopPx,
         )
+
+        // Restored bottom bar remains reachable and clickable after expand.
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).performClick()
+        composeRule.waitForIdle()
 
         // Search action remains clickable above TabPage overlay after top bar expands.
         composeRule.onNodeWithContentDescription(searchDesc).performClick()
@@ -612,6 +777,7 @@ private const val FakeSearchScreenTag = "fake-search-screen"
 
 @Composable
 private fun FakeHomePage(
+    itemCount: Int = 60,
     onItemClick: (() -> Unit)? = null,
     onListPositioned: ((LayoutCoordinates) -> Unit)? = null,
     onRecompose: (() -> Unit)? = null,
@@ -631,13 +797,13 @@ private fun FakeHomePage(
             )
             .testTag(FakeHomeListTag),
     ) {
-        items((0 until 60).toList(), key = { it }) { index ->
+        items((0 until itemCount).toList(), key = { it }) { index ->
             Text(
                 text = "item-$index",
                 modifier = Modifier
                     .height(48.dp)
                     .then(
-                        if (onItemClick != null && index == 0) {
+                        if (onItemClick != null) {
                             Modifier.clickable(onClick = onItemClick)
                         } else {
                             Modifier

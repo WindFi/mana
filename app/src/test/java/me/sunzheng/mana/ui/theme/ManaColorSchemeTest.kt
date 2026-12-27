@@ -2,8 +2,10 @@ package me.sunzheng.mana.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import me.sunzheng.mana.ui.motion.resolveFavoriteStatusLabelColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,6 +75,88 @@ class ManaColorSchemeTest {
     @Test
     fun `dark scheme text pairs meet wcag aa`() {
         assertContrast(dark)
+    }
+
+    @Test
+    fun `favorite status colors are all distinct in light and dark schemes`() {
+        val lightColors = (0..5).map { resolveFavoriteStatusLabelColor(it, ManaLightFavoriteStatusColors) }
+        val darkColors = (0..5).map { resolveFavoriteStatusLabelColor(it, ManaDarkFavoriteStatusColors) }
+        assertEquals(6, lightColors.toSet().size)
+        assertEquals(6, darkColors.toSet().size)
+    }
+
+    @Test
+    fun `favorite status color resolver falls back to uncollected for out of range values`() {
+        assertEquals(
+            ManaLightFavoriteStatusColors.uncollected,
+            resolveFavoriteStatusLabelColor(-1, ManaLightFavoriteStatusColors),
+        )
+        assertEquals(
+            ManaLightFavoriteStatusColors.uncollected,
+            resolveFavoriteStatusLabelColor(6, ManaLightFavoriteStatusColors),
+        )
+        assertEquals(
+            ManaDarkFavoriteStatusColors.uncollected,
+            resolveFavoriteStatusLabelColor(99, ManaDarkFavoriteStatusColors),
+        )
+    }
+
+    @Test
+    fun `lerpFavoriteStatusColors interpolates all six roles and clamps fraction`() {
+        val lightFav = ManaLightFavoriteStatusColors
+        val darkFav = ManaDarkFavoriteStatusColors
+
+        assertEquals(lightFav, lerpFavoriteStatusColors(lightFav, darkFav, 0f))
+        assertEquals(darkFav, lerpFavoriteStatusColors(lightFav, darkFav, 1f))
+        assertEquals(lightFav, lerpFavoriteStatusColors(lightFav, darkFav, -1f))
+        assertEquals(darkFav, lerpFavoriteStatusColors(lightFav, darkFav, 2f))
+
+        val fraction = 0.37f
+        val mid = lerpFavoriteStatusColors(lightFav, darkFav, fraction)
+        assertEquals(lerp(lightFav.uncollected, darkFav.uncollected, fraction), mid.uncollected)
+        assertEquals(lerp(lightFav.wish, darkFav.wish, fraction), mid.wish)
+        assertEquals(lerp(lightFav.watched, darkFav.watched, fraction), mid.watched)
+        assertEquals(lerp(lightFav.watching, darkFav.watching, fraction), mid.watching)
+        assertEquals(lerp(lightFav.pause, darkFav.pause, fraction), mid.pause)
+        assertEquals(lerp(lightFav.abandoned, darkFav.abandoned, fraction), mid.abandoned)
+    }
+
+    @Test
+    fun `favorite status colors meet wcag aa on background and surfaceContainer`() {
+        listOf(
+            "light" to (light to ManaLightFavoriteStatusColors),
+            "dark" to (dark to ManaDarkFavoriteStatusColors),
+        ).forEach { (themeName, entry) ->
+            val (scheme, favColors) = entry
+            (0..5).forEach { status ->
+                val fg = resolveFavoriteStatusLabelColor(status, favColors)
+                val onBackground = contrastRatio(fg, scheme.background)
+                val onMenu = contrastRatio(fg, scheme.surfaceContainer)
+                assertTrue(
+                    "$themeName status $status contrast on background ($onBackground) must be >= 4.5",
+                    onBackground >= 4.5f,
+                )
+                assertTrue(
+                    "$themeName status $status contrast on surfaceContainer ($onMenu) must be >= 4.5",
+                    onMenu >= 4.5f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `splash light and dark S-D1 tokens meet contrast targets`() {
+        val darkBg = Color(0xFF141218)
+        val darkWordmark = Color(0xFFE6E0E9)
+        val darkRuleComposited = Color(0xFFFFB4A8).copy(alpha = 0.92f).compositeOver(darkBg)
+        assertTrue(contrastRatio(darkWordmark, darkBg) >= 14f)
+        assertTrue(contrastRatio(darkRuleComposited, darkBg) >= 9f)
+
+        val lightBg = Color(0xFFF12B22)
+        val lightWordmark = Color(0xFFFFFFFF)
+        val lightRuleComposited = Color(0xFFFFFFFF).copy(alpha = 0.92f).compositeOver(lightBg)
+        assertTrue(contrastRatio(lightWordmark, lightBg) >= 3.0f)
+        assertTrue(contrastRatio(lightRuleComposited, lightBg) >= 3.0f)
     }
 
     private fun assertSchemeEquals(expected: ColorScheme, actual: ColorScheme) {

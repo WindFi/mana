@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,11 +30,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.MainViewModel
 import me.sunzheng.mana.ui.LocalShellTabInsets
 import me.sunzheng.mana.ui.components.ManaStateViews
+import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
 
 /** 首页列表的测试锚点。 */
 object OnAirTestTags {
@@ -63,12 +67,28 @@ fun OnAirScreen(
     val stateFlow = remember(viewModel, type) { viewModel.onAirState(type) }
     val state by stateFlow.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val bottomBarController = LocalShellBottomBarController.current
     val context = LocalContext.current
     val resources = LocalResources.current
     val host = remember(context) { readConfiguredHost(context) }
     val weeks = remember(resources) { resources.getStringArray(R.array.weeks) }
     val visibleRows = remember(state.rows, state.visibleCount) { state.visibleRows }
     val tabInsets = LocalShellTabInsets.current
+
+    // FIX-3: drop initial emission so returning from a detail page does not break the 320ms freeze.
+    LaunchedEffect(listState, bottomBarController) {
+        if (bottomBarController == null) return@LaunchedEffect
+        snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+            .drop(1)
+            .distinctUntilChanged()
+            .collect { atTop ->
+                if (atTop) {
+                    bottomBarController.show()
+                }
+            }
+    }
 
     // 首次进入（或空列表）时加载；已有数据不重复请求。
     LaunchedEffect(type) {
@@ -94,7 +114,10 @@ fun OnAirScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = state.isRefreshing && state.rows.isNotEmpty(),
-            onRefresh = { viewModel.refresh(type) },
+            onRefresh = {
+                bottomBarController?.show()
+                viewModel.refresh(type)
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             when {

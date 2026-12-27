@@ -1,7 +1,15 @@
 package me.sunzheng.mana.ui.bangumi
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,11 +28,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -32,20 +41,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -53,9 +64,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -69,6 +83,9 @@ import me.sunzheng.mana.home.bangumi.BangumiDetailsUiState
 import me.sunzheng.mana.home.bangumi.EpisodeUi
 import me.sunzheng.mana.ui.components.ManaImage
 import me.sunzheng.mana.ui.components.ManaStateViews
+import me.sunzheng.mana.ui.motion.FavoriteStatusChipWithLoading
+import me.sunzheng.mana.ui.motion.ManaMotionSpec
+import me.sunzheng.mana.ui.motion.rememberReducedMotion
 import me.sunzheng.mana.ui.onair.airDateText
 import me.sunzheng.mana.ui.onair.displayTitle
 import me.sunzheng.mana.ui.onair.sharedBangumiCover
@@ -98,17 +115,10 @@ object BangumiDetailsTestTags {
  * - 顶栏 banner 全宽、约 198dp，向上滚动时视差收起；标题栏钉住；加载时 banner 底部显示横向进度条；
  * - 选集为单列行式列表（128×96 封面 + 集号 / 标题 / 放送日 + 3dp 进度条 + 40dp 下载按钮），
  *   按 `episodeNo` 倒序、最新集在上；未放送集取消点击并隐藏下载按钮、不置灰；
- * - 简介展开折叠按设计稿保留（用户已拍板）。
- *
- * 顶栏参数逐项对位旧版 `fragment_bangumidetails.xml`：旧版在 Android 15+ 是 edge-to-edge 强制，
- * AppBar 从屏幕 y=0 开始、198dp 总量包含状态栏区域；Toolbar 在状态栏下 56dp 处 pin 住，
- * 所以 banner 展开 198dp 总量、收起 56dp + 状态栏 inset，折叠行程 100.6dp；banner 视差系数 0.5，
- * `contentScrim` 随折叠线性淡入。一级页的统一样式不适用于本二级页，因此顶栏在 banner 上叠加。
- *
- * 标题与旧版一致走 Material 折叠大标题（[CollapsingDetailTitle]）：旧版 `CollapsingToolbarLayout`
- * 通过 `updateTitleFromToolbarIfNeeded()` 接管 Toolbar 标题，展开态 34sp / 32dp 边距在 banner
- * 左下，折叠后 20sp / 72dp 落到顶栏；字号与位置按用户拍板的线性插值（Material 默认字号插值器
- * 是 decelerate，这里按 B 版拍板保持线性）。B 提交单独一笔，便于用户不认可时整体 revert 改 C。
+ * Summary toggle contract updated per MANA-89 Gap-6 G6-3C (TC-054):
+ * full-width summary text (336dp on 360dp screens, no 72dp end reservation or top-end overlay),
+ * 16dp bare chevron (onSurfaceVariant at 72%) inside a centered 120x52dp touch hotspot 4dp below
+ * the text (56dp total vertical footprint), hidden with zero placeholder when <= 4 lines.
  */
 @Composable
 fun BangumiDetailsScreen(
@@ -519,10 +529,11 @@ private fun BangumiHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                FavoriteStatusChip(
+                FavoriteStatusChipWithLoading(
                     status = state.favoriteStatus,
-                    enabled = !state.isFavoriteUpdating,
+                    isUpdating = state.isFavoriteUpdating,
                     onSelect = onFavoriteStatusChange,
+                    testTag = BangumiDetailsTestTags.FAVORITE,
                 )
             }
         }
@@ -543,91 +554,317 @@ private fun BangumiHeader(
     }
 }
 
-/** 收藏状态按钮 + 六项下拉（取值顺序与基线 `favorite_values` 完全一致）。 */
+/**
+ * Resolves the clipped summary container height in pixels for the current expansion fraction.
+ */
+internal fun resolveSummaryDisplayHeightPx(
+    collapsedHeightPx: Int,
+    fullHeightPx: Int,
+    overflowAt4Lines: Boolean,
+    expandedFraction: Float,
+): Int {
+    val safeCollapsed = collapsedHeightPx.coerceAtLeast(0)
+    if (!overflowAt4Lines) return safeCollapsed
+    val safeFull = fullHeightPx.coerceAtLeast(safeCollapsed)
+    val fraction = expandedFraction.coerceIn(0f, 1f)
+    return (safeCollapsed + (safeFull - safeCollapsed) * fraction).roundToInt()
+}
+
+/**
+ * Returns true when the summary text should be laid out with 4-line ellipsis truncation.
+ * Kept false during expand/collapse animation so clipping reveals/collapses full text without reflow.
+ */
+internal fun shouldShowSummaryCollapsedEllipsis(
+    overflowAt4Lines: Boolean,
+    expanded: Boolean,
+    expandedFraction: Float,
+): Boolean = overflowAt4Lines && !expanded && expandedFraction <= SUMMARY_SETTLE_EPSILON
+
+/**
+ * Resolves the peak alpha (0..0.94) for the 12dp bottom fade overlay.
+ */
+internal fun resolveSummaryBottomFadeAlpha(
+    overflowAt4Lines: Boolean,
+    expandedFraction: Float,
+): Float = if (!overflowAt4Lines) {
+    0f
+} else {
+    SUMMARY_BOTTOM_FADE_MAX_ALPHA * (1f - expandedFraction.coerceIn(0f, 1f))
+}
+
+/**
+ * Resolves the chevron rotation target in degrees (0 collapsed, 180 expanded).
+ */
+internal fun resolveSummaryChevronRotationDeg(
+    expanded: Boolean,
+): Float = if (expanded) 180f else 0f
+
+/**
+ * Summary section implementing MANA-89 Gap-6 G6-3C (TC-054 updated spec):
+ * - Full-width text (screenWidth - 24dp; 336dp on 360dp screens) with no 72dp end reservation.
+ * - Single synchronous `rememberTextMeasurer` check decoupled from [expanded] (FIX-7b).
+ * - Blank summary renders nothing; short summary (<= 4 lines) hides toggle, fade, and spacing.
+ * - Long summary clips height via `ManaMotionSpec.spatialNoOvershoot()` without text reflow.
+ * - Centered 120x52dp transparent hotspot (`top = 4dp`, total 56dp) with bare 16dp ExpandMore
+ *   chevron (`onSurfaceVariant` 72%), 180ms StandardEasing rotation, 12dp bottom fade (0->0.94).
+ * - FIX-7a remaps outer press coordinates to the center of the inner 40dp circular ripple.
+ */
 @Composable
-private fun FavoriteStatusChip(
-    status: Int,
-    enabled: Boolean,
-    onSelect: (Int) -> Unit,
+internal fun SummarySection(
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
-    val labels = stringArrayResource(R.array.favorite_status_values)
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Box {
-        AssistChip(
-            onClick = { if (enabled) expanded = true },
-            enabled = enabled,
-            label = {
-                Text(text = labels.getOrElse(status) { labels.first() })
-            },
-            modifier = Modifier.testTag(BangumiDetailsTestTags.FAVORITE),
-        )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
+    if (summary.isBlank()) return
+    val textStyle = MaterialTheme.typography.bodyMedium
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val textMeasurer = rememberTextMeasurer()
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = SUMMARY_HORIZONTAL_PADDING),
+    ) {
+        val contentWidthPx = constraints.maxWidth
+        if (contentWidthPx <= 0) return@BoxWithConstraints
+
+        val measurement = remember(
+            summary,
+            contentWidthPx,
+            textStyle,
+            density.density,
+            density.fontScale,
+            layoutDirection,
         ) {
-            labels.forEachIndexed { index, label ->
-                DropdownMenuItem(
-                    text = { Text(text = label) },
-                    onClick = {
-                        expanded = false
-                        onSelect(index)
-                    },
+            val collapsedResult = textMeasurer.measure(
+                text = AnnotatedString(summary),
+                style = textStyle,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = SUMMARY_COLLAPSED_LINES,
+                constraints = Constraints(maxWidth = contentWidthPx),
+            )
+            val overflowAt4Lines = collapsedResult.hasVisualOverflow
+            val collapsedHeightPx = collapsedResult.size.height
+            val fullHeightPx = if (overflowAt4Lines) {
+                textMeasurer.measure(
+                    text = AnnotatedString(summary),
+                    style = textStyle,
+                    maxLines = Int.MAX_VALUE,
+                    constraints = Constraints(maxWidth = contentWidthPx),
+                ).size.height.coerceAtLeast(collapsedHeightPx)
+            } else {
+                collapsedHeightPx
+            }
+            SummaryMeasurement(
+                overflowAt4Lines = overflowAt4Lines,
+                collapsedHeightPx = collapsedHeightPx,
+                fullHeightPx = fullHeightPx,
+            )
+        }
+
+        if (!measurement.overflowAt4Lines) {
+            Text(
+                text = summary,
+                style = textStyle,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            return@BoxWithConstraints
+        }
+
+        val targetExpandedFraction = if (expanded) 1f else 0f
+        val animatedExpandedFraction by animateFloatAsState(
+            targetValue = targetExpandedFraction,
+            animationSpec = if (reducedMotion) snap() else ManaMotionSpec.spatialNoOvershoot(),
+            label = "summaryExpandFraction",
+        )
+        // Bypass animateFloatAsState's async Channel/LaunchedEffect lag so Reduced Motion snaps on frame 0.
+        val expandedFraction = if (reducedMotion) targetExpandedFraction else animatedExpandedFraction
+        val targetChevronRotation = resolveSummaryChevronRotationDeg(expanded)
+        val animatedChevronRotation by animateFloatAsState(
+            targetValue = targetChevronRotation,
+            animationSpec = if (reducedMotion) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = SUMMARY_CHEVRON_ROTATION_MS,
+                    easing = ManaMotionSpec.StandardEasing,
                 )
+            },
+            label = "summaryChevronRotation",
+        )
+        val chevronRotation = if (reducedMotion) targetChevronRotation else animatedChevronRotation
+        val displayHeightPx = resolveSummaryDisplayHeightPx(
+            collapsedHeightPx = measurement.collapsedHeightPx,
+            fullHeightPx = measurement.fullHeightPx,
+            overflowAt4Lines = true,
+            expandedFraction = expandedFraction,
+        )
+        val displayHeightDp = with(density) { displayHeightPx.toDp() }
+        val showEllipsis = shouldShowSummaryCollapsedEllipsis(
+            overflowAt4Lines = true,
+            expanded = expanded,
+            expandedFraction = expandedFraction,
+        )
+        val fadeAlpha = resolveSummaryBottomFadeAlpha(
+            overflowAt4Lines = true,
+            expandedFraction = expandedFraction,
+        )
+        val backgroundColor = MaterialTheme.colorScheme.background
+        val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+        val toggleDescription = stringResource(
+            if (expanded) {
+                R.string.compose_detail_summary_collapse_a11y
+            } else {
+                R.string.compose_detail_summary_expand_a11y
+            },
+        )
+        val outerInteractionSource = remember { MutableInteractionSource() }
+        val centeredInteractionSource = remember { MutableInteractionSource() }
+        val isPressed by outerInteractionSource.collectIsPressedAsState()
+        val circleCenterPx = with(density) { (SUMMARY_PRESS_CIRCLE_SIZE / 2f).toPx() }
+
+        LaunchedEffect(outerInteractionSource, centeredInteractionSource, circleCenterPx) {
+            val centerOffset = Offset(circleCenterPx, circleCenterPx)
+            val pressMap = mutableMapOf<PressInteraction.Press, PressInteraction.Press>()
+            outerInteractionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        val centered = PressInteraction.Press(centerOffset)
+                        pressMap[interaction] = centered
+                        centeredInteractionSource.emit(centered)
+                    }
+
+                    is PressInteraction.Release -> {
+                        val centered = pressMap.remove(interaction.press)
+                        if (centered != null) {
+                            centeredInteractionSource.emit(PressInteraction.Release(centered))
+                        }
+                    }
+
+                    is PressInteraction.Cancel -> {
+                        val centered = pressMap.remove(interaction.press)
+                        if (centered != null) {
+                            centeredInteractionSource.emit(PressInteraction.Cancel(centered))
+                        }
+                    }
+
+                    else -> centeredInteractionSource.emit(interaction)
+                }
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(displayHeightDp)
+                    .clipToBounds()
+                    .drawWithContent {
+                        drawContent()
+                        if (fadeAlpha > SUMMARY_SETTLE_EPSILON && size.height > 0f) {
+                            val fadeHeightPx = minOf(SUMMARY_BOTTOM_FADE_HEIGHT.toPx(), size.height)
+                            val startY = size.height - fadeHeightPx
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        backgroundColor.copy(alpha = 0f),
+                                        backgroundColor.copy(alpha = fadeAlpha),
+                                    ),
+                                    startY = startY,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, startY),
+                                size = Size(size.width, fadeHeightPx),
+                            )
+                        }
+                    },
+            ) {
+                if (showEllipsis) {
+                    Text(
+                        text = summary,
+                        style = textStyle,
+                        maxLines = SUMMARY_COLLAPSED_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        text = summary,
+                        style = textStyle,
+                        maxLines = Int.MAX_VALUE,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight(align = Alignment.Top, unbounded = true),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .padding(top = SUMMARY_TOGGLE_TOP_GAP)
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = SUMMARY_HOTSPOT_WIDTH, height = SUMMARY_HOTSPOT_HEIGHT)
+                    .testTag(BangumiDetailsTestTags.SUMMARY_TOGGLE)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = toggleDescription
+                    }
+                    .clickable(
+                        interactionSource = outerInteractionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggle,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                val pressCircleModifier = if (reducedMotion) {
+                    Modifier
+                        .size(SUMMARY_PRESS_CIRCLE_SIZE)
+                        .clip(CircleShape)
+                        .background(
+                            color = onSurfaceVariant.copy(
+                                alpha = if (isPressed) SUMMARY_PRESS_ALPHA else 0f,
+                            ),
+                            shape = CircleShape,
+                        )
+                } else {
+                    Modifier
+                        .size(SUMMARY_PRESS_CIRCLE_SIZE)
+                        .clip(CircleShape)
+                        .indication(
+                            interactionSource = centeredInteractionSource,
+                            indication = ripple(
+                                bounded = true,
+                                radius = SUMMARY_PRESS_CIRCLE_SIZE / 2f,
+                                color = onSurfaceVariant,
+                            ),
+                        )
+                }
+                Box(
+                    modifier = pressCircleModifier,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = onSurfaceVariant.copy(alpha = SUMMARY_CHEVRON_ALPHA),
+                        modifier = Modifier
+                            .size(SUMMARY_CHEVRON_SIZE)
+                            .graphicsLayer { rotationZ = chevronRotation },
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * 简介展开 / 折叠（设计稿新增行为，用户已拍板保留）。
- *
- * 只有真的溢出时才出现切换按钮，避免短简介下方多出无意义的操作项。
- */
-@Composable
-private fun SummarySection(
-    summary: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    if (summary.isBlank()) return
-    var hasOverflow by remember(summary) { mutableStateOf(false) }
-    val showToggle = hasOverflow || expanded
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-    ) {
-        Text(
-            text = summary,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = if (expanded) Int.MAX_VALUE else SUMMARY_COLLAPSED_LINES,
-            overflow = TextOverflow.Ellipsis,
-            // 给右上角按钮留位，展开后按钮仍在同一位置（TC-054）。
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = if (showToggle) SUMMARY_TOGGLE_WIDTH else 0.dp),
-            onTextLayout = { result -> hasOverflow = result.hasVisualOverflow },
-        )
-        if (showToggle) {
-            TextButton(
-                onClick = onToggle,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .testTag(BangumiDetailsTestTags.SUMMARY_TOGGLE),
-            ) {
-                Text(
-                    text = stringResource(
-                        if (expanded) {
-                            R.string.compose_detail_summary_collapse
-                        } else {
-                            R.string.compose_detail_summary_expand
-                        },
-                    ),
-                )
-            }
-        }
-    }
-}
+private data class SummaryMeasurement(
+    val overflowAt4Lines: Boolean,
+    val collapsedHeightPx: Int,
+    val fullHeightPx: Int,
+)
 
 /** 详情页返回图标：就地声明 ImageVector，避免为单个图标新增资源文件（与播放页同一做法）。 */
 internal val DetailBackIcon: ImageVector by lazy {
@@ -675,5 +912,16 @@ private val TITLE_END_PADDING = 16.dp
 private val COVER_WIDTH = 96.dp
 private val COVER_HEIGHT = 128.dp
 private const val SUMMARY_COLLAPSED_LINES = 4
-private val SUMMARY_TOGGLE_WIDTH = 72.dp
+private const val SUMMARY_SETTLE_EPSILON = 0.001f
+private const val SUMMARY_BOTTOM_FADE_MAX_ALPHA = 0.94f
+private const val SUMMARY_CHEVRON_ALPHA = 0.72f
+private const val SUMMARY_PRESS_ALPHA = 0.10f
+private const val SUMMARY_CHEVRON_ROTATION_MS = 180
+private val SUMMARY_HORIZONTAL_PADDING = 12.dp
+private val SUMMARY_TOGGLE_TOP_GAP = 4.dp
+private val SUMMARY_HOTSPOT_WIDTH = 120.dp
+private val SUMMARY_HOTSPOT_HEIGHT = 52.dp
+private val SUMMARY_PRESS_CIRCLE_SIZE = 40.dp
+private val SUMMARY_CHEVRON_SIZE = 16.dp
+private val SUMMARY_BOTTOM_FADE_HEIGHT = 12.dp
 private const val PARALLAX_FACTOR = 0.5f

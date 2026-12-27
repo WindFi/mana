@@ -111,6 +111,64 @@
         <item name="android:textAppearanceListItem">@style/TextAppearance.ListItem.Title</item>
     </style>
 
+    <!-- MANA-89 Gap-3 (Option D): Pure brand background splash handed off to Compose kinetic wordmark -->
+    <style name="Theme.Mana.Splash.Kinetic" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">?attr/manaSplashBackground</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.MainActivity</item>
+        <item name="manaSplashBackground">@color/mana_splash_background</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark</item>
+        <item name="manaSplashRule">@color/mana_splash_rule</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
+    <!--
+      MANA-89 OQ-D1: Extensible splash theme overlays applied before installSplashScreen().
+      To add a 3rd theme (e.g. WarmSand):
+      1. Define mana_splash_{background,wordmark,rule}_warm_sand in values/colors_splash.xml.
+      2. Add ThemeOverlay.Mana.Splash.WarmSand (parent="") and Theme.Mana.Splash.Kinetic.WarmSand
+         (parent="Theme.Mana.Splash.Kinetic") with explicit windowSplashScreenBackground + 5 attrs.
+      3. Register a SplashThemeSpec in SplashThemeRegistry.defaultSpecs().
+      4. Optionally bind an activity-alias in AndroidManifest.xml for API 31+ OS starting window.
+    -->
+    <style name="ThemeOverlay.Mana.Splash.Light" parent="">
+        <item name="windowSplashScreenBackground">@color/mana_splash_background_light</item>
+        <item name="manaSplashBackground">@color/mana_splash_background_light</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark_light</item>
+        <item name="manaSplashRule">@color/mana_splash_rule_light</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
+    <style name="ThemeOverlay.Mana.Splash.Dark" parent="">
+        <item name="windowSplashScreenBackground">@color/mana_splash_background_dark</item>
+        <item name="manaSplashBackground">@color/mana_splash_background_dark</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark_dark</item>
+        <item name="manaSplashRule">@color/mana_splash_rule_dark</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
+    <!-- Derived splash themes for activity-alias, build variants, and theme resolution tests -->
+    <style name="Theme.Mana.Splash.Kinetic.Light" parent="Theme.Mana.Splash.Kinetic">
+        <item name="windowSplashScreenBackground">@color/mana_splash_background_light</item>
+        <item name="manaSplashBackground">@color/mana_splash_background_light</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark_light</item>
+        <item name="manaSplashRule">@color/mana_splash_rule_light</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
+    <style name="Theme.Mana.Splash.Kinetic.Dark" parent="Theme.Mana.Splash.Kinetic">
+        <item name="windowSplashScreenBackground">@color/mana_splash_background_dark</item>
+        <item name="manaSplashBackground">@color/mana_splash_background_dark</item>
+        <item name="manaSplashWordmark">@color/mana_splash_wordmark_dark</item>
+        <item name="manaSplashRule">@color/mana_splash_rule_dark</item>
+        <item name="manaSplashRuleAlpha">0.92</item>
+        <item name="manaSplashLightSystemBarIcons">true</item>
+    </style>
+
     <style name="AppTheme.BangumiDetailsActivity" parent="AppTheme.NoActionBar.NoStatusBar">
         <item name="colorAccent">@color/colorPrimary</item>
         <item name="cardViewStyle">@style/CardView</item>

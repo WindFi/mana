@@ -9,6 +9,7 @@ import dagger.hilt.android.HiltAndroidApp
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.setAppCompatDelegateTheme
+import me.sunzheng.mana.ui.theme.applySystemApplicationNightMode
 import java.util.Locale
 
 /**
@@ -32,14 +33,16 @@ class App : MultiDexApplication() {
         super.onCreate()
         initGlobalPreferences()
 
-        var m = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this@App)
-            .getString(getString(R.string.pref_key_dark_theme), "0")
-        var model = when (m) {
-            "0" -> ThemeMode.LIGHT
-            "1" -> ThemeMode.DARK
-            else -> ThemeMode.SYSTEM
+        val rawThemeMode = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this@App)
+            .getString(getString(R.string.pref_key_dark_theme), ThemeMode.VALUE_LIGHT)
+        val parsedMode = ThemeMode.fromPreferenceValue(rawThemeMode)
+        val model = if (parsedMode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            ThemeMode.LIGHT
+        } else {
+            parsedMode
         }
         setAppCompatDelegateTheme(model)
+        applySystemApplicationNightMode(this, model)
     }
     val language: String
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

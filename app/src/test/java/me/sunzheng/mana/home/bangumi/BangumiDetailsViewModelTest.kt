@@ -1,6 +1,9 @@
 package me.sunzheng.mana.home.bangumi
 
 import kotlinx.coroutines.Dispatchers
+import me.sunzheng.mana.core.net.ApiEmptyResponse
+import me.sunzheng.mana.core.net.ApiErrorResponse
+import me.sunzheng.mana.core.net.ApiSuccessResponse
 import me.sunzheng.mana.core.net.Resource
 import me.sunzheng.mana.core.net.v2.database.EpisodeAndWatchprogress
 import me.sunzheng.mana.core.net.v2.database.EpisodeEntity
@@ -8,7 +11,12 @@ import me.sunzheng.mana.core.net.v2.database.WatchProgressEntity
 import me.sunzheng.mana.download.db.DownloadTaskEntity
 import me.sunzheng.mana.download.model.DownloadStatus
 import me.sunzheng.mana.home.main.BangumiRepository
+import me.sunzheng.mana.home.main.normalizeFavoriteUpdateResponse
 import me.sunzheng.mana.ui.bangumi.episodeTitle
+import me.sunzheng.mana.ui.bangumi.resolveSummaryBottomFadeAlpha
+import me.sunzheng.mana.ui.bangumi.resolveSummaryChevronRotationDeg
+import me.sunzheng.mana.ui.bangumi.resolveSummaryDisplayHeightPx
+import me.sunzheng.mana.ui.bangumi.shouldShowSummaryCollapsedEllipsis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -222,15 +230,43 @@ class BangumiDetailsViewModelTest {
         assertFalse(state.isEmpty)
     }
 
-    // ------------------------------------------------------------ 收藏归约
+    // ------------------------------------------------------------ Favorite 2a-A (Gap-4)
 
     @Test
-    fun `favorite success keeps the requested status`() {
+    fun `favorite loading keeps previous status while updating`() {
         val state = reduceFavoriteState(
             previous = BangumiDetailsUiState(favoriteStatus = 1),
             previousStatus = 1,
             requestedStatus = 3,
-            resource = Resource.success(3),
+            resource = Resource.loading(3),
+        )
+
+        assertEquals(1, state.favoriteStatus)
+        assertTrue(state.isFavoriteUpdating)
+        assertNull(state.errorMessage)
+    }
+
+    @Test
+    fun `favorite success switches to server confirmed status`() {
+        val state = reduceFavoriteState(
+            previous = BangumiDetailsUiState(favoriteStatus = 1, isFavoriteUpdating = true),
+            previousStatus = 1,
+            requestedStatus = 3,
+            resource = Resource.success(2),
+        )
+
+        assertEquals(2, state.favoriteStatus)
+        assertFalse(state.isFavoriteUpdating)
+        assertNull(state.errorMessage)
+    }
+
+    @Test
+    fun `favorite success falls back to requested status when data is null`() {
+        val state = reduceFavoriteState(
+            previous = BangumiDetailsUiState(favoriteStatus = 1, isFavoriteUpdating = true),
+            previousStatus = 1,
+            requestedStatus = 3,
+            resource = Resource.success(null),
         )
 
         assertEquals(3, state.favoriteStatus)
@@ -238,9 +274,9 @@ class BangumiDetailsViewModelTest {
     }
 
     @Test
-    fun `favorite error rolls back to the previous status`() {
+    fun `favorite error retains previous status and records message`() {
         val state = reduceFavoriteState(
-            previous = BangumiDetailsUiState(favoriteStatus = 3, isFavoriteUpdating = true),
+            previous = BangumiDetailsUiState(favoriteStatus = 1, isFavoriteUpdating = true),
             previousStatus = 1,
             requestedStatus = 3,
             resource = Resource.error("offline", 1),
@@ -249,6 +285,53 @@ class BangumiDetailsViewModelTest {
         assertEquals(1, state.favoriteStatus)
         assertFalse(state.isFavoriteUpdating)
         assertEquals("offline", state.errorMessage)
+    }
+
+    @Test
+    fun `normalizeFavoriteUpdateResponse converts non zero business status to error`() {
+        val okResponse = ApiSuccessResponse(body = Response(message = "ok", status = 0L))
+        assertEquals(okResponse, normalizeFavoriteUpdateResponse(okResponse))
+
+        val bizFailure = ApiSuccessResponse(body = Response(message = "unauthorized", status = 401L))
+        val normalized = normalizeFavoriteUpdateResponse(bizFailure)
+        assertTrue(normalized is ApiErrorResponse)
+        assertEquals("unauthorized", (normalized as ApiErrorResponse).errorMessage)
+
+        val blankMsgFailure = ApiSuccessResponse(body = Response(message = "  ", status = 500L))
+        val normalizedBlank = normalizeFavoriteUpdateResponse(blankMsgFailure)
+        assertTrue(normalizedBlank is ApiErrorResponse)
+        assertTrue((normalizedBlank as ApiErrorResponse).errorMessage.contains("500"))
+
+        val transportError = ApiErrorResponse<Response>("timeout")
+        assertEquals(transportError, normalizeFavoriteUpdateResponse(transportError))
+
+        val empty = ApiEmptyResponse<Response>()
+        assertEquals(empty, normalizeFavoriteUpdateResponse(empty))
+    }
+
+    @Test
+    fun `shouldAcceptFavoriteStatusUpdate guards re-entry and duplicate status`() {
+        assertFalse(
+            shouldAcceptFavoriteStatusUpdate(
+                isFavoriteUpdating = true,
+                previousStatus = 1,
+                requestedStatus = 3,
+            ),
+        )
+        assertFalse(
+            shouldAcceptFavoriteStatusUpdate(
+                isFavoriteUpdating = false,
+                previousStatus = 2,
+                requestedStatus = 2,
+            ),
+        )
+        assertTrue(
+            shouldAcceptFavoriteStatusUpdate(
+                isFavoriteUpdating = false,
+                previousStatus = 1,
+                requestedStatus = 3,
+            ),
+        )
     }
 
     @Test
@@ -360,5 +443,120 @@ class BangumiDetailsViewModelTest {
         assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, key1, nowMs = 3_000L, force = false))
         assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, key1, nowMs = 1_500L, force = true))
         assertTrue(shouldTriggerLocalDiscovery(key1, 1_000L, keyOtherRoot, nowMs = 1_100L, force = false))
+    }
+
+    // ------------------------------------------------------------ Gap-6 G6-3C pure helpers
+
+    @Test
+    fun `summary display height interpolates linearly when overflowing and stays collapsed otherwise`() {
+        assertEquals(
+            80,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 160,
+                overflowAt4Lines = false,
+                expandedFraction = 1f,
+            ),
+        )
+        assertEquals(
+            80,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 160,
+                overflowAt4Lines = true,
+                expandedFraction = 0f,
+            ),
+        )
+        assertEquals(
+            120,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 160,
+                overflowAt4Lines = true,
+                expandedFraction = 0.5f,
+            ),
+        )
+        assertEquals(
+            160,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 160,
+                overflowAt4Lines = true,
+                expandedFraction = 1f,
+            ),
+        )
+        assertEquals(
+            160,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 160,
+                overflowAt4Lines = true,
+                expandedFraction = 1.5f,
+            ),
+        )
+        assertEquals(
+            80,
+            resolveSummaryDisplayHeightPx(
+                collapsedHeightPx = 80,
+                fullHeightPx = 40,
+                overflowAt4Lines = true,
+                expandedFraction = 1f,
+            ),
+        )
+    }
+
+    @Test
+    fun `summary collapsed ellipsis shows only when settled and collapsed`() {
+        assertFalse(
+            shouldShowSummaryCollapsedEllipsis(
+                overflowAt4Lines = false,
+                expanded = false,
+                expandedFraction = 0f,
+            ),
+        )
+        assertTrue(
+            shouldShowSummaryCollapsedEllipsis(
+                overflowAt4Lines = true,
+                expanded = false,
+                expandedFraction = 0f,
+            ),
+        )
+        assertFalse(
+            shouldShowSummaryCollapsedEllipsis(
+                overflowAt4Lines = true,
+                expanded = false,
+                expandedFraction = 0.2f,
+            ),
+        )
+        assertFalse(
+            shouldShowSummaryCollapsedEllipsis(
+                overflowAt4Lines = true,
+                expanded = true,
+                expandedFraction = 0f,
+            ),
+        )
+        assertFalse(
+            shouldShowSummaryCollapsedEllipsis(
+                overflowAt4Lines = true,
+                expanded = true,
+                expandedFraction = 1f,
+            ),
+        )
+    }
+
+    @Test
+    fun `summary bottom fade alpha tracks expansion fraction and stays zero for short text`() {
+        assertEquals(0f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = false, expandedFraction = 0f), 0.0001f)
+        assertEquals(0.94f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = true, expandedFraction = 0f), 0.0001f)
+        assertEquals(0.47f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = true, expandedFraction = 0.5f), 0.0001f)
+        assertEquals(0f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = true, expandedFraction = 1f), 0.0001f)
+        assertEquals(0f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = true, expandedFraction = 1.5f), 0.0001f)
+        assertEquals(0.94f, resolveSummaryBottomFadeAlpha(overflowAt4Lines = true, expandedFraction = -0.2f), 0.0001f)
+    }
+
+    @Test
+    fun `summary chevron rotation maps collapsed to 0 and expanded to 180`() {
+        assertEquals(0f, resolveSummaryChevronRotationDeg(expanded = false), 0.0001f)
+        assertEquals(180f, resolveSummaryChevronRotationDeg(expanded = true), 0.0001f)
     }
 }
