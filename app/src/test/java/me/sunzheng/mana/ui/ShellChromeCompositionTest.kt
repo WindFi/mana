@@ -6,6 +6,7 @@ import me.sunzheng.mana.ui.navigation.ManaRoutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -300,5 +301,56 @@ class ShellChromeCompositionTest {
         assertEquals(0.dp, insets.calculateRightPadding(LayoutDirection.Ltr))
         assertEquals(68.dp, insets.calculateTopPadding())
         assertEquals(0.dp, insets.calculateBottomPadding())
+    }
+
+    @Test
+    fun shellTabInsetsStateHandlesNarrowFallbackMeasuredAndWideSwitchWithStableReference() {
+        val state = ShellTabInsetsState(
+            isWide = false,
+            expandedTopInset = 96.dp,
+            expandedBottomInset = 104.dp,
+            expandedStartInset = 84.dp,
+        )
+        val initialRef = state
+
+        // Narrow screen first-frame fallback.
+        assertEquals(0.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, state.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(96.dp, state.calculateTopPadding())
+        assertEquals(104.dp, state.calculateBottomPadding())
+
+        // Narrow screen measured takeover keeps exact instance reference.
+        state.topInset = 72.dp
+        state.bottomInset = 92.dp
+        state.startInset = 88.dp
+        assertSame(initialRef, state)
+        assertEquals(0.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(72.dp, state.calculateTopPadding())
+        assertEquals(92.dp, state.calculateBottomPadding())
+
+        // Wide screen switch uses measured start (LTR/RTL) and drops bottom padding.
+        state.isWide = true
+        assertSame(initialRef, state)
+        assertEquals(88.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, state.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, state.calculateLeftPadding(LayoutDirection.Rtl))
+        assertEquals(88.dp, state.calculateRightPadding(LayoutDirection.Rtl))
+        assertEquals(72.dp, state.calculateTopPadding())
+        assertEquals(0.dp, state.calculateBottomPadding())
+
+        // Wide screen fallback when startInset is cleared.
+        state.startInset = 0.dp
+        assertEquals(84.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(84.dp, state.calculateRightPadding(LayoutDirection.Rtl))
+
+        // Top inset updates during collapse/expand keep reference identity.
+        state.topInset = 24.dp
+        assertSame(initialRef, state)
+        assertEquals(24.dp, state.calculateTopPadding())
+
+        // Switching back to narrow screen restores bottom inset and clears start inset.
+        state.isWide = false
+        assertEquals(0.dp, state.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(92.dp, state.calculateBottomPadding())
     }
 }

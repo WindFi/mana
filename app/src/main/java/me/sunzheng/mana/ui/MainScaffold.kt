@@ -24,6 +24,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +78,7 @@ object ShellTestTags {
  * 高出一个顶栏高度（真机录屏实测 ~144px），进入方向会「先跳一下再飞」，返回方向也会落在
  * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
  */
-internal val LocalShellTabInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
+internal val LocalShellTabInsets = staticCompositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
 
 /**
  * M3 `TopAppBar` 展开态容器高度（壳层统一顶栏的内容高度；状态栏 inset 另加）。
@@ -190,6 +192,77 @@ internal fun shellChromeInteractive(
  *   [expandedStartInset] on the first frame so `NavigationRail` stays in Layer (1) without
  *   shifting tab content horizontally during transitions.
  */
+private fun computeStartTabInset(
+    isWide: Boolean,
+    startInset: Dp,
+    expandedStartInset: Dp,
+): Dp = when {
+    !isWide -> 0.dp
+    startInset > 0.dp -> startInset
+    else -> expandedStartInset
+}
+
+private fun computeTopTabInset(
+    topInset: Dp,
+    expandedTopInset: Dp,
+): Dp = if (topInset > 0.dp) topInset else expandedTopInset
+
+private fun computeBottomTabInset(
+    isWide: Boolean,
+    bottomInset: Dp,
+    expandedBottomInset: Dp,
+): Dp = when {
+    isWide -> 0.dp
+    bottomInset > 0.dp -> bottomInset
+    else -> expandedBottomInset
+}
+
+/**
+ * Stable [PaddingValues] holder for primary tab insets.
+ *
+ * Measured chrome sizes (`topInset`, `bottomInset`, `startInset`) are backed by snapshot state
+ * and read only during the layout phase by `Modifier.padding(...)`, avoiding frame-by-frame
+ * recomposition of `MainScaffold` and the entire `NavHost` subtree during top bar collapse/expand.
+ */
+@Stable
+internal class ShellTabInsetsState(
+    isWide: Boolean = false,
+    topInset: Dp = 0.dp,
+    bottomInset: Dp = 0.dp,
+    startInset: Dp = 0.dp,
+    expandedTopInset: Dp = 0.dp,
+    expandedBottomInset: Dp = 0.dp,
+    expandedStartInset: Dp = 0.dp,
+) : PaddingValues {
+    var isWide by mutableStateOf(isWide)
+    var topInset by mutableStateOf(topInset)
+    var bottomInset by mutableStateOf(bottomInset)
+    var startInset by mutableStateOf(startInset)
+    var expandedTopInset by mutableStateOf(expandedTopInset)
+    var expandedBottomInset by mutableStateOf(expandedBottomInset)
+    var expandedStartInset by mutableStateOf(expandedStartInset)
+
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) {
+            computeStartTabInset(isWide, startInset, expandedStartInset)
+        } else {
+            0.dp
+        }
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Rtl) {
+            computeStartTabInset(isWide, startInset, expandedStartInset)
+        } else {
+            0.dp
+        }
+
+    override fun calculateTopPadding(): Dp =
+        computeTopTabInset(topInset, expandedTopInset)
+
+    override fun calculateBottomPadding(): Dp =
+        computeBottomTabInset(isWide, bottomInset, expandedBottomInset)
+}
+
 internal fun computeShellTabInsets(
     isWide: Boolean,
     topInset: Dp,
@@ -199,17 +272,9 @@ internal fun computeShellTabInsets(
     expandedBottomInset: Dp,
     expandedStartInset: Dp,
 ): PaddingValues = PaddingValues(
-    start = when {
-        !isWide -> 0.dp
-        startInset > 0.dp -> startInset
-        else -> expandedStartInset
-    },
-    top = if (topInset > 0.dp) topInset else expandedTopInset,
-    bottom = when {
-        isWide -> 0.dp
-        bottomInset > 0.dp -> bottomInset
-        else -> expandedBottomInset
-    },
+    start = computeStartTabInset(isWide, startInset, expandedStartInset),
+    top = computeTopTabInset(topInset, expandedTopInset),
+    bottom = computeBottomTabInset(isWide, bottomInset, expandedBottomInset),
 )
 
 /**
@@ -272,14 +337,6 @@ fun MainScaffold(
     val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
     val density = LocalDensity.current
-    // 顶栏 / 底栏的**实测**高度：栏参与组合时逐帧上报；二级页完全覆盖、栏退出组合后不再上报，
-    // 记录值保持为最后一次的尺寸，一级页（含正在退出的来源页）据此避让，
-    // 共享元素起点 / 返回落点才不会因为顶栏消失而上移。
-    // 注意不要用 Scaffold 内容 lambda 里的 innerPadding 写缓存：那段代码在布局阶段的子组合里，
-    // 写入无法保证在转场首帧读到（真机实测会取到 0，来源页整体上移一个顶栏高度）。
-    var topInset by remember { mutableStateOf(0.dp) }
-    var bottomInset by remember { mutableStateOf(0.dp) }
-    var startInset by remember { mutableStateOf(0.dp) }
 
     fun navigateToTab(route: String) {
         if (ShellTab.entries.none { it.route == route }) return
@@ -339,16 +396,38 @@ fun MainScaffold(
         // before the 300ms detail transition runs.
         val shellChrome = composeChrome
         // Primary tab pages apply padding via LocalShellTabInsets so content coordinates remain
-        // invariant across chrome entry/exit transitions.
-        val tabInsets = computeShellTabInsets(
-            isWide = isWide,
-            topInset = topInset,
-            bottomInset = bottomInset,
-            startInset = startInset,
-            expandedTopInset = expandedTopInset,
-            expandedBottomInset = expandedBottomInset,
-            expandedStartInset = expandedStartInset,
-        )
+        // invariant across chrome entry/exit transitions. Keep one stable ShellTabInsetsState
+        // instance and never read measured topInset/bottomInset/startInset during composition.
+        val tabInsetsState = remember {
+            ShellTabInsetsState(
+                isWide = isWide,
+                expandedTopInset = expandedTopInset,
+                expandedBottomInset = expandedBottomInset,
+                expandedStartInset = expandedStartInset,
+            )
+        }
+        SideEffect {
+            if (tabInsetsState.isWide != isWide) {
+                tabInsetsState.isWide = isWide
+            }
+            if (tabInsetsState.expandedTopInset != expandedTopInset) {
+                tabInsetsState.expandedTopInset = expandedTopInset
+            }
+            if (tabInsetsState.expandedBottomInset != expandedBottomInset) {
+                tabInsetsState.expandedBottomInset = expandedBottomInset
+            }
+            if (tabInsetsState.expandedStartInset != expandedStartInset) {
+                tabInsetsState.expandedStartInset = expandedStartInset
+            }
+        }
+        val railTopOnlyInsets = remember(tabInsetsState) {
+            object : PaddingValues {
+                override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+                override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+                override fun calculateTopPadding(): Dp = tabInsetsState.calculateTopPadding()
+                override fun calculateBottomPadding(): Dp = 0.dp
+            }
+        }
 
         // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
         // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
@@ -384,8 +463,14 @@ fun MainScaffold(
                             null
                         },
                         scrollBehavior = scrollBehavior,
-                        // 折叠过程中高度连续变化，逐帧记录；离开一级页后不再上报，记录值即冻结。
-                        onSizeChanged = { topInset = with(density) { it.height.toDp() } },
+                        // Record measured height changes into snapshot state for layout-phase reads;
+                        // once chrome leaves composition on secondary pages, the last value stays frozen.
+                        onSizeChanged = {
+                            val measured = with(density) { it.height.toDp() }
+                            if (tabInsetsState.topInset != measured) {
+                                tabInsetsState.topInset = measured
+                            }
+                        },
                     )
                 }
             },
@@ -394,7 +479,12 @@ fun MainScaffold(
                     NavigationBar(
                         modifier = Modifier
                             .testTag(ShellTestTags.NAV_BAR)
-                            .onSizeChanged { bottomInset = with(density) { it.height.toDp() } },
+                            .onSizeChanged {
+                                val measured = with(density) { it.height.toDp() }
+                                if (tabInsetsState.bottomInset != measured) {
+                                    tabInsetsState.bottomInset = measured
+                                }
+                            },
                     ) {
                         ShellTab.entries.forEach { tab ->
                             val selected = tab.route == chromeTab?.route
@@ -428,9 +518,14 @@ fun MainScaffold(
             NavigationRail(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = tabInsets.calculateTopPadding())
+                    .padding(railTopOnlyInsets)
                     .testTag(ShellTestTags.NAV_RAIL)
-                    .onSizeChanged { startInset = with(density) { it.width.toDp() } },
+                    .onSizeChanged {
+                        val measured = with(density) { it.width.toDp() }
+                        if (tabInsetsState.startInset != measured) {
+                            tabInsetsState.startInset = measured
+                        }
+                    },
             ) {
                 ShellTab.entries.forEach { tab ->
                     val selected = tab.route == chromeTab?.route
@@ -470,7 +565,7 @@ fun MainScaffold(
             CompositionLocalProvider(
                 LocalTabViewModelStoreOwner provides tabViewModelOwner,
                 LocalTabCurrentRoute provides currentRoute,
-                LocalShellTabInsets provides tabInsets,
+                LocalShellTabInsets provides tabInsetsState,
                 // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
                 // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色
                 // （background → onBackground），否则未显式指定颜色的文本会回落到默认黑，

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -37,6 +38,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -90,6 +94,7 @@ class MainScaffoldTest {
         wideWindow: Boolean = false,
         onHomeItemClick: (() -> Unit)? = null,
         onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+        onHomeRecompose: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
@@ -115,6 +120,7 @@ class MainScaffoldTest {
                                     FakeHomePage(
                                         onItemClick = onHomeItemClick,
                                         onListPositioned = onHomeListPositioned,
+                                        onRecompose = onHomeRecompose,
                                     )
                                 }
                             }
@@ -475,6 +481,51 @@ class MainScaffoldTest {
         val homeBoundsAfter = composeRule.onNodeWithTag(FakeHomeListTag).getUnclippedBoundsInRoot()
         assertEquals(homeBoundsBefore.left.value, homeBoundsAfter.left.value, 0.5f)
     }
+
+    @Test
+    fun topBarCollapseAndExpandDoesNotRecomposeHomePage() {
+        var homeRecomposeCount = 0
+        setShell(
+            onHomeRecompose = { homeRecomposeCount += 1 },
+        )
+        composeRule.waitForIdle()
+
+        val initialHeight = titleHeight()
+        val initialRecomposeCount = homeRecomposeCount
+        assertEquals("Home should compose once initially", 1, initialRecomposeCount)
+
+        // Collapse top bar by scrolling up.
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val collapsedHeight = titleHeight()
+        assertTrue(
+            "Top bar should collapse on upward swipe (before=$initialHeight, after=$collapsedHeight)",
+            collapsedHeight < initialHeight,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar collapses",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+
+        // Expand top bar by scrolling down.
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val expandedHeight = titleHeight()
+        assertTrue(
+            "Top bar should expand on downward swipe (collapsed=$collapsedHeight, after=$expandedHeight)",
+            expandedHeight > collapsedHeight,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar expands",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+    }
 }
 
 /** 等待系统退场动画把 Activity 带到 finish / DESTROYED 的上限。 */
@@ -491,7 +542,11 @@ private const val FakeDetailScreenTag = "fake-detail-screen"
 private fun FakeHomePage(
     onItemClick: (() -> Unit)? = null,
     onListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onRecompose: (() -> Unit)? = null,
 ) {
+    if (onRecompose != null) {
+        SideEffect(onRecompose)
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
