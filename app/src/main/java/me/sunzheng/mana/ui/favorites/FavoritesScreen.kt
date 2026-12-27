@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -21,6 +22,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +32,7 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.OnAirRow
 import me.sunzheng.mana.home.mybangumi.MyFavoriteViewModel
+import me.sunzheng.mana.ui.LocalShellTabInsets
 import me.sunzheng.mana.ui.components.ManaStateViews
 import me.sunzheng.mana.ui.home.readJaFirst
 import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
@@ -64,6 +67,7 @@ fun FavoritesScreen(
     val context = LocalContext.current
     val labels = stringArrayResource(R.array.favorite_status_values_ontitle).toList()
     val jaFirst = readJaFirst(context)
+    val tabInsets = LocalShellTabInsets.current
 
     // 首次进入（或上次加载失败留下空列表）时加载当前筛选；已有数据不重复请求网络。
     LaunchedEffect(viewModel) {
@@ -152,9 +156,12 @@ fun FavoritesScreen(
                     }
                 }
             }
+            // Keep Snackbar flush above the bottom bar while TabPage shifts downward with an expanded top bar.
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset { IntOffset(0, -tabInsets.topExpandOverlapPx(this)) },
             )
         }
     }

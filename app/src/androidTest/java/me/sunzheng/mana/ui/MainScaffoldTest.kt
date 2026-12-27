@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -26,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -95,6 +98,7 @@ class MainScaffoldTest {
         homeItemCount: Int = 60,
         onHomeItemClick: (() -> Unit)? = null,
         onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+        onHomeRecompose: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
@@ -121,6 +125,7 @@ class MainScaffoldTest {
                                         itemCount = homeItemCount,
                                         onItemClick = onHomeItemClick,
                                         onListPositioned = onHomeListPositioned,
+                                        onRecompose = onHomeRecompose,
                                     )
                                 }
                             }
@@ -129,6 +134,16 @@ class MainScaffoldTest {
                             }
                             composable(ManaRoutes.PROFILE) {
                                 TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
+                            }
+                            composable(ManaRoutes.SEARCH) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .testTag(FakeSearchScreenTag),
+                                ) {
+                                    Text(text = "search")
+                                }
                             }
                             composable(
                                 route = ManaRoutes.DETAIL,
@@ -613,7 +628,7 @@ class MainScaffoldTest {
         composeRule.waitForIdle()
 
         val initialRailBounds =
-            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getUnclippedBoundsInRoot()
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
 
         composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
             swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
@@ -621,13 +636,13 @@ class MainScaffoldTest {
         composeRule.waitForIdle()
 
         val afterRailBounds =
-            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getUnclippedBoundsInRoot()
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
         val afterTopBarBounds =
             composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot()
         assertEquals(initialRailBounds.left.value, afterRailBounds.left.value, 0.5f)
         assertEquals(initialRailBounds.right.value, afterRailBounds.right.value, 0.5f)
         assertEquals(initialRailBounds.bottom.value, afterRailBounds.bottom.value, 0.5f)
-        // NavigationRail intentionally tracks the collapsing TopAppBar flush (no empty gap).
+        // NavigationRail tracks the collapsing TopAppBar flush (no empty gap), clipped at window bottom.
         assertEquals(afterTopBarBounds.bottom.value, afterRailBounds.top.value, 0.5f)
         composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsDisplayed()
@@ -637,6 +652,115 @@ class MainScaffoldTest {
 
         selectTab(ManaRoutes.FAVORITES)
         composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun topBarCollapseAndExpandDoesNotRecomposeHomePage() {
+        var homeRecomposeCount = 0
+        var latestHomeCoords: LayoutCoordinates? = null
+        setShell(
+            onHomeListPositioned = { coords -> latestHomeCoords = coords },
+            onHomeRecompose = { homeRecomposeCount += 1 },
+        )
+        composeRule.waitForIdle()
+
+        val initialHeight = titleHeight()
+        val initialHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val initialHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        val initialRecomposeCount = homeRecomposeCount
+        assertEquals("Home should compose once initially", 1, initialRecomposeCount)
+
+        // Collapse top bar by scrolling up (narrow screen also hides bottom bar per MANA-89 Gap-2).
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val collapsedHeight = titleHeight()
+        val collapsedHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val collapsedHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        assertTrue(
+            "Top bar should collapse on upward swipe (before=$initialHeight, after=$collapsedHeight)",
+            collapsedHeight < initialHeight,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar collapses and bottom bar hides",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+        assertTrue(
+            "Home content height should not shrink while top bar collapses (before=$initialHomeHeightPx, after=$collapsedHomeHeightPx)",
+            collapsedHomeHeightPx >= initialHomeHeightPx,
+        )
+        assertTrue(
+            "Home content top should move up with collapsed top bar (before=$initialHomeTopPx, after=$collapsedHomeTopPx)",
+            collapsedHomeTopPx < initialHomeTopPx,
+        )
+
+        // Expand top bar and reveal bottom bar by scrolling down.
+        val searchDesc = composeRule.activity.getString(R.string.action_search)
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val expandedHeight = titleHeight()
+        val expandedHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val expandedHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        assertTrue(
+            "Top bar should expand on downward swipe (collapsed=$collapsedHeight, after=$expandedHeight)",
+            expandedHeight > collapsedHeight,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar expands and bottom bar shows",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+        assertEquals(
+            "Home content height must return to initial height once top and bottom bars are restored",
+            initialHomeHeightPx,
+            expandedHomeHeightPx,
+        )
+        assertTrue(
+            "Home content top should move down with expanded top bar (collapsed=$collapsedHomeTopPx, after=$expandedHomeTopPx)",
+            expandedHomeTopPx > collapsedHomeTopPx,
+        )
+
+        // Restored bottom bar remains reachable and clickable after expand.
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).performClick()
+        composeRule.waitForIdle()
+
+        // Search action remains clickable above TabPage overlay after top bar expands.
+        composeRule.onNodeWithContentDescription(searchDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeSearchScreenTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun topBarCollapseAndExpandDirectlyKeepsHomeRecomposeCountUnchanged() {
+        var homeRecomposeCount = 0
+        setShell(
+            onHomeRecompose = { homeRecomposeCount += 1 },
+        )
+        composeRule.waitForIdle()
+        val initialHeight = titleHeight()
+        assertEquals("Home should compose once initially", 1, homeRecomposeCount)
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val collapsedHeight = titleHeight()
+        assertTrue(collapsedHeight < initialHeight)
+        assertEquals(1, homeRecomposeCount)
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        assertTrue(titleHeight() > collapsedHeight)
+        assertEquals(1, homeRecomposeCount)
     }
 }
 
@@ -649,13 +773,18 @@ private const val FakeHomeListTag = "fake-home-list"
 private const val FakeFavoritesListTag = "fake-favorites-list"
 private const val FakeProfileListTag = "fake-profile-list"
 private const val FakeDetailScreenTag = "fake-detail-screen"
+private const val FakeSearchScreenTag = "fake-search-screen"
 
 @Composable
 private fun FakeHomePage(
     itemCount: Int = 60,
     onItemClick: (() -> Unit)? = null,
     onListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onRecompose: (() -> Unit)? = null,
 ) {
+    if (onRecompose != null) {
+        SideEffect(onRecompose)
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()

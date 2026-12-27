@@ -81,6 +81,7 @@ fun ManaImage(
     val reducedMotion = rememberReducedMotion()
     val isDarkTheme = LocalManaDarkTheme.current
     val imageUrl = url?.trim()?.takeIf { it.isNotEmpty() }
+    val imageLoader = remember(context) { ManaImageLoader.imageLoader(context) }
     val request = remember(imageUrl, widthPx, heightPx, context, reducedMotion) {
         imageUrl?.let { data ->
             ImageRequest.Builder(context)
@@ -144,7 +145,7 @@ fun ManaImage(
         if (request != null) {
             AsyncImage(
                 model = request,
-                imageLoader = ManaImageLoader.imageLoader(context),
+                imageLoader = imageLoader,
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
