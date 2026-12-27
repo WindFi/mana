@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- V1-B: Search Entry -->
+    <string name="search_submit_cd">搜索</string>
+    <string name="search_history_clear_all">清空</string>
+    <string name="search_history_delete_cd">删除搜索历史 %1$s</string>
+    <string name="search_quick_categories_title">快捷分类</string>
+    <string name="search_quick_anime">新番</string>
+    <string name="search_quick_drama_jp">日剧</string>
+    <string name="search_quick_movie">剧场版</string>
+    <string name="search_quick_game">游戏</string>
+    <string name="search_quick_music">音乐</string>
+    <string name="search_quick_book">书籍</string>
+    <string name="search_suggestions_local_title">本地联想</string>
+    <string name="search_suggestions_history_title">历史匹配</string>
+
+    <!-- V2-B: Search Results & Banners -->
+    <string name="search_type_all">全部</string>
+    <string name="search_type_anime">动画</string>
+    <string name="search_type_real">三次元</string>
+    <string name="search_type_game">游戏</string>
+    <string name="search_type_music">音乐</string>
+    <string name="search_type_book">书籍</string>
+    <string name="search_badge_summary_match">简介匹配</string>
+    <string name="search_eps_format">%1$d 集</string>
+    <string name="search_section_summary_matches">简介相关匹配</string>
+    <string name="search_stats_total">共 %1$d 条结果</string>
+    <string name="search_stats_loaded_only">本地命中 %1$d 条</string>
+    <string name="search_banner_legacy_fallback">已自动兼容旧版搜索接口</string>
+    <string name="search_banner_offline_fallback">网络不可用, 当前展示本地缓存结果</string>
+    <string name="search_banner_dismiss_cd">关闭提示</string>
+    <string name="search_load_more_error">加载失败, 点击重试</string>
+    <string name="search_clear_filters_retry">清除筛选重试</string>
+
+    <!-- V2-B: Filter Bar & BottomSheet -->
+    <string name="search_sort_newest">最新放送</string>
+    <string name="search_sort_oldest">最早放送</string>
+    <string name="search_filter_more">更多筛选</string>
+    <string name="search_filter_more_cd">更多筛选, 已激活 %1$d 项</string>
+    <string name="search_filter_sheet_title">更多筛选</string>
+    <string name="search_filter_subtype_title">作品子类型</string>
+    <string name="search_filter_any">不限</string>
+    <string name="search_filter_eps_title">集数筛选</string>
+    <string name="search_filter_eps_hint">输入精确集数(如 12)</string>
+    <string name="search_filter_reset">一键重置</string>
+    <string name="search_filter_apply">确认</string>
+
+    <string name="search_subtype_tv">TV</string>
+    <string name="search_subtype_web">Web</string>
+    <string name="search_subtype_ova">OVA</string>
+    <string name="search_subtype_movie">剧场版</string>
+    <string name="search_subtype_drama_jp">日剧</string>
+    <string name="search_subtype_drama_en">欧美剧</string>
+    <string name="search_subtype_drama_cn">国产剧</string>
+    <string name="search_subtype_novel">小说</string>
+    <string name="search_subtype_manga">漫画</string>
+    <string name="search_subtype_other">其他</string>
+</resources>

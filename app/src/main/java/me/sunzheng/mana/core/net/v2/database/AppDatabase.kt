@@ -23,9 +23,11 @@ import java.util.UUID
         VideoFileEntity::class,
         RelationOnAir::class,
         DownloadTaskEntity::class,
+        BangumiFtsEntity::class,
+        BangumiSearchMetaEntity::class,
         PendingWatchProgressEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(UUIDTypeConvert::class, CovertImageConvert::class)
@@ -37,6 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun onAirDao(): OnAirDao
     abstract fun videoFileDao(): VideoFileDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun bangumiFtsDao(): BangumiFtsDao
     abstract fun pendingWatchProgressDao(): PendingWatchProgressDao
 }
 

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <!-- Search Suggestion Provider authority (debug overrides in src/debug/res/values/strings.xml) -->
+    <string name="search_suggest_authority" translatable="false">me.sunzheng.mana.historysugestionprovider</string>
+
+    <!-- V1-B: Search Entry -->
+    <string name="search_submit_cd">Search</string>
+    <string name="search_history_clear_all">Clear all</string>
+    <string name="search_history_delete_cd">Remove %1$s from search history</string>
+    <string name="search_quick_categories_title">Quick categories</string>
+    <string name="search_quick_anime">Anime</string>
+    <string name="search_quick_drama_jp">RealWorld</string>
+    <string name="search_quick_movie">Movie</string>
+    <string name="search_quick_game">Game</string>
+    <string name="search_quick_music">Music</string>
+    <string name="search_quick_book">Book</string>
+    <string name="search_suggestions_local_title">Local suggestions</string>
+    <string name="search_suggestions_history_title">Matching history</string>
+
+    <!-- V2-B: Search Results & Banners -->
+    <string name="search_type_all">All</string>
+    <string name="search_type_anime">Anime</string>
+    <string name="search_type_real">RealWorld</string>
+    <string name="search_type_game">Game</string>
+    <string name="search_type_music">Music</string>
+    <string name="search_type_book">Book</string>
+    <string name="search_badge_summary_match">Summary match</string>
+    <string name="search_eps_format">%1$d eps</string>
+    <string name="search_section_summary_matches">Related in summary</string>
+    <string name="search_stats_total">%1$d results</string>
+    <string name="search_stats_loaded_only">%1$d local matches</string>
+    <string name="search_banner_legacy_fallback">Compatibility mode: using legacy search endpoint</string>
+    <string name="search_banner_offline_fallback">Network unavailable, showing cached results</string>
+    <string name="search_banner_dismiss_cd">Dismiss notice</string>
+    <string name="search_load_more_error">Failed to load more, tap to retry</string>
+    <string name="search_clear_filters_retry">Clear filters &amp; retry</string>
+
+    <!-- V2-B: Filter Bar & BottomSheet -->
+    <string name="search_sort_newest">Newest</string>
+    <string name="search_sort_oldest">Earliest</string>
+    <string name="search_filter_more">More filters</string>
+    <string name="search_filter_more_cd">More filters, %1$d active</string>
+    <string name="search_filter_sheet_title">More filters</string>
+    <string name="search_filter_subtype_title">Subtype</string>
+    <string name="search_filter_any">Any</string>
+    <string name="search_filter_eps_title">Episodes</string>
+    <string name="search_filter_eps_hint">Exact episode count (e.g. 12)</string>
+    <string name="search_filter_reset">Reset</string>
+    <string name="search_filter_apply">Apply</string>
+
+    <string name="search_subtype_tv">TV</string>
+    <string name="search_subtype_web">Web</string>
+    <string name="search_subtype_ova">OVA</string>
+    <string name="search_subtype_movie">Movie</string>
+    <string name="search_subtype_drama_jp">JP Drama</string>
+    <string name="search_subtype_drama_en">EN Drama</string>
+    <string name="search_subtype_drama_cn">CN Drama</string>
+    <string name="search_subtype_novel">Novel</string>
+    <string name="search_subtype_manga">Manga</string>
+    <string name="search_subtype_other">Other</string>
+</resources>
