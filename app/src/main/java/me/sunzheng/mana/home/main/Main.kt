@@ -222,28 +222,33 @@ class BangumiRepository {
     fun queryOnAir(type: Int, userName: String) =
         object : NetworkBoundResource<List<BangumiEntity>, AirWrapper>() {
             override fun saveCallResult(item: AirWrapper) {
-                item.data?.takeIf { it.isNotEmpty() }?.forEach {
-                    var bangumiEntity =
-                        Gson().fromJson(Gson().toJson(it), BangumiEntity::class.java)
-                    var favriouteEntity = FavriouteEntity(
-                        bangumiId = bangumiEntity.id,
-                        status = it.favoriteStatus,
-                        userName = userName,
-                        unwatched_count = it.unwatched_count
-                    )
-                    bangumiDao.insert(bangumiEntity)
-                    var source =
-                        favriouteDao.queryByBangumiId(bangumiEntity.id, userName)?.let { dateView ->
-                            dateView.state.status = it.favoriteStatus
-                            dateView.state.unwatched_count = it.unwatched_count
-                            dateView.state
-                        }
-                    favriouteDao.insert(source ?: favriouteEntity)
+                val models = item.data?.takeIf { it.isNotEmpty() } ?: return
+                val bangumiEntities = ArrayList<BangumiEntity>(models.size)
+                val favoriteEntities = ArrayList<FavriouteEntity>(models.size)
+                val relations = ArrayList<RelationOnAir>(models.size)
+                models.forEach { model ->
+                    val bangumiEntity = model.toBangumiEntity()
+                    bangumiEntities.add(bangumiEntity)
+                    val existing = favriouteDao.queryByBangumiId(bangumiEntity.id, userName)?.state
+                    val favoriteEntity = if (existing != null) {
+                        existing.status = model.favoriteStatus
+                        existing.unwatched_count = model.unwatched_count
+                        existing
+                    } else {
+                        FavriouteEntity(
+                            bangumiId = bangumiEntity.id,
+                            status = model.favoriteStatus,
+                            userName = userName,
+                            unwatched_count = model.unwatched_count,
+                        )
+                    }
+                    favoriteEntities.add(favoriteEntity)
+                    relations.add(RelationOnAir(model.id))
                 }
-                item.data?.takeIf { it.isNotEmpty() }?.map { RelationOnAir(it.id) }?.run {
-                    onAirDao.deleteAll()
-                    onAirDao.insert(*this.toTypedArray())
-                }
+                bangumiDao.insert(*bangumiEntities.toTypedArray())
+                favriouteDao.insert(*favoriteEntities.toTypedArray())
+                onAirDao.deleteAll()
+                onAirDao.insert(*relations.toTypedArray())
             }
 
             override fun shouldFetch(data: List<BangumiEntity>?): Boolean = true
@@ -398,6 +403,33 @@ class BangumiRepository {
                 ).map(::normalizeFavoriteUpdateResponse)
         }.asLiveData()
 }
+
+internal fun BangumiModel.toBangumiEntity(): BangumiEntity = BangumiEntity(
+    id = id,
+    bgmId = bgmId,
+    name = name,
+    nameCn = nameCn,
+    summary = summary,
+    image = image,
+    cover = cover,
+    cover_color = cover_color,
+    createTime = createTime,
+    updateTime = updateTime,
+    epsNoOffset = epsNoOffset,
+    bangumiMoe = bangumiMoe,
+    libykSo = libykSo,
+    dmhy = dmhy,
+    type = type,
+    airDate = airDate,
+    airWeekday = airWeekday,
+    deleteMark = deleteMark,
+    acgRip = acgRip,
+    rss = rss,
+    epsRegex = epsRegex,
+    eps = eps,
+    status = status,
+    coverImage = coverImage,
+)
 
 /**
  * Normalizes HTTP 200 responses whose business status code is non-zero into [ApiErrorResponse],

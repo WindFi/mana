@@ -1,13 +1,14 @@
 package me.sunzheng.mana.ui.components
 
 import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,24 +18,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import coil3.compose.AsyncImage
+import coil3.ImageLoader
 import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import kotlinx.coroutines.delay
 import me.sunzheng.mana.ui.image.ManaImageLoader
 import me.sunzheng.mana.ui.motion.ManaMotionSpec
 import me.sunzheng.mana.ui.motion.rememberReducedMotion
@@ -48,6 +57,122 @@ internal object ManaImageMotionSpec {
     const val SHIMMER_BAND_FRACTION = 0.45f
     const val SHIMMER_LIGHT_ALPHA = 0.22f
     const val SHIMMER_DARK_ALPHA = 0.16f
+}
+
+/**
+ * Provides the shared process-wide Coil [ImageLoader] from the shell root so list items do not
+ * repeat Hilt `EntryPointAccessors` lookups during fast fling. Falls back to
+ * [ManaImageLoader.imageLoader] when null (isolated previews/tests).
+ */
+internal val LocalManaImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
+
+internal enum class ShimmerState {
+    IDLE,
+    SHOWING,
+    HIDING,
+}
+
+internal fun interface ShimmerCancellable {
+    fun cancel()
+}
+
+internal fun interface ShimmerDelayScheduler {
+    fun schedule(delayMs: Long, action: () -> Unit): ShimmerCancellable
+}
+
+private val MainShimmerHandler: Handler by lazy {
+    Handler(Looper.getMainLooper())
+}
+
+private val MainThreadShimmerDelayScheduler = ShimmerDelayScheduler { delayMs, action ->
+    val runnable = Runnable { action() }
+    MainShimmerHandler.postDelayed(runnable, delayMs)
+    ShimmerCancellable { MainShimmerHandler.removeCallbacks(runnable) }
+}
+
+/**
+ * Lightweight delay-gated shimmer controller that avoids per-item coroutines and recompositions
+ * for fast/cached loads (`<150ms`). Only mutates [shimmerState] once a load actually exceeds
+ * [delayMs], and cancels pending main-thread callbacks on finish, error, or [onForgotten].
+ */
+@Stable
+internal class ManaImageShimmerController(
+    private val delayMs: Long = ManaImageMotionSpec.SHIMMER_DELAY_MS,
+    private val scheduler: ShimmerDelayScheduler = MainThreadShimmerDelayScheduler,
+) : RememberObserver {
+
+    var shimmerState: ShimmerState by mutableStateOf(ShimmerState.IDLE)
+        private set
+
+    private var pendingDelay: ShimmerCancellable? = null
+    private var enabled: Boolean = false
+    private var forgotten: Boolean = false
+
+    fun updateConfig(enabled: Boolean) {
+        this.enabled = enabled
+        if (!enabled) {
+            cancelPending()
+            if (shimmerState != ShimmerState.IDLE) {
+                shimmerState = ShimmerState.IDLE
+            }
+        }
+    }
+
+    fun onLoading() {
+        if (forgotten || !enabled) return
+        if (shimmerState == ShimmerState.SHOWING) return
+        if (shimmerState == ShimmerState.HIDING) {
+            shimmerState = ShimmerState.SHOWING
+            return
+        }
+        if (pendingDelay == null) {
+            pendingDelay = scheduler.schedule(delayMs) {
+                pendingDelay = null
+                if (!forgotten && enabled && shimmerState == ShimmerState.IDLE) {
+                    shimmerState = ShimmerState.SHOWING
+                }
+            }
+        }
+    }
+
+    fun onFinished() {
+        cancelPending()
+        if (shimmerState == ShimmerState.SHOWING) {
+            shimmerState = ShimmerState.HIDING
+        }
+    }
+
+    fun onError() {
+        cancelPending()
+        if (shimmerState != ShimmerState.IDLE) {
+            shimmerState = ShimmerState.IDLE
+        }
+    }
+
+    fun onFadedOut() {
+        if (shimmerState == ShimmerState.HIDING) {
+            shimmerState = ShimmerState.IDLE
+        }
+    }
+
+    private fun cancelPending() {
+        pendingDelay?.cancel()
+        pendingDelay = null
+    }
+
+    override fun onRemembered() {
+        forgotten = false
+    }
+
+    override fun onForgotten() {
+        forgotten = true
+        cancelPending()
+    }
+
+    override fun onAbandoned() {
+        forgotten = true
+        cancelPending()
+    }
 }
 
 /**
@@ -81,7 +206,8 @@ fun ManaImage(
     val reducedMotion = rememberReducedMotion()
     val isDarkTheme = LocalManaDarkTheme.current
     val imageUrl = url?.trim()?.takeIf { it.isNotEmpty() }
-    val imageLoader = remember(context) { ManaImageLoader.imageLoader(context) }
+    val imageLoader = LocalManaImageLoader.current
+        ?: remember(context) { ManaImageLoader.imageLoader(context) }
     val request = remember(imageUrl, widthPx, heightPx, context, reducedMotion) {
         imageUrl?.let { data ->
             ImageRequest.Builder(context)
@@ -100,31 +226,9 @@ fun ManaImage(
         }
     }
 
-    var isLoading by remember(imageUrl) { mutableStateOf(false) }
-    var isFailed by remember(imageUrl) { mutableStateOf(false) }
-    var shimmerActive by remember(imageUrl) { mutableStateOf(false) }
-
-    LaunchedEffect(imageUrl, isLoading, isFailed, reducedMotion) {
-        if (isLoading && !isFailed && !reducedMotion) {
-            delay(ManaImageMotionSpec.SHIMMER_DELAY_MS)
-            shimmerActive = true
-        } else {
-            shimmerActive = false
-        }
-    }
-
-    val shimmerAlpha by animateFloatAsState(
-        targetValue = if (shimmerActive) 1f else 0f,
-        animationSpec = if (reducedMotion) {
-            snap()
-        } else {
-            tween(
-                durationMillis = ManaImageMotionSpec.SHIMMER_FADE_OUT_MS,
-                easing = ManaMotionSpec.StandardEasing,
-            )
-        },
-        label = "manaImageShimmerAlpha",
-    )
+    val shimmerEnabled = request != null && !reducedMotion && widthPx > 0 && heightPx > 0
+    val shimmerController = remember(imageUrl) { ManaImageShimmerController() }
+    shimmerController.updateConfig(enabled = shimmerEnabled)
 
     Box(
         modifier = modifier
@@ -132,45 +236,72 @@ fun ManaImage(
             .clipToBounds()
             .background(placeholder),
     ) {
-        if (shimmerAlpha > 0f && !reducedMotion && !isFailed && widthPx > 0 && heightPx > 0) {
-            ManaImageShimmer(
-                alpha = shimmerAlpha,
+        val shimmerState = shimmerController.shimmerState
+        if (shimmerState != ShimmerState.IDLE && shimmerEnabled) {
+            ManaImageShimmerOverlay(
+                visible = shimmerState == ShimmerState.SHOWING,
                 peakAlpha = if (isDarkTheme) {
                     ManaImageMotionSpec.SHIMMER_DARK_ALPHA
                 } else {
                     ManaImageMotionSpec.SHIMMER_LIGHT_ALPHA
                 },
+                onFadedOut = shimmerController::onFadedOut,
             )
         }
         if (request != null) {
-            AsyncImage(
+            val painter = rememberAsyncImagePainter(
                 model = request,
                 imageLoader = imageLoader,
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
                 onState = { state ->
                     when (state) {
-                        is AsyncImagePainter.State.Loading -> {
-                            isLoading = true
-                            isFailed = false
-                        }
-                        is AsyncImagePainter.State.Success -> {
-                            isLoading = false
-                            isFailed = false
-                        }
-                        is AsyncImagePainter.State.Error -> {
-                            isLoading = false
-                            isFailed = true
-                        }
-                        AsyncImagePainter.State.Empty -> {
-                            isLoading = false
-                            isFailed = false
-                        }
+                        is AsyncImagePainter.State.Loading -> shimmerController.onLoading()
+                        is AsyncImagePainter.State.Error -> shimmerController.onError()
+                        is AsyncImagePainter.State.Success,
+                        AsyncImagePainter.State.Empty,
+                        -> shimmerController.onFinished()
                     }
                 },
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .paint(
+                        painter = painter,
+                        contentScale = contentScale,
+                        sizeToIntrinsics = false,
+                    )
+                    .manaImageSemantics(contentDescription),
+            )
         }
+    }
+}
+
+@Composable
+private fun ManaImageShimmerOverlay(
+    visible: Boolean,
+    peakAlpha: Float,
+    onFadedOut: () -> Unit,
+) {
+    val alphaAnim = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        alphaAnim.animateTo(
+            targetValue = if (visible) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = ManaImageMotionSpec.SHIMMER_FADE_OUT_MS,
+                easing = ManaMotionSpec.StandardEasing,
+            ),
+        )
+        if (!visible) {
+            onFadedOut()
+        }
+    }
+    val alpha = alphaAnim.value
+    if (alpha > 0f) {
+        ManaImageShimmer(
+            alpha = alpha,
+            peakAlpha = peakAlpha,
+        )
     }
 }
 
@@ -207,6 +338,17 @@ private fun ManaImageShimmer(
         )
     }
 }
+
+/** Attaches image semantics only when [contentDescription] is non-null to avoid empty nodes. */
+internal fun Modifier.manaImageSemantics(contentDescription: String?): Modifier =
+    if (contentDescription != null) {
+        semantics {
+            this.contentDescription = contentDescription
+            role = Role.Image
+        }
+    } else {
+        this
+    }
 
 /** 服务端下发的 `dominantColor` / `cover_color` 是 `#RRGGBB` 字符串，非法值回退主色占位。 */
 internal fun parsePlaceholderColor(value: String?): Color? {

@@ -83,6 +83,7 @@ import me.sunzheng.mana.home.bangumi.BangumiDetailsUiState
 import me.sunzheng.mana.home.bangumi.EpisodeUi
 import me.sunzheng.mana.ui.components.ManaImage
 import me.sunzheng.mana.ui.components.ManaStateViews
+import me.sunzheng.mana.ui.motion.CoverAnchorRole
 import me.sunzheng.mana.ui.motion.FavoriteStatusChipWithLoading
 import me.sunzheng.mana.ui.motion.ManaMotionSpec
 import me.sunzheng.mana.ui.motion.rememberReducedMotion
@@ -488,7 +489,10 @@ private fun BangumiHeader(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .sharedBangumiCover(bangumi.id.toString()),
+                    .sharedBangumiCover(
+                        bangumiId = bangumi.id.toString(),
+                        role = CoverAnchorRole.DETAIL,
+                    ),
             ) {
                 ManaImage(
                     url = coverUrl,

@@ -19,14 +19,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -58,6 +65,7 @@ import androidx.navigation.navArgument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
+import me.sunzheng.mana.ui.components.manaImageSemantics
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
 import org.junit.Assert.assertEquals
@@ -504,6 +512,20 @@ class MainScaffoldTest {
 
         val initialBarTop =
             composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        val initialTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val initialHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertEquals(
+            "Home content top must align flush below expanded top bar (no vertical center shift)",
+            initialTopBarBottom.value,
+            initialHomeBounds.top.value,
+            1.0f,
+        )
+        assertTrue(
+            "Home content must not overlap NavigationBar when settled shown (homeBottom=${initialHomeBounds.bottom}, barTop=$initialBarTop)",
+            initialHomeBounds.bottom <= initialBarTop + 1.dp,
+        )
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
 
         composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
@@ -528,10 +550,25 @@ class MainScaffoldTest {
         val restoredBarTop =
             composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
         assertEquals(initialBarTop.value, restoredBarTop.value, 1.0f)
+        val restoredHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertTrue(
+            "Restored home content must not occlude NavigationBar (homeBottom=${restoredHomeBounds.bottom}, barTop=$restoredBarTop)",
+            restoredHomeBounds.bottom <= restoredBarTop + 1.dp,
+        )
         composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
 
-        // Restored bar accepts clicks again.
-        selectTab(ManaRoutes.FAVORITES)
+        // Restored bar accepts clicks in its upper ICON zone (proving Layer 2 does not occlude it).
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performTouchInput {
+            click(Offset(x = centerX, y = top + height * 0.25f))
+        }
+        composeRule.waitForIdle()
+        val favoritesBounds =
+            composeRule.onNodeWithTag(FakeFavoritesListTag).getBoundsInRoot()
+        assertTrue(
+            "Favorites content must not occlude NavigationBar (favBottom=${favoritesBounds.bottom}, barTop=$restoredBarTop)",
+            favoritesBounds.bottom <= restoredBarTop + 1.dp,
+        )
         composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
     }
 
@@ -665,6 +702,24 @@ class MainScaffoldTest {
         composeRule.waitForIdle()
 
         val initialHeight = titleHeight()
+        val initialTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val initialNavBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        val initialHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertEquals(
+            "Initial home top must sit flush below expanded top bar",
+            initialTopBarBottom.value,
+            initialHomeBounds.top.value,
+            1.0f,
+        )
+        assertEquals(
+            "Initial home clipped bottom must sit flush above NavigationBar",
+            initialNavBarTop.value,
+            initialHomeBounds.bottom.value,
+            1.0f,
+        )
         val initialHomeHeightPx = requireNotNull(latestHomeCoords).size.height
         val initialHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
         val initialRecomposeCount = homeRecomposeCount
@@ -676,6 +731,10 @@ class MainScaffoldTest {
         }
         composeRule.waitForIdle()
         val collapsedHeight = titleHeight()
+        val collapsedTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val collapsedHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
         val collapsedHomeHeightPx = requireNotNull(latestHomeCoords).size.height
         val collapsedHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
         assertTrue(
@@ -683,13 +742,20 @@ class MainScaffoldTest {
             collapsedHeight < initialHeight,
         )
         assertEquals(
+            "Collapsed home top must sit flush below collapsed top bar (no navBarInset/2 gap)",
+            collapsedTopBarBottom.value,
+            collapsedHomeBounds.top.value,
+            1.0f,
+        )
+        assertEquals(
             "Home subtree must not recompose while top bar collapses and bottom bar hides",
             initialRecomposeCount,
             homeRecomposeCount,
         )
-        assertTrue(
-            "Home content height should not shrink while top bar collapses (before=$initialHomeHeightPx, after=$collapsedHomeHeightPx)",
-            collapsedHomeHeightPx >= initialHomeHeightPx,
+        assertEquals(
+            "Home content height must stay constant while top bar collapses and bottom bar hides (before=$initialHomeHeightPx, after=$collapsedHomeHeightPx)",
+            initialHomeHeightPx,
+            collapsedHomeHeightPx,
         )
         assertTrue(
             "Home content top should move up with collapsed top bar (before=$initialHomeTopPx, after=$collapsedHomeTopPx)",
@@ -761,6 +827,38 @@ class MainScaffoldTest {
         composeRule.waitForIdle()
         assertTrue(titleHeight() > collapsedHeight)
         assertEquals(1, homeRecomposeCount)
+    }
+
+    @Test
+    fun manaImageSemanticsMatchesContentDescriptionPresence() {
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                Box(
+                    modifier = Modifier
+                        .testTag("mana-image-described")
+                        .manaImageSemantics("Bangumi cover"),
+                )
+                Box(
+                    modifier = Modifier
+                        .testTag("mana-image-decorative")
+                        .manaImageSemantics(null),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("mana-image-described")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Image))
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.ContentDescription,
+                    listOf("Bangumi cover"),
+                ),
+            )
+        val decorativeConfig = composeRule.onNodeWithTag("mana-image-decorative")
+            .fetchSemanticsNode()
+            .config
+        assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.Role))
     }
 }
 

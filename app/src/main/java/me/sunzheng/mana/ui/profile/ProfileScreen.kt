@@ -44,6 +44,7 @@ import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.download.storage.StorageHealth
 import me.sunzheng.mana.download.ui.DownloadManagerActivity
 import me.sunzheng.mana.download.ui.DownloadPathController
+import me.sunzheng.mana.ui.LocalShellTabInsets
 import me.sunzheng.mana.ui.download.DownloadPathDialogHost
 import me.sunzheng.mana.ui.download.DownloadPermissionUi
 import me.sunzheng.mana.ui.download.rememberDownloadPathController
@@ -174,6 +175,7 @@ internal fun ProfileContent(
     onLogoutClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val tabInsets = LocalShellTabInsets.current
     val pathSummary = state.storageHealth
         ?.let { health -> DownloadPathController.formatSettingsSummary(context, health) }
         ?: stringResource(R.string.compose_profile_download_path_summary_loading)
@@ -186,6 +188,7 @@ internal fun ProfileContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .padding(bottom = tabInsets.shownBottomBarExtraDp())
             .testTag(ProfileTestTags.CONTENT),
     ) {
         SwitchRow(

@@ -1,6 +1,7 @@
 package me.sunzheng.mana.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +19,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,8 +36,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -46,23 +50,33 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import me.sunzheng.mana.R
+import me.sunzheng.mana.ui.components.LocalManaImageLoader
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
+import me.sunzheng.mana.ui.image.ManaImageLoader
 import me.sunzheng.mana.ui.motion.BOTTOM_BAR_SECONDARY_EXIT_DELAY_MS
+import me.sunzheng.mana.ui.motion.BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
 import me.sunzheng.mana.ui.motion.BottomBarRouteTransition
+import me.sunzheng.mana.ui.motion.LocalReducedMotion
 import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
 import me.sunzheng.mana.ui.motion.animatedBottomInset
+import me.sunzheng.mana.ui.motion.isReducedMotionEnabled
 import me.sunzheng.mana.ui.motion.rememberShellBottomBarMotionState
 import me.sunzheng.mana.ui.motion.resolveBottomBarRouteTransition
 import me.sunzheng.mana.ui.motion.shellBottomBarSemantics
@@ -87,10 +101,8 @@ object ShellTestTags {
  * 三栏与一级顶栏只在一级页显示；进入详情 / 搜索等二级页时它们会消失，但**内容区不跟着变**：
  * 内容区始终整屏，一级页自己按这个内边距落位（见 [TabPage]）。
  *
- * 原因：共享元素 `bangumi-cover-{id}` 的起始 bounds 记在 `SharedTransitionLayout` 的坐标空间里，
- * 一旦内容区在进入详情的第一帧因顶栏消失而整体上移，被记录到的起点就会比用户看到的封面位置
- * 高出一个顶栏高度（真机录屏实测 ~144px），进入方向会「先跳一下再飞」，返回方向也会落在
- * 目标位置上方同样的距离。把内边距下放到一级页后，一级页的布局与内容区坐标都不再随顶栏显隐变化。
+ * Reason: cover flight anchors record bounds in `ManaNavHost`'s root coordinate space; keeping
+ * primary tab content full-screen avoids shifting the anchor origin when chrome hides or shows.
  */
 internal val LocalShellTabInsets = staticCompositionLocalOf { ShellTabInsetsState() }
 
@@ -108,6 +120,9 @@ private val ShellBottomBarHeight = 80.dp
 
 /** M3 NavigationRail container width fallback before first onSizeChanged measurement. */
 private val ShellNavRailWidth = 80.dp
+
+/** Epsilon used to determine when the collapsing top bar has settled at its minimum height. */
+internal const val TOP_BAR_SETTLED_COLLAPSED_EPSILON_PX = 0.5f
 
 /**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
@@ -267,7 +282,9 @@ internal class ShellTabInsetsState(
     expandedStartInset: Dp = 0.dp,
     navBarInset: Dp = 0.dp,
     topHeightOffsetPxProvider: (() -> Float)? = null,
+    topHeightOffsetLimitPxProvider: (() -> Float)? = null,
     bottomBarHideProgressProvider: (() -> Float)? = null,
+    bottomBarSettledShownProvider: (() -> Boolean)? = null,
 ) : PaddingValues {
     var isWide by mutableStateOf(isWide)
     var topInset by mutableStateOf(topInset)
@@ -279,8 +296,45 @@ internal class ShellTabInsetsState(
     var expandedStartInset by mutableStateOf(expandedStartInset)
     var navBarInset by mutableStateOf(navBarInset)
     var density by mutableFloatStateOf(1f)
-    var topHeightOffsetPx: () -> Float = topHeightOffsetPxProvider ?: { 0f }
+    private var _topHeightOffsetPx by mutableStateOf(topHeightOffsetPxProvider ?: { 0f })
+    var topHeightOffsetPx: () -> Float
+        get() = _topHeightOffsetPx
+        set(value) {
+            _topHeightOffsetPx = value
+        }
+    private var _topHeightOffsetLimitPx by mutableStateOf(topHeightOffsetLimitPxProvider ?: { 0f })
+    var topHeightOffsetLimitPx: () -> Float
+        get() = _topHeightOffsetLimitPx
+        set(value) {
+            _topHeightOffsetLimitPx = value
+        }
     var bottomBarHideProgress: () -> Float = bottomBarHideProgressProvider ?: { 0f }
+    var bottomBarSettledShown: () -> Boolean = bottomBarSettledShownProvider ?: {
+        bottomBarHideProgress() <= BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
+    }
+    private val topBarSettledCollapsedState by derivedStateOf {
+        val limit = _topHeightOffsetLimitPx()
+        limit < 0f && _topHeightOffsetPx() <= limit + TOP_BAR_SETTLED_COLLAPSED_EPSILON_PX
+    }
+
+    /**
+     * Discrete settled-collapsed flag read only in layout, draw, semantics, and click-guard
+     * phases so top bar collapse/expand animations run in draw phase without per-frame relayout
+     * or composition invalidation.
+     */
+    fun isTopBarSettledCollapsed(): Boolean = topBarSettledCollapsedState
+
+    /**
+     * True when at least half of the collapsible top bar height is visible, preventing accidental
+     * search clicks while the bar is collapsed or mostly hidden.
+     */
+    fun isTopBarSearchClickable(density: Density): Boolean {
+        val collapsedPx = collapsedTopPx(density)
+        val expandedPx = expandedTopPx(density)
+        val range = expandedPx - collapsedPx
+        if (range <= 0) return true
+        return currentTopPx(density) >= collapsedPx + range / 2
+    }
 
     fun collapsedTopPx(density: Density): Int =
         with(density) { collapsedTopInset.roundToPx() }.coerceAtLeast(0)
@@ -299,6 +353,45 @@ internal class ShellTabInsetsState(
 
     fun topExpandOverlapPx(density: Density): Int =
         (currentTopPx(density) - collapsedTopPx(density)).coerceAtLeast(0)
+
+    fun collapsedBottomPx(density: Density): Int =
+        if (isWide) 0 else with(density) { navBarInset.roundToPx() }.coerceAtLeast(0)
+
+    fun shownBottomPx(density: Density): Int {
+        if (isWide) return 0
+        val collapsedPx = collapsedBottomPx(density)
+        val shownDp = if (bottomInset > 0.dp) bottomInset else expandedBottomInset
+        return with(density) { shownDp.roundToPx() }.coerceAtLeast(collapsedPx)
+    }
+
+    fun currentBottomPx(density: Density): Int {
+        if (isWide) return 0
+        val collapsedPx = collapsedBottomPx(density)
+        val shownPx = shownBottomPx(density)
+        val progress = bottomBarHideProgress().coerceIn(0f, 1f)
+        return (shownPx + (collapsedPx - shownPx) * progress).roundToInt()
+            .coerceIn(collapsedPx, shownPx)
+    }
+
+    fun bottomBarOverlapPx(density: Density): Int =
+        (currentBottomPx(density) - collapsedBottomPx(density)).coerceAtLeast(0)
+
+    fun isBottomBarSettledShown(): Boolean =
+        isWide || bottomBarSettledShown()
+
+    /**
+     * Discrete bottom inset used during layout measurement: reserves the full bottom bar height
+     * only when settled shown (enabling click pass-through), and stays fixed at the system nav
+     * bar inset throughout hide/show animations to eliminate per-frame relayout.
+     */
+    fun discreteBottomPx(density: Density): Int =
+        if (isBottomBarSettledShown()) shownBottomPx(density) else collapsedBottomPx(density)
+
+    fun shownBottomBarExtraDp(): Dp {
+        if (isWide) return 0.dp
+        val shownBottom = if (bottomInset > 0.dp) bottomInset else expandedBottomInset
+        return (shownBottom - navBarInset).coerceAtLeast(0.dp)
+    }
 
     override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
         if (layoutDirection == LayoutDirection.Ltr) {
@@ -400,8 +493,19 @@ fun MainScaffold(
     // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
     // 壳层栏才接收点击；转场结束、二级页彻底离开可见条目后恢复。
     val chromeInteractive = shellChromeInteractive(visibleRoutes, tabRoutes)
+    val context = LocalContext.current
+    val view = LocalView.current
+    var reducedMotion by remember(context, view.isInEditMode) {
+        mutableStateOf(if (view.isInEditMode) false else isReducedMotionEnabled(context))
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val latest = if (view.isInEditMode) false else isReducedMotionEnabled(context)
+        if (reducedMotion != latest) {
+            reducedMotion = latest
+        }
+    }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
-    val bottomBarState = rememberShellBottomBarMotionState()
+    val bottomBarState = rememberShellBottomBarMotionState(reducedMotion = reducedMotion)
     // Gate routes (login / host) have no shell chrome, yet their verticalScroll can still drive
     // enterAlwaysScrollBehavior. Route transitions also coordinate bottom bar freeze/reveal so
     // shared element bounds remain stable during secondary exit animations (Gap-2 / MANA-31).
@@ -433,8 +537,10 @@ fun MainScaffold(
             }
         }
     }
-    val context = LocalContext.current
     val tabViewModelOwner = remember(context) { context.findHostActivity() }
+    val manaImageLoader = remember(context, view.isInEditMode) {
+        if (view.isInEditMode) null else ManaImageLoader.imageLoader(context)
+    }
     val density = LocalDensity.current
 
     fun navigateToTab(route: String) {
@@ -507,8 +613,14 @@ fun MainScaffold(
         val topHeightOffsetProvider = remember(scrollBehavior) {
             { scrollBehavior.state.heightOffset }
         }
+        val topHeightOffsetLimitProvider = remember(scrollBehavior) {
+            { scrollBehavior.state.heightOffsetLimit }
+        }
         val bottomBarHideProgressProvider = remember(bottomBarState) {
             { bottomBarState.hideProgress }
+        }
+        val bottomBarSettledShownProvider = remember(bottomBarState) {
+            { bottomBarState.isSettledShown }
         }
         val tabInsetsState = remember {
             ShellTabInsetsState(
@@ -519,7 +631,9 @@ fun MainScaffold(
                 expandedStartInset = expandedStartInset,
                 navBarInset = navBarBottomInset,
                 topHeightOffsetPxProvider = topHeightOffsetProvider,
+                topHeightOffsetLimitPxProvider = topHeightOffsetLimitProvider,
                 bottomBarHideProgressProvider = bottomBarHideProgressProvider,
+                bottomBarSettledShownProvider = bottomBarSettledShownProvider,
             )
         }
         SideEffect {
@@ -550,110 +664,171 @@ fun MainScaffold(
             if (tabInsetsState.topHeightOffsetPx !== topHeightOffsetProvider) {
                 tabInsetsState.topHeightOffsetPx = topHeightOffsetProvider
             }
+            if (tabInsetsState.topHeightOffsetLimitPx !== topHeightOffsetLimitProvider) {
+                tabInsetsState.topHeightOffsetLimitPx = topHeightOffsetLimitProvider
+            }
             if (tabInsetsState.bottomBarHideProgress !== bottomBarHideProgressProvider) {
                 tabInsetsState.bottomBarHideProgress = bottomBarHideProgressProvider
+            }
+            if (tabInsetsState.bottomBarSettledShown !== bottomBarSettledShownProvider) {
+                tabInsetsState.bottomBarSettledShown = bottomBarSettledShownProvider
+            }
+            val targetLimit = -(
+                tabInsetsState.expandedTopPx(density) - tabInsetsState.collapsedTopPx(density)
+                ).coerceAtLeast(0).toFloat()
+            if (scrollBehavior.state.heightOffsetLimit != targetLimit) {
+                scrollBehavior.state.heightOffsetLimit = targetLimit
+            }
+            if (scrollBehavior.state.heightOffset < targetLimit) {
+                scrollBehavior.state.heightOffset = targetLimit
             }
         }
 
         Box(modifier = Modifier.fillMaxSize().then(nestedScrollModifier)) {
 
-            // (1) 壳层：Scaffold 只负责背景 + 顶栏 / 底栏，永远画在页面栈**之下**。
-            // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不承载页面、也就不消费 contentPadding ——
-            // 这里的 UnusedMaterial3ScaffoldPaddingParameter 是设计而非遗漏。
-            @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                // 系统栏 inset 由顶栏 / 底栏 / 门控页各自的组件处理，这里不再重复叠加。
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                topBar = {
-                    if (shellChrome) {
-                        ManaBrandTopAppBar(
-                            title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
-                            modifier = Modifier.testTag(ShellTestTags.TOP_BAR),
-                            primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
-                                {
-                                    IconButton(
-                                        onClick = {
-                                            if (chromeInteractive) {
-                                                navController.navigate(ManaRoutes.searchRoute())
-                                            }
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = ShellIcons.Search,
-                                            contentDescription = stringResource(
-                                                R.string.action_search
-                                            ),
-                                        )
-                                    }
+            // (1) Shell chrome layer without empty Scaffold SubcomposeLayout: draws background,
+            // top bar (TopStart), and narrow bottom bar (BottomStart) beneath the page stack.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+            ) {
+                if (shellChrome) {
+                    ManaBrandTopAppBar(
+                        title = stringResource(chromeTab?.labelRes ?: R.string.app_name),
+                        modifier = Modifier
+                            .clipToBounds()
+                            .testTag(ShellTestTags.TOP_BAR)
+                            .layout { measurable, constraints ->
+                                val measureDensity = this
+                                val placeable = measurable.measure(constraints)
+                                val collapsedPx = tabInsetsState.collapsedTopPx(measureDensity)
+                                val visibleHeight = if (tabInsetsState.isTopBarSettledCollapsed()) {
+                                    collapsedPx.coerceAtMost(placeable.height)
+                                } else {
+                                    placeable.height
                                 }
-                            } else {
-                                null
-                            },
-                            scrollBehavior = scrollBehavior,
-                            // Calibrate expanded height once at heightOffset == 0f; never write
-                            // state during scroll collapse/expand so no post-frame dirty layout is
-                            // queued.
-                            onSizeChanged = {
-                                if (scrollBehavior.state.heightOffset == 0f) {
-                                    val measured = with(density) { it.height.toDp() }
-                                    if (tabInsetsState.topInset != measured) {
-                                        tabInsetsState.topInset = measured
-                                    }
+                                layout(placeable.width, visibleHeight) {
+                                    placeable.place(0, 0)
                                 }
-                            },
-                        )
-                    }
-                },
-                bottomBar = {
-                    if (shellChrome && !isWide) {
-                        NavigationBar(
-                            modifier = Modifier
-                                // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
-                                // translationY; keep clearAndSetSemantics after testTag so the
-                                // container tag remains queryable while descendants are cleared.
-                                .shellBottomBarTranslation(bottomBarState)
-                                .testTag(ShellTestTags.NAV_BAR)
-                                .shellBottomBarSemantics(bottomBarState)
-                                .onSizeChanged {
-                                    val measured = with(density) { it.height.toDp() }
-                                    if (tabInsetsState.bottomInset != measured) {
-                                        tabInsetsState.bottomInset = measured
-                                    }
-                                },
-                        ) {
-                            ShellTab.entries.forEach { tab ->
-                                val selected = tab.route == chromeTab?.route
-                                NavigationBarItem(
-                                    modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                                    selected = selected,
-                                    // Guard against clicks during secondary transitions or while the
-                                    // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
-                                    onClick = {
-                                        val canClick = chromeInteractive &&
-                                            !bottomBarState.isHidden &&
-                                            !bottomBarState.isHiddenForSemantics &&
-                                            !selected
-                                        if (canClick) navigateToTab(tab.route)
-                                    },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) {
-                                                tab.selectedIcon
-                                            } else {
-                                                tab.unselectedIcon
-                                            },
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    label = { Text(text = stringResource(tab.labelRes)) },
-                                )
                             }
+                            .drawWithContent {
+                                if (tabInsetsState.isTopBarSettledCollapsed()) {
+                                    return@drawWithContent
+                                }
+                                val collapsedPx = tabInsetsState.collapsedTopPx(this).toFloat()
+                                    .coerceIn(0f, size.height)
+                                val liveTopPx = tabInsetsState.currentTopPx(this).toFloat()
+                                    .coerceIn(collapsedPx, size.height)
+                                val liveOffsetPx = liveTopPx - size.height
+                                if (liveOffsetPx == 0f) {
+                                    drawContent()
+                                } else {
+                                    clipRect(
+                                        left = 0f,
+                                        top = collapsedPx,
+                                        right = size.width,
+                                        bottom = liveTopPx,
+                                    ) {
+                                        translate(top = liveOffsetPx) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                                }
+                            },
+                        primaryAction = if (chromeTab?.route == ManaRoutes.HOME) {
+                            {
+                                IconButton(
+                                    modifier = Modifier.semantics {
+                                        if (tabInsetsState.isTopBarSettledCollapsed()) {
+                                            hideFromAccessibility()
+                                        }
+                                    },
+                                    onClick = {
+                                        if (
+                                            chromeInteractive &&
+                                            tabInsetsState.isTopBarSearchClickable(density)
+                                        ) {
+                                            navController.navigate(ManaRoutes.searchRoute())
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = ShellIcons.Search,
+                                        contentDescription = stringResource(
+                                            R.string.action_search
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        // Keep scrollBehavior driving nestedScrollConnection while passing null to
+                        // Material3 TopAppBar so it never remeasures or runs targetColor checks on
+                        // scroll frames.
+                        scrollBehavior = null,
+                        onSizeChanged = { size ->
+                            if (scrollBehavior.state.heightOffset == 0f) {
+                                val measured = with(density) { size.height.toDp() }
+                                if (tabInsetsState.topInset != measured) {
+                                    tabInsetsState.topInset = measured
+                                }
+                                val collapsedPx = tabInsetsState.collapsedTopPx(density)
+                                val limit = -(size.height - collapsedPx).coerceAtLeast(0).toFloat()
+                                if (scrollBehavior.state.heightOffsetLimit != limit) {
+                                    scrollBehavior.state.heightOffsetLimit = limit
+                                }
+                            }
+                        },
+                    )
+                }
+                if (shellChrome && !isWide) {
+                    NavigationBar(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
+                            // translationY; keep clearAndSetSemantics after testTag so the
+                            // container tag remains queryable while descendants are cleared.
+                            .shellBottomBarTranslation(bottomBarState)
+                            .testTag(ShellTestTags.NAV_BAR)
+                            .shellBottomBarSemantics(bottomBarState)
+                            .onSizeChanged {
+                                val measured = with(density) { it.height.toDp() }
+                                if (tabInsetsState.bottomInset != measured) {
+                                    tabInsetsState.bottomInset = measured
+                                }
+                            },
+                    ) {
+                        ShellTab.entries.forEach { tab ->
+                            val selected = tab.route == chromeTab?.route
+                            NavigationBarItem(
+                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                                selected = selected,
+                                // Guard against clicks during secondary transitions or while the
+                                // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
+                                onClick = {
+                                    val canClick = chromeInteractive &&
+                                        !bottomBarState.isHidden &&
+                                        !bottomBarState.isHiddenForSemantics &&
+                                        !selected
+                                    if (canClick) navigateToTab(tab.route)
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) {
+                                            tab.selectedIcon
+                                        } else {
+                                            tab.unselectedIcon
+                                        },
+                                        contentDescription = null,
+                                    )
+                                },
+                                label = { Text(text = stringResource(tab.labelRes)) },
+                            )
                         }
                     }
-                },
-            ) {
-                // 页面栈已移到 Scaffold 之外（见下方 Box），内容槽不再承载任何页面。
+                }
             }
 
             if (shellChrome && isWide) {
@@ -726,6 +901,8 @@ fun MainScaffold(
                     LocalTabViewModelStoreOwner provides tabViewModelOwner,
                     LocalTabCurrentRoute provides currentRoute,
                     LocalShellTabInsets provides tabInsetsState,
+                    LocalReducedMotion provides reducedMotion,
+                    LocalManaImageLoader provides manaImageLoader,
                     LocalShellBottomBarController provides if (!isWide) bottomBarState else null,
                     // 页面栈已经移出 Scaffold 的 content 槽（见上），不再继承 Scaffold 的
                     // LocalContentColor；这里补回与 Scaffold containerColor 对应的前景色

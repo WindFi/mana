@@ -1,8 +1,15 @@
 package me.sunzheng.mana.ui
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsModifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import me.sunzheng.mana.ui.components.manaImageSemantics
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -501,5 +508,320 @@ class ShellChromeCompositionTest {
         state.isWide = true
         hideProgress = 0.5f
         assertEquals(0.dp, state.calculateBottomPadding())
+    }
+
+    @Test
+    fun shellTabInsetsStateDerivesBottomPxOverlapAndExtraDpAcrossProgressAndModes() {
+        var hideProgress = 0f
+        val density = Density(density = 2f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            bottomInset = 0.dp,
+            expandedBottomInset = 104.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgressProvider = { hideProgress },
+        )
+        val initialRef = state
+
+        // Narrow fallback (shown = 104dp = 208px, navBar = 24dp = 48px, extra = 80dp = 160px).
+        assertEquals(48, state.collapsedBottomPx(density))
+        assertEquals(208, state.shownBottomPx(density))
+        assertEquals(208, state.currentBottomPx(density))
+        assertEquals(160, state.bottomBarOverlapPx(density))
+        assertEquals(80.dp, state.shownBottomBarExtraDp())
+
+        // Measured bottomInset overrides fallback without changing identity.
+        state.bottomInset = 100.dp
+        assertSame(initialRef, state)
+        assertEquals(200, state.shownBottomPx(density))
+        assertEquals(200, state.currentBottomPx(density))
+        assertEquals(152, state.bottomBarOverlapPx(density))
+        assertEquals(76.dp, state.shownBottomBarExtraDp())
+
+        // Half hidden: currentBottomPx = 124px, overlap = 76px; shownBottomBarExtraDp stays constant.
+        hideProgress = 0.5f
+        assertSame(initialRef, state)
+        assertEquals(124, state.currentBottomPx(density))
+        assertEquals(76, state.bottomBarOverlapPx(density))
+        assertEquals(76.dp, state.shownBottomBarExtraDp())
+
+        // Fully hidden and out-of-range progress clamp cleanly.
+        hideProgress = 1f
+        assertEquals(48, state.currentBottomPx(density))
+        assertEquals(0, state.bottomBarOverlapPx(density))
+        assertEquals(76.dp, state.shownBottomBarExtraDp())
+
+        hideProgress = 1.5f
+        assertEquals(48, state.currentBottomPx(density))
+        assertEquals(0, state.bottomBarOverlapPx(density))
+
+        hideProgress = -0.5f
+        assertEquals(200, state.currentBottomPx(density))
+        assertEquals(152, state.bottomBarOverlapPx(density))
+
+        // Zero navBarInset collapses cleanly to 0px.
+        state.navBarInset = 0.dp
+        hideProgress = 1f
+        assertEquals(0, state.collapsedBottomPx(density))
+        assertEquals(0, state.currentBottomPx(density))
+        assertEquals(0, state.bottomBarOverlapPx(density))
+        assertEquals(100.dp, state.shownBottomBarExtraDp())
+
+        // Bottom inset smaller than navBarInset clamps cleanly to collapsedBottomPx / 0.dp extra.
+        state.navBarInset = 32.dp
+        state.bottomInset = 16.dp
+        hideProgress = 0f
+        assertEquals(64, state.collapsedBottomPx(density))
+        assertEquals(64, state.shownBottomPx(density))
+        assertEquals(64, state.currentBottomPx(density))
+        assertEquals(0, state.bottomBarOverlapPx(density))
+        assertEquals(0.dp, state.shownBottomBarExtraDp())
+
+        // Wide mode drops all bottom measurements and extra padding.
+        state.isWide = true
+        state.bottomInset = 104.dp
+        hideProgress = 0.3f
+        assertEquals(0, state.collapsedBottomPx(density))
+        assertEquals(0, state.shownBottomPx(density))
+        assertEquals(0, state.currentBottomPx(density))
+        assertEquals(0, state.bottomBarOverlapPx(density))
+        assertEquals(0.dp, state.shownBottomBarExtraDp())
+    }
+
+    @Test
+    fun shellTabInsetsStateDiscreteBottomPxSwitchesOnlyOnSettledShown() {
+        var hideProgress = 0f
+        var settledShown = true
+        val density = Density(density = 2f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            bottomInset = 104.dp,
+            expandedBottomInset = 104.dp,
+            navBarInset = 24.dp,
+            bottomBarHideProgressProvider = { hideProgress },
+            bottomBarSettledShownProvider = { settledShown },
+        )
+
+        // Settled shown reserves full bottom bar height (208px) for click pass-through.
+        assertTrue(state.isBottomBarSettledShown())
+        assertEquals(208, state.discreteBottomPx(density))
+        assertEquals(208, state.currentBottomPx(density))
+
+        // Start hiding (progress still 0f): discrete inset drops once to collapsedBottomPx (48px),
+        // while currentBottomPx stays at 208px so draw-phase clipping stays seamless.
+        settledShown = false
+        assertFalse(state.isBottomBarSettledShown())
+        assertEquals(48, state.discreteBottomPx(density))
+        assertEquals(208, state.currentBottomPx(density))
+
+        // Mid-animation hide/reveal keeps discrete inset constant at 48px.
+        hideProgress = 0.5f
+        assertEquals(48, state.discreteBottomPx(density))
+        assertEquals(128, state.currentBottomPx(density))
+        hideProgress = 1f
+        assertEquals(48, state.discreteBottomPx(density))
+        assertEquals(48, state.currentBottomPx(density))
+        hideProgress = 0.06f
+        assertEquals(48, state.discreteBottomPx(density))
+
+        // Settled back at shown restores 208px once.
+        hideProgress = 0.04f
+        settledShown = true
+        assertTrue(state.isBottomBarSettledShown())
+        assertEquals(208, state.discreteBottomPx(density))
+
+        // Wide layout always reports settled shown with 0px bottom reservation.
+        state.isWide = true
+        settledShown = false
+        assertTrue(state.isBottomBarSettledShown())
+        assertEquals(0, state.discreteBottomPx(density))
+    }
+
+    @Test
+    fun shellTabInsetsStateDefaultSettledShownFollowsThresholdBoundary() {
+        var hideProgress = 0f
+        val density = Density(density = 2f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            bottomInset = 100.dp,
+            expandedBottomInset = 100.dp,
+            navBarInset = 20.dp,
+            bottomBarHideProgressProvider = { hideProgress },
+        )
+
+        assertTrue(state.isBottomBarSettledShown())
+        assertEquals(200, state.discreteBottomPx(density))
+
+        hideProgress = 0.05f
+        assertTrue(state.isBottomBarSettledShown())
+        assertEquals(200, state.discreteBottomPx(density))
+
+        hideProgress = 0.051f
+        assertFalse(state.isBottomBarSettledShown())
+        assertEquals(40, state.discreteBottomPx(density))
+
+        state.navBarInset = 0.dp
+        assertEquals(0, state.discreteBottomPx(density))
+    }
+
+    @Test
+    fun shellTabInsetsStateIsTopBarSettledCollapsedFollowsLimitAndEpsilon() {
+        val offsetPx = mutableFloatStateOf(0f)
+        val limitPx = mutableFloatStateOf(0f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            collapsedTopInset = 24.dp,
+            expandedTopInset = 88.dp,
+            topHeightOffsetPxProvider = { offsetPx.floatValue },
+            topHeightOffsetLimitPxProvider = { limitPx.floatValue },
+        )
+
+        // Zero or uninitialized limit never reports collapsed.
+        assertFalse(state.isTopBarSettledCollapsed())
+        offsetPx.floatValue = -10f
+        assertFalse(state.isTopBarSettledCollapsed())
+
+        // Expanded and mid-collapse remain false.
+        limitPx.floatValue = -160f
+        offsetPx.floatValue = 0f
+        assertFalse(state.isTopBarSettledCollapsed())
+        offsetPx.floatValue = -80f
+        assertFalse(state.isTopBarSettledCollapsed())
+        offsetPx.floatValue = -159.4f
+        assertFalse(state.isTopBarSettledCollapsed())
+
+        // Exact epsilon boundary and beyond report settled collapsed.
+        offsetPx.floatValue = -159.5f
+        assertTrue(state.isTopBarSettledCollapsed())
+        offsetPx.floatValue = -160f
+        assertTrue(state.isTopBarSettledCollapsed())
+        offsetPx.floatValue = -200f
+        assertTrue(state.isTopBarSettledCollapsed())
+
+        // Starting to expand immediately exits settled collapsed.
+        offsetPx.floatValue = -159f
+        assertFalse(state.isTopBarSettledCollapsed())
+
+        // Swapping provider lambdas updates the derived state cleanly.
+        val replacementOffset = mutableFloatStateOf(-128f)
+        val replacementLimit = mutableFloatStateOf(-128f)
+        state.topHeightOffsetPx = { replacementOffset.floatValue }
+        state.topHeightOffsetLimitPx = { replacementLimit.floatValue }
+        assertTrue(state.isTopBarSettledCollapsed())
+        replacementOffset.floatValue = -120f
+        assertFalse(state.isTopBarSettledCollapsed())
+    }
+
+    @Test
+    fun manaImageSemanticsAttachesRoleAndDescriptionOnlyWhenNonNull() {
+        assertSame(Modifier, Modifier.manaImageSemantics(null))
+
+        val described = Modifier.manaImageSemantics("Cover art")
+        val semanticsModifier = described.foldIn<SemanticsModifier?>(null) { acc, element ->
+            acc ?: (element as? SemanticsModifier)
+        }
+        val config = requireNotNull(semanticsModifier).semanticsConfiguration
+        assertEquals(listOf("Cover art"), config.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(Role.Image, config.getOrNull(SemanticsProperties.Role))
+    }
+
+    @Test
+    fun computeTabPageLayoutMetricsReservesBottomBarWithoutCenterShift() {
+        // Pixel 6 Pro 1440x3120 reference dimensions: status bar 127px, nav bar 84px, bottom bar 364px.
+        val shown = computeTabPageLayoutMetrics(
+            maxHeightPx = 3120,
+            minHeightPx = 0,
+            collapsedTopPx = 127,
+            collapsedBottomPx = 84,
+            discreteBottomPx = 364,
+        )
+        assertEquals(2909, shown.contentHeightPx)
+        assertEquals(2756, shown.visibleHeightPx)
+        assertEquals(127, shown.placeTopPx)
+        assertEquals(0, shown.apparentCenterOffsetPx)
+
+        val hidden = computeTabPageLayoutMetrics(
+            maxHeightPx = 3120,
+            minHeightPx = 0,
+            collapsedTopPx = 127,
+            collapsedBottomPx = 84,
+            discreteBottomPx = 84,
+        )
+        assertEquals(2909, hidden.contentHeightPx)
+        assertEquals(3036, hidden.visibleHeightPx)
+        assertEquals(127, hidden.placeTopPx)
+        assertEquals(0, hidden.apparentCenterOffsetPx)
+
+        // Wide screen (landscape): zero bottom inset leaves full height visible.
+        val wide = computeTabPageLayoutMetrics(
+            maxHeightPx = 1440,
+            minHeightPx = 0,
+            collapsedTopPx = 127,
+            collapsedBottomPx = 0,
+            discreteBottomPx = 0,
+        )
+        assertEquals(1313, wide.contentHeightPx)
+        assertEquals(1440, wide.visibleHeightPx)
+        assertEquals(127, wide.placeTopPx)
+        assertEquals(0, wide.apparentCenterOffsetPx)
+    }
+
+    @Test
+    fun computeTabPageLayoutMetricsDetectsTightMinHeightRegressionAndClampsBounds() {
+        // Passing minHeight == maxHeight (e.g., fillMaxSize before .layout) reproduces the
+        // 182px downward shift that occluded the bottom bar icons on Pixel 6 Pro.
+        val tight = computeTabPageLayoutMetrics(
+            maxHeightPx = 3120,
+            minHeightPx = 3120,
+            collapsedTopPx = 127,
+            collapsedBottomPx = 84,
+            discreteBottomPx = 364,
+        )
+        assertEquals(3120, tight.visibleHeightPx)
+        assertEquals(182, tight.apparentCenterOffsetPx)
+
+        // Clamps safely when insets exceed available height or height is unbounded.
+        val clamped = computeTabPageLayoutMetrics(
+            maxHeightPx = 100,
+            minHeightPx = 0,
+            collapsedTopPx = 80,
+            collapsedBottomPx = 50,
+            discreteBottomPx = 140,
+        )
+        assertEquals(0, clamped.contentHeightPx)
+        assertEquals(0, clamped.visibleHeightPx)
+        assertEquals(80, clamped.placeTopPx)
+
+        val unbounded = computeTabPageLayoutMetrics(
+            maxHeightPx = -1,
+            minHeightPx = 0,
+            collapsedTopPx = 64,
+            collapsedBottomPx = 24,
+            discreteBottomPx = 100,
+        )
+        assertEquals(0, unbounded.contentHeightPx)
+        assertEquals(0, unbounded.visibleHeightPx)
+        assertEquals(64, unbounded.placeTopPx)
+        assertEquals(0, unbounded.apparentCenterOffsetPx)
+    }
+
+    @Test
+    fun isTopBarSearchClickableRequiresHalfVisibleBarHeight() {
+        val offsetPx = mutableFloatStateOf(0f)
+        val state = ShellTabInsetsState(
+            isWide = false,
+            collapsedTopInset = 32.dp,
+            expandedTopInset = 96.dp,
+            topHeightOffsetPxProvider = { offsetPx.floatValue },
+        )
+        val density = Density(density = 2f) // collapsed=64px, expanded=192px, range=128px, half=128px.
+
+        assertTrue(state.isTopBarSearchClickable(density))
+        offsetPx.floatValue = -64f
+        assertTrue(state.isTopBarSearchClickable(density))
+        offsetPx.floatValue = -65f
+        assertFalse(state.isTopBarSearchClickable(density))
+        offsetPx.floatValue = -128f
+        assertFalse(state.isTopBarSearchClickable(density))
     }
 }

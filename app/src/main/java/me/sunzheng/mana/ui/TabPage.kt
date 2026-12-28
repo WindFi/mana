@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -17,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -59,7 +62,7 @@ internal fun TabPage(
             override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
                 tabInsets.calculateRightPadding(layoutDirection)
             override fun calculateTopPadding(): Dp = 0.dp
-            override fun calculateBottomPadding(): Dp = tabInsets.calculateBottomPadding()
+            override fun calculateBottomPadding(): Dp = 0.dp
         }
     }
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -93,49 +96,98 @@ internal fun TabPage(
         // 页面底色只铺内容区：两条「有栏时」的内边距保持透明，露出画在 NavHost 之下的壳层
         // 真实顶栏 / 底栏（`MainScaffold` 把页面栈整层提到壳层栏之上）。这里不再自绘栏「替身」：
         // 壳层栏在整段转场里都留在页面栈之下，来源页顶部不会出现没有品牌色的空带。
-        // Keep start/bottom bounds constant and clip overflow below the bottom bar.
-        // Measure content with a constant height (maxHeight - collapsedTopPx), place it at
-        // live currentTopPx in the placement phase, and clip/fill background in the draw phase so
-        // [0, currentTopPx) stays transparent for Layer (1) ManaBrandTopAppBar without triggering
-        // Lookahead/Main remeasurement or viewport-growth subcomposition during scroll.
+        // Keep start constant via outerInsets and fix both top/bottom paddings at 0.dp so
+        // scrolling chrome animations never alter child constraints.
+        // Modifier order is critical: .padding(outerInsets).clipToBounds().drawWithContent.layout
+        // ensures .layout only depends on constant collapsedTopPx/collapsedBottomPx and the
+        // discrete isBottomBarSettledShown() state (reserving shownBottomPx when settled shown so
+        // clicks pass through to Layer (1) NavigationBar, and staying fixed at collapsedBottomPx
+        // throughout hide/show animations). Keep top translation settled in graphicsLayer (0f vs
+        // expandedTopPx - collapsedTopPx) and animate mid-transition deltas in drawWithContent to
+        // avoid per-frame onCoordinatorRectChanged and requestOnPositionedCallback across the tab
+        // subtree. Live bottom clipping runs inside the outer drawWithContent at 120fps with zero
+        // layout invalidation.
+        // Modifier order is critical: use .fillMaxWidth() (NOT .fillMaxSize()) before .layout so
+        // incoming constraints keep minHeight = 0. If minHeight == maxHeight, Compose clamps the
+        // returned visibleHeight back up and applies apparentToRealOffset.y =
+        // (maxHeight - visibleHeight) / 2, shifting the entire tab page downward and occluding the
+        // top half of Layer (1) NavigationBar.
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(outerInsets)
                 .clipToBounds()
                 .drawWithContent {
                     val topPx = tabInsets.currentTopPx(this).toFloat()
                         .coerceIn(0f, size.height)
+                    val bottomDeltaPx = (
+                        tabInsets.currentBottomPx(this) - tabInsets.discreteBottomPx(this)
+                        ).coerceAtLeast(0).toFloat()
+                    val bottomClipPx = (size.height - bottomDeltaPx)
+                        .coerceIn(topPx, size.height)
                     clipRect(
                         left = 0f,
                         top = topPx,
                         right = size.width,
-                        bottom = size.height,
+                        bottom = bottomClipPx,
                     ) {
                         drawRect(color = backgroundColor)
                         this@drawWithContent.drawContent()
+                    }
+                }
+                .layout { measurable, constraints ->
+                    val measureDensity = this
+                    val metrics = computeTabPageLayoutMetrics(
+                        maxHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight else -1,
+                        minHeightPx = constraints.minHeight,
+                        collapsedTopPx = tabInsets.collapsedTopPx(measureDensity),
+                        collapsedBottomPx = tabInsets.collapsedBottomPx(measureDensity),
+                        discreteBottomPx = tabInsets.discreteBottomPx(measureDensity),
+                    )
+                    val childConstraints = if (constraints.hasBoundedHeight) {
+                        constraints.copy(
+                            minHeight = metrics.contentHeightPx,
+                            maxHeight = metrics.contentHeightPx,
+                        )
+                    } else {
+                        constraints
+                    }
+                    val placeable = measurable.measure(childConstraints)
+                    val visibleHeight = if (constraints.hasBoundedHeight) {
+                        metrics.visibleHeightPx
+                    } else {
+                        placeable.height
+                    }
+                    layout(constraints.maxWidth, visibleHeight) {
+                        placeable.place(0, metrics.placeTopPx)
                     }
                 },
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layout { measurable, constraints ->
-                        val measureDensity = this
-                        val collapsedTopPx = tabInsets.collapsedTopPx(measureDensity)
-                        val childConstraints = if (constraints.hasBoundedHeight) {
-                            val contentHeight = (constraints.maxHeight - collapsedTopPx)
-                                .coerceAtLeast(0)
-                            constraints.copy(
-                                minHeight = contentHeight,
-                                maxHeight = contentHeight,
-                            )
+                    .graphicsLayer {
+                        translationY = if (tabInsets.isTopBarSettledCollapsed()) {
+                            0f
                         } else {
-                            constraints
+                            (tabInsets.expandedTopPx(this) - tabInsets.collapsedTopPx(this))
+                                .toFloat()
                         }
-                        val placeable = measurable.measure(childConstraints)
-                        layout(constraints.maxWidth, constraints.maxHeight) {
-                            placeable.place(0, tabInsets.currentTopPx(measureDensity))
+                    }
+                    .drawWithContent {
+                        val settledOverlap = if (tabInsets.isTopBarSettledCollapsed()) {
+                            0f
+                        } else {
+                            (tabInsets.expandedTopPx(this) - tabInsets.collapsedTopPx(this))
+                                .toFloat()
+                        }
+                        val delta = tabInsets.topExpandOverlapPx(this).toFloat() - settledOverlap
+                        if (delta == 0f) {
+                            drawContent()
+                        } else {
+                            translate(top = delta) {
+                                this@drawWithContent.drawContent()
+                            }
                         }
                     },
             ) {
@@ -149,6 +201,47 @@ internal fun TabPage(
             }
         }
     }
+}
+
+internal data class TabPageLayoutMetrics(
+    val contentHeightPx: Int,
+    val visibleHeightPx: Int,
+    val placeTopPx: Int,
+    val apparentCenterOffsetPx: Int,
+)
+
+/**
+ * Computes constant inner content height and discrete outer visible height for [TabPage].
+ *
+ * Callers must pass loose `minHeightPx = 0` (via `fillMaxWidth()`, not `fillMaxSize()`) so
+ * [visibleHeightPx] is never clamped back up and [apparentCenterOffsetPx] stays `0`.
+ */
+internal fun computeTabPageLayoutMetrics(
+    maxHeightPx: Int,
+    minHeightPx: Int,
+    collapsedTopPx: Int,
+    collapsedBottomPx: Int,
+    discreteBottomPx: Int,
+): TabPageLayoutMetrics {
+    if (maxHeightPx < 0) {
+        return TabPageLayoutMetrics(
+            contentHeightPx = 0,
+            visibleHeightPx = 0,
+            placeTopPx = collapsedTopPx,
+            apparentCenterOffsetPx = 0,
+        )
+    }
+    val contentHeightPx = (maxHeightPx - collapsedTopPx - collapsedBottomPx).coerceAtLeast(0)
+    val rawVisibleHeightPx = (maxHeightPx - discreteBottomPx).coerceIn(0, maxHeightPx)
+    val safeMinHeightPx = minHeightPx.coerceIn(0, maxHeightPx)
+    val apparentCenterOffsetPx = ((safeMinHeightPx - rawVisibleHeightPx) / 2).coerceAtLeast(0)
+    val visibleHeightPx = rawVisibleHeightPx.coerceIn(safeMinHeightPx, maxHeightPx)
+    return TabPageLayoutMetrics(
+        contentHeightPx = contentHeightPx,
+        visibleHeightPx = visibleHeightPx,
+        placeTopPx = collapsedTopPx,
+        apparentCenterOffsetPx = apparentCenterOffsetPx,
+    )
 }
 
 /** 在 Context 包装链里找到宿主 Activity；只在 MainScaffold 初始化时调用一次。 */
