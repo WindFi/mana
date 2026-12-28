@@ -1,13 +1,14 @@
 package me.sunzheng.mana.ui.onair
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -22,10 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -56,7 +57,7 @@ object OnAirTestTags {
  * - 收藏态角标：每次回到前台从本地库同步一次（从详情页返回即可见）；
  * - 空 / 错误 / 加载三态沿用 `ManaStateViews`，空态文案与基线一致。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun OnAirScreen(
     type: Int,
@@ -66,12 +67,13 @@ fun OnAirScreen(
 ) {
     val stateFlow = remember(viewModel, type) { viewModel.onAirState(type) }
     val state by stateFlow.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
+    val cacheWindow = remember { LazyLayoutCacheWindow(ahead = 360.dp, behind = 480.dp) }
+    val listState = rememberLazyListState(cacheWindow = cacheWindow)
     val bottomBarController = LocalShellBottomBarController.current
     val context = LocalContext.current
     val resources = LocalResources.current
     val host = remember(context) { readConfiguredHost(context) }
-    val weeks = remember(resources) { resources.getStringArray(R.array.weeks) }
+    val weeks = remember(resources) { resources.getStringArray(R.array.weeks).toList() }
     val visibleRows = remember(state.rows, state.visibleCount) { state.visibleRows }
     val tabInsets = LocalShellTabInsets.current
 
@@ -152,7 +154,10 @@ fun OnAirScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag(OnAirTestTags.list(type)),
-                    contentPadding = PaddingValues(vertical = 4.dp),
+                    contentPadding = PaddingValues(
+                        top = 4.dp,
+                        bottom = 4.dp + tabInsets.shownBottomBarExtraDp(),
+                    ),
                 ) {
                     items(
                         items = visibleRows,
@@ -168,7 +173,6 @@ fun OnAirScreen(
                             host = host,
                             weeks = weeks,
                             modifier = Modifier
-                                .animateItem()
                                 .testTag(OnAirTestTags.item(row.bangumi.id.toString())),
                             onClick = onItemClick,
                         )
@@ -187,12 +191,20 @@ fun OnAirScreen(
             }
         }
         // TC-030：显式使用 inverse 配色，保证提示文字与底色对比清晰、可读。
-        // Keep Snackbar flush above the bottom bar while TabPage shifts downward with an expanded top bar.
+        // Keep Snackbar flush above the bottom bar across top bar and bottom bar animations.
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .offset { IntOffset(0, -tabInsets.topExpandOverlapPx(this)) },
+                .graphicsLayer {
+                    translationY = if (snackbarHostState.currentSnackbarData == null) {
+                        0f
+                    } else {
+                        -(
+                            tabInsets.topExpandOverlapPx(this) + tabInsets.bottomBarOverlapPx(this)
+                            ).toFloat()
+                    }
+                },
         ) { data ->
             Snackbar(
                 snackbarData = data,

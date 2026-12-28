@@ -8,6 +8,7 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 
@@ -89,10 +90,19 @@ private fun readGlobalFloatSetting(
 }.getOrDefault(defaultValue)
 
 /**
+ * Optional hoisted reduced-motion flag provided by the app shell so scrolling items avoid
+ * querying Settings.Global on every newly composed node. Falls back to [isReducedMotionEnabled]
+ * when null (e.g. previews and isolated tests).
+ */
+val LocalReducedMotion = staticCompositionLocalOf<Boolean?> { null }
+
+/**
  * Remembers the reduced-motion flag for the current Compose context.
  */
 @Composable
 fun rememberReducedMotion(): Boolean {
+    val localReducedMotion = LocalReducedMotion.current
+    if (localReducedMotion != null) return localReducedMotion
     val view = LocalView.current
     val context = LocalContext.current
     return remember(context, view.isInEditMode) {

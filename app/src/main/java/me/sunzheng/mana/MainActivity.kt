@@ -9,8 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,8 +47,8 @@ import javax.inject.Inject
 /**
  * 唯一 Compose 宿主（架构 4.1 拓扑）。
  *
- * 组装顺序固定为：`ManaTheme` → `SharedTransitionLayout` → `MainScaffold` → `ManaNavHost`。
- * 三栏 / 统一顶栏 / 回退栈保存恢复都在 [MainScaffold] 内，本 Activity 只负责主题、共享元素作用域、
+ * Assembly order: `ManaTheme` -> `MainScaffold` -> `ManaNavHost` (overlay cover flight in `ManaNavHost`).
+ * 三栏 / 统一顶栏 / 回退栈保存恢复都在 [MainScaffold] 内，本 Activity 只负责主题、
  * **会话判定**与启动路由的落点。
  *
  * T6 起本 Activity 接管 LAUNCHER：冷启动没有转发来的路由时，用 [AccountViewModel.checkIsLogin]
@@ -102,7 +100,6 @@ class MainActivity @Inject constructor() : ComponentActivity() {
         fun themeModeController(): ThemeModeController
     }
 
-    @OptIn(ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         // FIX-8: Read ThemeMode via Hilt EntryPoint before super.onCreate()/installSplashScreen()
         // because field injection has not run yet.
@@ -178,28 +175,26 @@ class MainActivity @Inject constructor() : ComponentActivity() {
                                 .background(MaterialTheme.colorScheme.background)
                         )
                     } else {
-                        // 共享元素作用域必须在 Composition 内、NavHost 之上；T4 把 AnimatedContentScope 透传给列表项。
-                        SharedTransitionLayout {
-                            val controller = rememberNavController()
-                            SideEffect { navController = controller }
-                            val currentBackStackEntry by controller.currentBackStackEntryAsState()
-                            val currentDestinationRoute = currentBackStackEntry?.destination?.route
-                            val targetRoute = pendingTargetRoute
-                            LaunchedEffect(targetRoute, currentDestinationRoute) {
-                                if (targetRoute != null &&
-                                    shouldConsumePendingTargetRoute(targetRoute, currentDestinationRoute)
-                                ) {
-                                    controller.navigate(targetRoute) {
-                                        launchSingleTop = true
-                                    }
-                                    pendingTargetRoute = null
+                        // Cover flight runs via BangumiCoverFlightOverlay in ManaNavHost with zero LookaheadScope.
+                        val controller = rememberNavController()
+                        SideEffect { navController = controller }
+                        val currentBackStackEntry by controller.currentBackStackEntryAsState()
+                        val currentDestinationRoute = currentBackStackEntry?.destination?.route
+                        val targetRoute = pendingTargetRoute
+                        LaunchedEffect(targetRoute, currentDestinationRoute) {
+                            if (targetRoute != null &&
+                                shouldConsumePendingTargetRoute(targetRoute, currentDestinationRoute)
+                            ) {
+                                controller.navigate(targetRoute) {
+                                    launchSingleTop = true
                                 }
+                                pendingTargetRoute = null
                             }
-                            MainScaffold(
-                                navController = controller,
-                                startRoute = route,
-                            )
                         }
+                        MainScaffold(
+                            navController = controller,
+                            startRoute = route,
+                        )
                     }
                     if (splashOverlayActive) {
                         SplashLogoMotion(
