@@ -65,6 +65,8 @@ class ShellBottomBarMotionTest {
             assertTrue(state.isHidden)
             assertEquals(1f, state.hideProgress, 0.001f)
             assertTrue(state.isHiddenForSemantics)
+            assertFalse(state.isSettledShown)
+            assertTrue(state.isSettledHidden)
         } finally {
             scope.cancel()
         }
@@ -121,6 +123,8 @@ class ShellBottomBarMotionTest {
             assertFalse(state.isHidden)
             assertEquals(0f, state.hideProgress, 0.001f)
             assertFalse(state.isHiddenForSemantics)
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isSettledHidden)
         } finally {
             scope.cancel()
         }
@@ -255,12 +259,114 @@ class ShellBottomBarMotionTest {
             reducedMotion = false,
         )
         try {
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isSettledHidden)
+
             state.hide()
             assertTrue(state.isHidden)
+            assertFalse(state.isSettledShown)
+            assertTrue(state.isSettledHidden)
+            assertTrue(state.isHiddenForSemantics)
             assertEquals(1f, state.hideProgress, 0.001f)
 
             state.show()
             assertFalse(state.isHidden)
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isSettledHidden)
+            assertFalse(state.isHiddenForSemantics)
+            assertEquals(0f, state.hideProgress, 0.001f)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun discreteStatesFlipOnlyAtThresholdBoundariesDuringAnimation() = runBlocking {
+        val clock = SteppableFrameClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + clock)
+        val state = ShellBottomBarMotionState(
+            hideThresholdPx = 24f,
+            showThresholdPx = 8f,
+            scope = scope,
+            reducedMotion = false,
+        )
+        try {
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isHiddenForSemantics)
+            assertFalse(state.isSettledHidden)
+
+            state.hide()
+            // Start of hide: isHidden flips immediately to block clicks, while isSettledShown
+            // defers flipping to animation frames so fling frames avoid synchronous TabPage
+            // layout invalidation.
+            assertTrue(state.isHidden)
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isHiddenForSemantics)
+            assertFalse(state.isSettledHidden)
+
+            var sawMidBeforeSemantics = false
+            var sawMidAfterSemanticsBeforeSettled = false
+            repeat(40) {
+                clock.step()
+                val p = state.hideProgress
+                if (p in 0.01f..BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD) {
+                    assertFalse("progress=$p must keep semantics visible", state.isHiddenForSemantics)
+                    assertFalse("progress=$p must not settle hidden", state.isSettledHidden)
+                    sawMidBeforeSemantics = true
+                } else if (
+                    p > BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD &&
+                    p < 1f - BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
+                ) {
+                    assertTrue("progress=$p must clear semantics", state.isHiddenForSemantics)
+                    assertFalse("progress=$p must not settle hidden yet", state.isSettledHidden)
+                    sawMidAfterSemanticsBeforeSettled = true
+                } else if (p >= 1f - BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD) {
+                    assertTrue("progress=$p must clear semantics", state.isHiddenForSemantics)
+                    assertTrue("progress=$p must settle hidden", state.isSettledHidden)
+                }
+            }
+            assertTrue("Expected frames before semantics threshold", sawMidBeforeSemantics)
+            assertTrue(
+                "Expected frames between semantics and settled-hidden thresholds",
+                sawMidAfterSemanticsBeforeSettled,
+            )
+            assertTrue(state.isSettledHidden)
+            assertEquals(1f, state.hideProgress, 0.001f)
+
+            // Start of show: isSettledHidden flips false immediately even before first frame.
+            state.show()
+            assertFalse(state.isHidden)
+            assertFalse(state.isSettledHidden)
+            assertFalse(state.isSettledShown)
+
+            repeat(80) {
+                clock.step()
+                val p = state.hideProgress
+                assertFalse("show must never report settled hidden (p=$p)", state.isSettledHidden)
+                assertEquals(
+                    "semantics threshold mismatch at p=$p",
+                    p > BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD,
+                    state.isHiddenForSemantics,
+                )
+                assertEquals(
+                    "settled-shown threshold mismatch at p=$p",
+                    p <= BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD,
+                    state.isSettledShown,
+                )
+            }
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isHiddenForSemantics)
+            assertFalse(state.isSettledHidden)
+            assertEquals(0f, state.hideProgress, 0.001f)
+
+            // snapToShown always resets every discrete flag immediately.
+            state.hide()
+            clock.step()
+            state.snapToShown()
+            assertFalse(state.isHidden)
+            assertTrue(state.isSettledShown)
+            assertFalse(state.isHiddenForSemantics)
+            assertFalse(state.isSettledHidden)
             assertEquals(0f, state.hideProgress, 0.001f)
         } finally {
             scope.cancel()
@@ -328,6 +434,32 @@ class ShellBottomBarMotionTest {
         override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R {
             currentNanos += FRAME_DURATION_NANOS
             return onFrame(currentNanos)
+        }
+
+        private companion object {
+            const val FRAME_DURATION_NANOS = 16_000_000L
+        }
+    }
+
+    private class SteppableFrameClock : MonotonicFrameClock {
+        private var currentNanos = 0L
+        private var pending: ((Long) -> Unit)? = null
+
+        override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                pending = { nanos ->
+                    if (cont.isActive) {
+                        cont.resumeWith(runCatching { onFrame(nanos) })
+                    }
+                }
+                cont.invokeOnCancellation { pending = null }
+            }
+
+        fun step(deltaNanos: Long = FRAME_DURATION_NANOS) {
+            currentNanos += deltaNanos
+            val callback = pending ?: return
+            pending = null
+            callback(currentNanos)
         }
 
         private companion object {

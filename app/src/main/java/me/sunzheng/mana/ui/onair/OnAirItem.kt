@@ -2,12 +2,8 @@ package me.sunzheng.mana.ui.onair
 
 import android.content.Context
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedContentScope
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,9 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -33,11 +28,13 @@ import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.home.main.OnAirRow
 import me.sunzheng.mana.ui.components.ManaImage
-import me.sunzheng.mana.ui.navigation.LocalManaAnimatedContentScope
-import me.sunzheng.mana.ui.navigation.LocalManaSharedTransitionScope
-import me.sunzheng.mana.ui.navigation.ManaRoutes
+import me.sunzheng.mana.ui.motion.CoverAnchorRole
+import me.sunzheng.mana.ui.motion.bangumiCoverAnchor
 import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager
+
+private val CoverCornerShape = RoundedCornerShape(8.dp)
+internal const val SUMMARY_PREVIEW_MAX_CHARS = 140
 
 /**
  * 首页列表项（对位 `item_onairfragment.xml`）：封面 + 标题 + 副标题 + 放送日，外加收藏态角标。
@@ -56,13 +53,15 @@ fun OnAirItem(
     jaFirst: Boolean,
     modifier: Modifier = Modifier,
     host: String? = null,
-    weeks: Array<String>? = null,
+    weeks: List<String>? = null,
     onClick: () -> Unit,
 ) {
-    val context = LocalContext.current
     val bangumi = row.bangumi
-    val resolvedHost = remember(context, host) {
-        host ?: readConfiguredHost(context)
+    val resolvedHost = if (host != null) {
+        host
+    } else {
+        val context = LocalContext.current
+        remember(context) { readConfiguredHost(context) }
     }
     val coverUrl = remember(resolvedHost, bangumi.image, bangumi.coverImage?.url) {
         (bangumi.image ?: bangumi.coverImage?.url)
@@ -73,79 +72,133 @@ fun OnAirItem(
         bangumi.coverImage?.dominantColor ?: bangumi.cover_color
     }
     val title = displayTitle(bangumi, jaFirst)
-    val airDate = remember(context, weeks, bangumi.airDate, bangumi.airWeekday) {
-        airDateText(context, bangumi.airDate, bangumi.airWeekday, weeks)
-    }
-
-    Card(
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(modifier = Modifier.padding(12.dp)) {
-            Box {
-                Box(
-                    modifier = Modifier
-                        .sharedBangumiCover(bangumi.id.toString())
-                        .clip(RoundedCornerShape(8.dp)),
-                ) {
-                    ManaImage(
-                        url = coverUrl,
-                        contentDescription = title,
-                        width = 96.dp,
-                        height = 128.dp,
-                        placeholderColor = coverPlaceholderColor,
-                    )
-                }
-                favoriteStatusLabel(row.favoriteStatus)?.let { labelRes ->
-                    Surface(
-                        modifier = Modifier.padding(4.dp),
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ) {
-                        Text(
-                            text = stringResource(labelRes),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(128.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val summary = bangumi.summary
-                if (!summary.isNullOrBlank()) {
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = airDate,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    val summary = remember(bangumi.summary) { formatSummaryPreview(bangumi.summary) }
+    val airDate = if (weeks != null) {
+        remember(weeks, bangumi.airDate, bangumi.airWeekday) {
+            formatAirDate(bangumi.airDate, bangumi.airWeekday, weeks)
+        }
+    } else {
+        val context = LocalContext.current
+        remember(context, bangumi.airDate, bangumi.airWeekday) {
+            airDateText(context, bangumi.airDate, bangumi.airWeekday)
         }
     }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(CardDefaults.shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Box {
+            ManaImage(
+                url = coverUrl,
+                // Adjacent title Text already provides the semantic label for this card.
+                contentDescription = null,
+                width = 96.dp,
+                height = 128.dp,
+                placeholderColor = coverPlaceholderColor,
+                modifier = Modifier
+                    .sharedBangumiCover(bangumi.id.toString())
+                    .clip(CoverCornerShape),
+            )
+            favoriteStatusLabel(row.favoriteStatus)?.let { labelRes ->
+                Box(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .height(128.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (summary.isNotEmpty()) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = airDate,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Normalizes whitespace/newlines and caps long summaries before text layout so StaticLayout avoids
+ * shaping hundreds of off-screen characters for a 2-line Ellipsis preview.
+ */
+internal fun formatSummaryPreview(
+    summary: String?,
+    maxChars: Int = SUMMARY_PREVIEW_MAX_CHARS,
+): String {
+    val raw = summary?.trim().orEmpty()
+    if (raw.isEmpty() || maxChars <= 0) return ""
+    val sb = StringBuilder(minOf(raw.length, maxChars + 1))
+    var pendingWhitespace = false
+    var truncated = false
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i]
+        if (ch.isWhitespace()) {
+            if (sb.isNotEmpty()) pendingWhitespace = true
+        } else {
+            if (pendingWhitespace) {
+                if (sb.length >= maxChars) {
+                    truncated = true
+                    break
+                }
+                sb.append(' ')
+                pendingWhitespace = false
+            }
+            if (sb.length >= maxChars) {
+                truncated = true
+                break
+            }
+            sb.append(ch)
+        }
+        i += 1
+    }
+    if (truncated) {
+        if (sb.isNotEmpty() && sb[sb.length - 1].isHighSurrogate()) {
+            sb.deleteCharAt(sb.length - 1)
+        }
+        sb.append('\u2026')
+    }
+    return sb.toString()
 }
 
 /**
@@ -167,6 +220,16 @@ internal fun readConfiguredHost(context: Context): String =
     context.getSharedPreferences(PreferenceManager.Global.STR_SP_NAME, Context.MODE_PRIVATE)
         .getString(PreferenceManager.Global.STR_KEY_HOST, "")
         .orEmpty()
+
+/** Lightweight air-date formatter matching non-translatable `formatter_day_airdate` ("%1$s - %2$s"). */
+internal fun formatAirDate(
+    date: String?,
+    weekday: Long,
+    weeks: List<String>,
+): String {
+    val day = if (weeks.isEmpty()) "" else weeks.getOrNull((weekday % weeks.size).toInt()).orEmpty()
+    return "${date.orEmpty()} - $day"
+}
 
 /** 放送日：`formatter_day_airdate` + `weeks` 数组（基线 `ArrarysResourceUtils.dayInWeek` 同语义）。 */
 internal fun airDateText(
@@ -192,34 +255,16 @@ internal fun favoriteStatusLabel(status: Int): Int? = when (status) {
 }
 
 /**
- * 给封面挂上共享元素（Compose `SharedTransitionLayout` 作用域内才生效）。
+ * Attaches a zero-Lookahead cover anchor node for overlay flight transitions.
  *
- * 作用域由 `ManaNavHost` 通过 CompositionLocal 下传：`SharedTransitionScope` 来自宿主
- * `SharedTransitionLayout`，`AnimatedContentScope` 是当前 `NavHost` 目的地的转场作用域。
- * 没有作用域时返回原 `Modifier`，保证组件在仪器测试 / 预览里可独立组合。
+ * When rendered outside `ManaNavHost` (isolated tests or previews without a controller/route),
+ * this returns the original `Modifier` untouched.
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
-private val CoverBoundsTransform = BoundsTransform { _, _ ->
-    tween(300, easing = FastOutSlowInEasing)
-}
-
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun Modifier.sharedBangumiCover(bangumiId: String): Modifier {
-    val sharedScope: SharedTransitionScope = LocalManaSharedTransitionScope.current ?: return this
-    val animatedScope: AnimatedContentScope = LocalManaAnimatedContentScope.current ?: return this
-    // 对齐旧版（master `18aab06`）的共享元素动效：旧版是 Activity 场景转场，
-    // 主题链继承 `android:Theme.Material` 后拿到 `windowSharedElementEnterTransition/ExitTransition =
-    // @android:transition/move`（ChangeBounds + ChangeTransform + ChangeClipBounds + ChangeImageTransform），
-    // 时长为平台默认 300ms、插值器为 FastOutSlowIn。这里用同一参数复刻，
-    // 并与 `ManaNavHost` 详情 enter 的 300ms 整页淡入同时结束——转场结束、来源页出组合时飞行刚好落位。
-    return with(sharedScope) {
-        this@sharedBangumiCover.sharedElement(
-            sharedContentState = rememberSharedContentState(
-                ManaRoutes.sharedElementCoverKey(bangumiId),
-            ),
-            animatedVisibilityScope = animatedScope,
-            boundsTransform = CoverBoundsTransform,
-        )
-    }
-}
+internal fun Modifier.sharedBangumiCover(
+    bangumiId: String,
+    role: CoverAnchorRole = CoverAnchorRole.SOURCE,
+): Modifier = bangumiCoverAnchor(
+    bangumiId = bangumiId,
+    role = role,
+)

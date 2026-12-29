@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,10 +18,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -137,7 +136,10 @@ fun FavoritesScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag(FavoritesTestTags.LIST),
-                    contentPadding = PaddingValues(vertical = 4.dp),
+                    contentPadding = PaddingValues(
+                        top = 4.dp,
+                        bottom = 4.dp + tabInsets.shownBottomBarExtraDp(),
+                    ),
                 ) {
                     items(
                         items = state.rows,
@@ -156,12 +158,21 @@ fun FavoritesScreen(
                     }
                 }
             }
-            // Keep Snackbar flush above the bottom bar while TabPage shifts downward with an expanded top bar.
+            // Keep Snackbar flush above the bottom bar across top bar and bottom bar animations.
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .offset { IntOffset(0, -tabInsets.topExpandOverlapPx(this)) },
+                    .graphicsLayer {
+                        translationY = if (snackbarHostState.currentSnackbarData == null) {
+                            0f
+                        } else {
+                            -(
+                                tabInsets.topExpandOverlapPx(this) +
+                                    tabInsets.bottomBarOverlapPx(this)
+                                ).toFloat()
+                        }
+                    },
             )
         }
     }

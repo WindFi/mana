@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -12,7 +11,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -31,6 +32,7 @@ internal const val BOTTOM_BAR_SHOW_THRESHOLD_DP = 8f
 internal const val BOTTOM_BAR_HIDE_DURATION_MS = 180
 internal const val BOTTOM_BAR_SECONDARY_EXIT_DELAY_MS = 320L
 internal const val BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD = 0.5f
+internal const val BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD = 0.05f
 
 /**
  * Minimal control surface exposed to primary tab screens to restore the bottom navigation bar.
@@ -137,9 +139,22 @@ class ShellBottomBarMotionState(
         get() = progressAnimatable.value
 
     /** True once the bar is sufficiently translated off-screen to drop semantics and clicks. */
-    internal val isHiddenForSemantics: Boolean by derivedStateOf {
-        progressAnimatable.value > BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD
-    }
+    internal var isHiddenForSemantics: Boolean by mutableStateOf(false)
+        private set
+
+    /**
+     * Discrete settled-shown flag used by [TabPage] layout so height changes happen at most once
+     * per show/hide transition instead of every animation frame.
+     */
+    internal var isSettledShown: Boolean by mutableStateOf(true)
+        private set
+
+    /**
+     * Discrete settled-hidden flag used by [shellBottomBarTranslation] so `graphicsLayer`
+     * updates only on transition boundaries instead of every animation frame.
+     */
+    internal var isSettledHidden: Boolean by mutableStateOf(false)
+        private set
 
     val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -197,6 +212,8 @@ class ShellBottomBarMotionState(
         resetAccumulators()
         if (isHidden) return
         isHidden = true
+        // Defer discrete state sync to animation frames so onPreScroll/onPostScroll never trigger
+        // a synchronous TabPage layout invalidation on the same fling frame.
         animateToTarget(target = 1f, hiding = true)
     }
 
@@ -204,6 +221,7 @@ class ShellBottomBarMotionState(
         resetAccumulators()
         if (!isHidden && progressAnimatable.targetValue == 0f) return
         isHidden = false
+        syncDiscreteStates()
         animateToTarget(target = 0f, hiding = false)
     }
 
@@ -217,6 +235,23 @@ class ShellBottomBarMotionState(
         animJob?.cancel()
         animJob = null
         progressAnimatable.snapTo(0f)
+        syncDiscreteStates()
+    }
+
+    private fun syncDiscreteStates() {
+        val progress = progressAnimatable.value
+        val nextHiddenForSemantics = progress > BOTTOM_BAR_HIDDEN_INTERACTION_THRESHOLD
+        if (isHiddenForSemantics != nextHiddenForSemantics) {
+            isHiddenForSemantics = nextHiddenForSemantics
+        }
+        val nextSettledShown = !isHidden && progress <= BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
+        if (isSettledShown != nextSettledShown) {
+            isSettledShown = nextSettledShown
+        }
+        val nextSettledHidden = isHidden && progress >= 1f - BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
+        if (isSettledHidden != nextSettledHidden) {
+            isSettledHidden = nextSettledHidden
+        }
     }
 
     private fun resetAccumulators() {
@@ -229,6 +264,7 @@ class ShellBottomBarMotionState(
         animJob = scope.launch {
             if (reducedMotion) {
                 progressAnimatable.snapTo(target)
+                syncDiscreteStates()
             } else {
                 val spec = if (hiding) {
                     tween<Float>(
@@ -241,7 +277,9 @@ class ShellBottomBarMotionState(
                 progressAnimatable.animateTo(
                     targetValue = target,
                     animationSpec = spec,
+                    block = { syncDiscreteStates() },
                 )
+                syncDiscreteStates()
             }
         }
     }
@@ -279,14 +317,26 @@ fun Modifier.shellBottomBarMotion(state: ShellBottomBarMotionState): Modifier = 
     .shellBottomBarSemantics(state)
 
 /**
- * Applies only the draw-layer `translationY` for the bottom bar so callers can place `testTag`
- * inside the translated coordinate space while keeping [shellBottomBarSemantics] after `testTag`.
+ * Applies settled `translationY` in `graphicsLayer` so layout bounds match resting state while
+ * animating in `drawWithContent` at 120fps without triggering per-frame `updateLayerParameters`,
+ * `requestOnPositionedCallback`, or `ContentCapture.onLayoutChange`.
  */
 internal fun Modifier.shellBottomBarTranslation(state: ShellBottomBarMotionState): Modifier =
-    this.graphicsLayer {
-        val progress = state.hideProgress.coerceIn(0f, 1f)
-        translationY = progress * size.height
-    }
+    this
+        .graphicsLayer {
+            translationY = if (state.isSettledHidden) size.height else 0f
+        }
+        .drawWithContent {
+            val settled = if (state.isSettledHidden) 1f else 0f
+            val delta = (state.hideProgress.coerceIn(0f, 1f) - settled) * size.height
+            if (delta == 0f) {
+                drawContent()
+            } else {
+                translate(top = delta) {
+                    this@drawWithContent.drawContent()
+                }
+            }
+        }
 
 /**
  * Clears descendant accessibility semantics once the bottom bar hides past the threshold.
