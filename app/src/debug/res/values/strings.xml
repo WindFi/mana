@@ -13,4 +13,5 @@
 -->
 <resources>
     <string name="session_account_type" translatable="false">me.sunzheng.mana.debug.session</string>
+    <string name="search_suggest_authority" translatable="false">me.sunzheng.mana.debug.historysugestionprovider</string>
 </resources>

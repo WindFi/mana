@@ -17,26 +17,40 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -51,6 +65,7 @@ import androidx.navigation.navArgument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
+import me.sunzheng.mana.ui.components.manaImageSemantics
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
 import org.junit.Assert.assertEquals
@@ -88,8 +103,10 @@ class MainScaffoldTest {
 
     private fun setShell(
         wideWindow: Boolean = false,
+        homeItemCount: Int = 60,
         onHomeItemClick: (() -> Unit)? = null,
         onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+        onHomeRecompose: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
             ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
@@ -113,8 +130,10 @@ class MainScaffoldTest {
                             ) {
                                 TabPage(ManaRoutes.HOME) {
                                     FakeHomePage(
+                                        itemCount = homeItemCount,
                                         onItemClick = onHomeItemClick,
                                         onListPositioned = onHomeListPositioned,
+                                        onRecompose = onHomeRecompose,
                                     )
                                 }
                             }
@@ -123,6 +142,16 @@ class MainScaffoldTest {
                             }
                             composable(ManaRoutes.PROFILE) {
                                 TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
+                            }
+                            composable(ManaRoutes.SEARCH) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .testTag(FakeSearchScreenTag),
+                                ) {
+                                    Text(text = "search")
+                                }
                             }
                             composable(
                                 route = ManaRoutes.DETAIL,
@@ -475,6 +504,362 @@ class MainScaffoldTest {
         val homeBoundsAfter = composeRule.onNodeWithTag(FakeHomeListTag).getUnclippedBoundsInRoot()
         assertEquals(homeBoundsBefore.left.value, homeBoundsAfter.left.value, 0.5f)
     }
+
+    @Test
+    fun narrowScreenHidesBottomBarOnSwipeUpAndShowsOnSwipeDown() {
+        setShell()
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        val initialTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val initialHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertEquals(
+            "Home content top must align flush below expanded top bar (no vertical center shift)",
+            initialTopBarBottom.value,
+            initialHomeBounds.top.value,
+            1.0f,
+        )
+        assertTrue(
+            "Home content must not overlap NavigationBar when settled shown (homeBottom=${initialHomeBounds.bottom}, barTop=$initialBarTop)",
+            initialHomeBounds.bottom <= initialBarTop + 1.dp,
+        )
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+        }
+        composeRule.waitForIdle()
+
+        val hiddenBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertTrue(
+            "Bottom bar should translate downward when scrolling up",
+            hiddenBarTop > initialBarTop + 16.dp,
+        )
+        // Semantics cleared while hidden past threshold.
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + height * 0.3f, endY = bottom * 0.7f)
+        }
+        composeRule.waitForIdle()
+
+        val restoredBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertEquals(initialBarTop.value, restoredBarTop.value, 1.0f)
+        val restoredHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertTrue(
+            "Restored home content must not occlude NavigationBar (homeBottom=${restoredHomeBounds.bottom}, barTop=$restoredBarTop)",
+            restoredHomeBounds.bottom <= restoredBarTop + 1.dp,
+        )
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+
+        // Restored bar accepts clicks in its upper ICON zone (proving Layer 2 does not occlude it).
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performTouchInput {
+            click(Offset(x = centerX, y = top + height * 0.25f))
+        }
+        composeRule.waitForIdle()
+        val favoritesBounds =
+            composeRule.onNodeWithTag(FakeFavoritesListTag).getBoundsInRoot()
+        assertTrue(
+            "Favorites content must not occlude NavigationBar (favBottom=${favoritesBounds.bottom}, barTop=$restoredBarTop)",
+            favoritesBounds.bottom <= restoredBarTop + 1.dp,
+        )
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowScreenNonScrollableListNeverHidesBottomBar() {
+        setShell(homeItemCount = 2)
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+
+        repeat(3) {
+            composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+                swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+            }
+            composeRule.waitForIdle()
+        }
+
+        val afterBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertEquals(initialBarTop.value, afterBarTop.value, 0.5f)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowScreenFreezesBottomBarDuringDetailTransitionAndRevealsAfterExit() {
+        setShell(
+            onHomeItemClick = { navController.navigate(ManaRoutes.detailRoute("1")) },
+        )
+        composeRule.waitForIdle()
+
+        val initialBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+
+        // Hide the bottom bar via upward scroll (bounded distance, no wild fling past target items).
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.85f, endY = top + height * 0.15f, durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+
+        val hiddenBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        assertTrue("Bottom bar must be hidden before opening detail", hiddenBarTop > initialBarTop + 16.dp)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+
+        // Navigate to detail via a currently visible middle list item and verify bar stays frozen.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            val clickableItems = composeRule.onAllNodes(
+                hasAnyAncestor(hasTestTag(FakeHomeListTag)) and hasClickAction(),
+            )
+            val middleIndex = clickableItems.fetchSemanticsNodes().size / 2
+            clickableItems[middleIndex].performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.runOnIdle {
+                assertEquals(ManaRoutes.DETAIL, navController.currentDestination?.route)
+            }
+            val barTopDuringEnter =
+                composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+            assertEquals(hiddenBarTop.value, barTopDuringEnter.value, 1.0f)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeDetailScreenTag).assertIsDisplayed()
+
+        // Pop back and verify bar stays frozen during exit transition.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.runOnUiThread {
+                navController.popBackStack()
+            }
+            composeRule.mainClock.advanceTimeBy(100L)
+            val barTopDuringExit =
+                composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+            assertEquals(hiddenBarTop.value, barTopDuringExit.value, 1.0f)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertDoesNotExist()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        // After the 320ms delay + spring animation, the bottom bar reveals back to initial top.
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top <=
+                initialBarTop + 1.dp
+        }
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+    }
+
+    @Test
+    fun wideWindowKeepsNavigationRailPersistentOnScroll() {
+        setShell(wideWindow = true)
+        composeRule.waitForIdle()
+
+        val initialRailBounds =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + height * 0.1f)
+        }
+        composeRule.waitForIdle()
+
+        val afterRailBounds =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot()
+        val afterTopBarBounds =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getUnclippedBoundsInRoot()
+        assertEquals(initialRailBounds.left.value, afterRailBounds.left.value, 0.5f)
+        assertEquals(initialRailBounds.right.value, afterRailBounds.right.value, 0.5f)
+        assertEquals(initialRailBounds.bottom.value, afterRailBounds.bottom.value, 0.5f)
+        // NavigationRail tracks the collapsing TopAppBar flush (no empty gap), clipped at window bottom.
+        assertEquals(afterTopBarBounds.bottom.value, afterRailBounds.top.value, 0.5f)
+        composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
+
+        selectTab(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun topBarCollapseAndExpandDoesNotRecomposeHomePage() {
+        var homeRecomposeCount = 0
+        var latestHomeCoords: LayoutCoordinates? = null
+        setShell(
+            onHomeListPositioned = { coords -> latestHomeCoords = coords },
+            onHomeRecompose = { homeRecomposeCount += 1 },
+        )
+        composeRule.waitForIdle()
+
+        val initialHeight = titleHeight()
+        val initialTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val initialNavBarTop =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().top
+        val initialHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        assertEquals(
+            "Initial home top must sit flush below expanded top bar",
+            initialTopBarBottom.value,
+            initialHomeBounds.top.value,
+            1.0f,
+        )
+        assertEquals(
+            "Initial home clipped bottom must sit flush above NavigationBar",
+            initialNavBarTop.value,
+            initialHomeBounds.bottom.value,
+            1.0f,
+        )
+        val initialHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val initialHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        val initialRecomposeCount = homeRecomposeCount
+        assertEquals("Home should compose once initially", 1, initialRecomposeCount)
+
+        // Collapse top bar by scrolling up (narrow screen also hides bottom bar per MANA-89 Gap-2).
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val collapsedHeight = titleHeight()
+        val collapsedTopBarBottom =
+            composeRule.onNodeWithTag(ShellTestTags.TOP_BAR).getBoundsInRoot().bottom
+        val collapsedHomeBounds =
+            composeRule.onNodeWithTag(FakeHomeListTag).getBoundsInRoot()
+        val collapsedHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val collapsedHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        assertTrue(
+            "Top bar should collapse on upward swipe (before=$initialHeight, after=$collapsedHeight)",
+            collapsedHeight < initialHeight,
+        )
+        assertEquals(
+            "Collapsed home top must sit flush below collapsed top bar (no navBarInset/2 gap)",
+            collapsedTopBarBottom.value,
+            collapsedHomeBounds.top.value,
+            1.0f,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar collapses and bottom bar hides",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+        assertEquals(
+            "Home content height must stay constant while top bar collapses and bottom bar hides (before=$initialHomeHeightPx, after=$collapsedHomeHeightPx)",
+            initialHomeHeightPx,
+            collapsedHomeHeightPx,
+        )
+        assertTrue(
+            "Home content top should move up with collapsed top bar (before=$initialHomeTopPx, after=$collapsedHomeTopPx)",
+            collapsedHomeTopPx < initialHomeTopPx,
+        )
+
+        // Expand top bar and reveal bottom bar by scrolling down.
+        val searchDesc = composeRule.activity.getString(R.string.action_search)
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val expandedHeight = titleHeight()
+        val expandedHomeHeightPx = requireNotNull(latestHomeCoords).size.height
+        val expandedHomeTopPx = requireNotNull(latestHomeCoords).boundsInRoot().top
+        assertTrue(
+            "Top bar should expand on downward swipe (collapsed=$collapsedHeight, after=$expandedHeight)",
+            expandedHeight > collapsedHeight,
+        )
+        assertEquals(
+            "Home subtree must not recompose while top bar expands and bottom bar shows",
+            initialRecomposeCount,
+            homeRecomposeCount,
+        )
+        assertEquals(
+            "Home content height must return to initial height once top and bottom bars are restored",
+            initialHomeHeightPx,
+            expandedHomeHeightPx,
+        )
+        assertTrue(
+            "Home content top should move down with expanded top bar (collapsed=$collapsedHomeTopPx, after=$expandedHomeTopPx)",
+            expandedHomeTopPx > collapsedHomeTopPx,
+        )
+
+        // Restored bottom bar remains reachable and clickable after expand.
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).performClick()
+        composeRule.waitForIdle()
+
+        // Search action remains clickable above TabPage overlay after top bar expands.
+        composeRule.onNodeWithContentDescription(searchDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(FakeSearchScreenTag).assertIsDisplayed()
+    }
+
+    @Test
+    fun topBarCollapseAndExpandDirectlyKeepsHomeRecomposeCountUnchanged() {
+        var homeRecomposeCount = 0
+        setShell(
+            onHomeRecompose = { homeRecomposeCount += 1 },
+        )
+        composeRule.waitForIdle()
+        val initialHeight = titleHeight()
+        assertEquals("Home should compose once initially", 1, homeRecomposeCount)
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + 16f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        val collapsedHeight = titleHeight()
+        assertTrue(collapsedHeight < initialHeight)
+        assertEquals(1, homeRecomposeCount)
+
+        composeRule.onNodeWithTag(FakeHomeListTag).performTouchInput {
+            swipeDown(startY = top + 16f, endY = bottom * 0.8f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        assertTrue(titleHeight() > collapsedHeight)
+        assertEquals(1, homeRecomposeCount)
+    }
+
+    @Test
+    fun manaImageSemanticsMatchesContentDescriptionPresence() {
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                Box(
+                    modifier = Modifier
+                        .testTag("mana-image-described")
+                        .manaImageSemantics("Bangumi cover"),
+                )
+                Box(
+                    modifier = Modifier
+                        .testTag("mana-image-decorative")
+                        .manaImageSemantics(null),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("mana-image-described")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Image))
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.ContentDescription,
+                    listOf("Bangumi cover"),
+                ),
+            )
+        val decorativeConfig = composeRule.onNodeWithTag("mana-image-decorative")
+            .fetchSemanticsNode()
+            .config
+        assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.Role))
+    }
 }
 
 /** 等待系统退场动画把 Activity 带到 finish / DESTROYED 的上限。 */
@@ -486,12 +871,18 @@ private const val FakeHomeListTag = "fake-home-list"
 private const val FakeFavoritesListTag = "fake-favorites-list"
 private const val FakeProfileListTag = "fake-profile-list"
 private const val FakeDetailScreenTag = "fake-detail-screen"
+private const val FakeSearchScreenTag = "fake-search-screen"
 
 @Composable
 private fun FakeHomePage(
+    itemCount: Int = 60,
     onItemClick: (() -> Unit)? = null,
     onListPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onRecompose: (() -> Unit)? = null,
 ) {
+    if (onRecompose != null) {
+        SideEffect(onRecompose)
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -504,13 +895,13 @@ private fun FakeHomePage(
             )
             .testTag(FakeHomeListTag),
     ) {
-        items((0 until 60).toList(), key = { it }) { index ->
+        items((0 until itemCount).toList(), key = { it }) { index ->
             Text(
                 text = "item-$index",
                 modifier = Modifier
                     .height(48.dp)
                     .then(
-                        if (onItemClick != null && index == 0) {
+                        if (onItemClick != null) {
                             Modifier.clickable(onClick = onItemClick)
                         } else {
                             Modifier

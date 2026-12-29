@@ -1,13 +1,9 @@
 package me.sunzheng.mana.ui.navigation
 
 import android.content.Context
-import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,22 +12,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -41,48 +38,45 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.sunzheng.mana.R
 import me.sunzheng.mana.core.net.Status
+import me.sunzheng.mana.core.net.v2.database.BangumiEntity
 import me.sunzheng.mana.feedback.FeedbackReason
 import me.sunzheng.mana.feedback.FeedbackViewModel
+import me.sunzheng.mana.ui.TabPage
 import me.sunzheng.mana.ui.bangumi.BangumiDetailsRoute
 import me.sunzheng.mana.ui.bangumi.BangumiPreviewCache
 import me.sunzheng.mana.ui.favorites.FavoritesScreen
 import me.sunzheng.mana.ui.feedback.FeedbackScreen
-import me.sunzheng.mana.ui.TabPage
 import me.sunzheng.mana.ui.home.HomeScreen
 import me.sunzheng.mana.ui.host.HostScreen
 import me.sunzheng.mana.ui.login.LoginScreen
+import me.sunzheng.mana.ui.motion.BangumiCoverFlightController
+import me.sunzheng.mana.ui.motion.BangumiCoverFlightOverlay
+import me.sunzheng.mana.ui.motion.LocalBangumiCoverFlightController
+import me.sunzheng.mana.ui.motion.LocalCoverAnchorRoute
+import me.sunzheng.mana.ui.motion.LocalReducedMotion
+import me.sunzheng.mana.ui.motion.bangumiCoverFlightRoot
 import me.sunzheng.mana.ui.profile.ProfileScreen
+import me.sunzheng.mana.ui.search.SearchMotion
 import me.sunzheng.mana.ui.search.SearchScreen
+import me.sunzheng.mana.ui.search.rememberSearchReduceMotion
+import me.sunzheng.mana.utils.HostUtil
 import me.sunzheng.mana.utils.PreferenceManager
 
-/**
- * 共享元素作用域下传给列表项 / 详情头图的 CompositionLocal。
- *
- * `SharedTransitionLayout` 只能在同一 Composition 内生效（架构 10.2），因此作用域在
- * [ManaNavHost] 内创建、经这两个 local 下传：首页 / 收藏 / 搜索的封面与详情页头图使用同一个
- * `bangumi-cover-{id}` key，三条入口的动效表现一致。
- *
- * 值为 null 表示当前不在共享元素宿主内（预览 / 单元测试），此时列表项退化为普通封面。
- */
-internal val LocalManaSharedTransitionScope =
-    staticCompositionLocalOf<SharedTransitionScope?> { null }
-
-/** 当前 `NavHost` 目的地的转场作用域（`composable {}` 的 receiver），供 `Modifier.sharedElement` 使用。 */
-internal val LocalManaAnimatedContentScope =
-    staticCompositionLocalOf<AnimatedContentScope?> { null }
+private val CoverSourceRoutes = setOf(
+    ManaRoutes.HOME,
+    ManaRoutes.FAVORITES,
+    ManaRoutes.SEARCH,
+)
 
 /**
- * 唯一 `NavHost`（架构 4.1 / 7.1）。
+ * Single `NavHost` (architecture 4.1 / 7.1).
  *
- * - 一级：`home` / `favorites` / `profile`；
- * - 二级：`detail/{bangumiId}` · `search?q={q}` · `feedback`；
- * - 门控：`login` · `host`（`host` 为对话框路由，节点未配置时自动弹出）；
- * - **`player` 与 `downloads` 不是路由**，终态仍是独立 Activity 宿主 + `startActivity`。
- *
- * T4 起 `detail` / `search` / `feedback` 均为真实 Compose 目的地，T2 的过渡桥已全部删除；
- * `SharedTransitionLayout` 在 `NavHost` 之上创建，使列表 → 详情的共享元素在同一 Composition 内生效。
+ * - Primary: `home` / `favorites` / `profile`;
+ * - Secondary: `detail/{bangumiId}`, `search?q={q}`, `feedback`;
+ * - Gate: `login`, `host`;
+ * - Cover transitions between list routes and `detail` run via [BangumiCoverFlightOverlay]
+ *   without wrapping `NavHost` in a persistent `SharedTransitionLayout` / `LookaheadScope`.
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ManaNavHost(
     navController: NavHostController,
@@ -90,10 +84,47 @@ fun ManaNavHost(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    // Host 页用键盘 Go 进账户页时，由账户页首个输入框接手焦点/键盘，保证两页切换「只换内容」（TC-123）。
+    val host = remember(context) {
+        context.getSharedPreferences(PreferenceManager.Global.STR_SP_NAME, Context.MODE_PRIVATE)
+            .getString(PreferenceManager.Global.STR_KEY_HOST, "")
+            .orEmpty()
+    }
+    val reduceSearchMotion = rememberSearchReduceMotion()
+    val reduceCoverMotion = reduceSearchMotion || (LocalReducedMotion.current == true)
+    // Focus handoff between HOST IME Go and LOGIN username field (TC-123).
     var focusLoginUsername by remember { mutableStateOf(false) }
-    SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalManaSharedTransitionScope provides this) {
+    val coverFlightController = remember { BangumiCoverFlightController() }
+
+    DisposableEffect(navController, coverFlightController, reduceCoverMotion) {
+        var previousRoute: String? = navController.currentBackStackEntry?.destination?.route
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            val nextRoute = destination.route
+            val prev = previousRoute
+            previousRoute = nextRoute
+            if (prev == ManaRoutes.DETAIL && nextRoute != null && nextRoute in CoverSourceRoutes) {
+                coverFlightController.prepareReturnFlight(
+                    targetRoute = nextRoute,
+                    reduceMotion = reduceCoverMotion,
+                )
+            } else if (nextRoute != ManaRoutes.DETAIL && nextRoute !in CoverSourceRoutes) {
+                coverFlightController.cancelAndRestore()
+            }
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose {
+            navController.removeOnDestinationChangedListener(listener)
+            coverFlightController.cancelAndRestore()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .bangumiCoverFlightRoot(coverFlightController),
+    ) {
+        CompositionLocalProvider(
+            LocalBangumiCoverFlightController provides coverFlightController,
+        ) {
             NavHost(
                 navController = navController,
                 startDestination = startRoute,
@@ -107,20 +138,35 @@ fun ManaNavHost(
                     popExitTransition = { ExitTransition.None },
                 ) {
                     TabPage(ManaRoutes.HOME) {
-                        ProvideTransitionScope {
-                            HomeScreen(
-                                onBangumiClick = { entity ->
+                        CompositionLocalProvider(LocalCoverAnchorRoute provides ManaRoutes.HOME) {
+                            val onBangumiClick = remember(
+                                navController,
+                                coverFlightController,
+                                host,
+                                reduceCoverMotion,
+                            ) {
+                                { entity: BangumiEntity ->
+                                    val bangumiId = entity.id.toString()
+                                    coverFlightController.prepareEnterFlight(
+                                        sourceRoute = ManaRoutes.HOME,
+                                        bangumiId = bangumiId,
+                                        coverUrl = resolveBangumiCoverUrl(host, entity),
+                                        placeholderColor = entity.coverImage?.dominantColor
+                                            ?: entity.cover_color,
+                                        reduceMotion = reduceCoverMotion,
+                                    )
                                     BangumiPreviewCache.remember(entity)
                                     navController.navigate(
-                                        ManaRoutes.detailRoute(entity.id.toString()),
+                                        ManaRoutes.detailRoute(bangumiId),
                                     )
-                                },
-                            )
+                                }
+                            }
+                            HomeScreen(onBangumiClick = onBangumiClick)
                         }
                     }
                 }
 
-                // Host 与账户页之间只换内容：关闭路由转场，FAB 保持在原位（TC-123）。
+                // Host and login switch content only without transition (TC-123).
                 composable(
                     route = ManaRoutes.LOGIN,
                     enterTransition = { EnterTransition.None },
@@ -133,8 +179,6 @@ fun ManaNavHost(
                         onAutoFocusConsumed = { focusLoginUsername = false },
                         onLoggedIn = {
                             navController.navigate(ManaRoutes.HOME) {
-                                // 清掉整个登录前图（含可能已被弹出的 HOST），首页成为新的根，
-                                // 避免返回时回到登录页/账户页。
                                 popUpTo(navController.graph.id) {
                                     inclusive = true
                                 }
@@ -142,7 +186,6 @@ fun ManaNavHost(
                             }
                         },
                     )
-                    // 节点未配置 ⇒ 自动弹 host 对话框路由（架构 14 节「节点未配置」）。
                     LaunchedEffect(Unit) {
                         if (!hasConfiguredHost(context)) {
                             navController.navigate(ManaRoutes.HOST)
@@ -160,9 +203,6 @@ fun ManaNavHost(
                     HostScreen(
                         onConfirmed = { viaIme ->
                             focusLoginUsername = viaIme
-                            // 从登录页进入时返回登录页；登出后 HOST 是起始页，则进入账户页。
-                            // 不要对起始页调用 popBackStack：部分导航版本会成功弹出 HOST，
-                            // 导致登录成功后返回栈里只剩 LOGIN。
                             if (navController.previousBackStackEntry != null) {
                                 navController.popBackStack()
                             } else {
@@ -180,12 +220,21 @@ fun ManaNavHost(
                     popExitTransition = { ExitTransition.None },
                 ) {
                     TabPage(ManaRoutes.FAVORITES) {
-                        ProvideTransitionScope {
+                        CompositionLocalProvider(LocalCoverAnchorRoute provides ManaRoutes.FAVORITES) {
                             FavoritesScreen(
                                 onBangumiClick = { entity ->
+                                    val bangumiId = entity.id.toString()
+                                    coverFlightController.prepareEnterFlight(
+                                        sourceRoute = ManaRoutes.FAVORITES,
+                                        bangumiId = bangumiId,
+                                        coverUrl = resolveBangumiCoverUrl(host, entity),
+                                        placeholderColor = entity.coverImage?.dominantColor
+                                            ?: entity.cover_color,
+                                        reduceMotion = reduceCoverMotion,
+                                    )
                                     BangumiPreviewCache.remember(entity)
                                     navController.navigate(
-                                        ManaRoutes.detailRoute(entity.id.toString()),
+                                        ManaRoutes.detailRoute(bangumiId),
                                     )
                                 },
                             )
@@ -206,9 +255,7 @@ fun ManaNavHost(
                 }
 
                 composable(ManaRoutes.FEEDBACK) {
-                    ProvideTransitionScope {
-                        FeedbackRoute(onBack = { navController.popBackStack() })
-                    }
+                    FeedbackRoute(onBack = { navController.popBackStack() })
                 }
 
                 composable(
@@ -220,8 +267,15 @@ fun ManaNavHost(
                             defaultValue = null
                         },
                     ),
-                    // 其余去向沿用 NavHost 默认的 700ms 淡出；只有去详情时保留来源页到转场结束。
-                    exitTransition = { listExitTransition(fadeOut(animationSpec = tween(700))) },
+                    enterTransition = { SearchMotion.enterTransition(reduceMotion = reduceSearchMotion) },
+                    // Preserve KeepUntilTransitionsFinished when navigating to DETAIL for cover flight.
+                    exitTransition = {
+                        listExitTransition(
+                            with(SearchMotion) { exitTransition(reduceMotion = reduceSearchMotion) },
+                        )
+                    },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { SearchMotion.popExitTransition(reduceMotion = reduceSearchMotion) },
                 ) { entry ->
                     val query = entry.arguments?.getString(ManaRoutes.ARG_QUERY)
                     Box(
@@ -229,15 +283,32 @@ fun ManaNavHost(
                             .fillMaxSize()
                             .zIndex(2f),
                     ) {
-                        ProvideTransitionScope {
+                        CompositionLocalProvider(LocalCoverAnchorRoute provides ManaRoutes.SEARCH) {
                             SearchScreen(
                                 initialQuery = query,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    if (navController.currentBackStackEntry?.destination?.route == ManaRoutes.SEARCH) {
+                                        navController.popBackStack()
+                                    }
+                                },
                                 onBangumiClick = { entity ->
-                                    BangumiPreviewCache.remember(entity)
-                                    navController.navigate(
-                                        ManaRoutes.detailRoute(entity.id.toString()),
-                                    )
+                                    if (navController.currentBackStackEntry?.destination?.route == ManaRoutes.SEARCH) {
+                                        val bangumiId = entity.id.toString()
+                                        coverFlightController.prepareEnterFlight(
+                                            sourceRoute = ManaRoutes.SEARCH,
+                                            bangumiId = bangumiId,
+                                            coverUrl = resolveBangumiCoverUrl(host, entity),
+                                            placeholderColor = entity.coverImage?.dominantColor
+                                                ?: entity.cover_color,
+                                            reduceMotion = reduceCoverMotion,
+                                        )
+                                        BangumiPreviewCache.remember(entity)
+                                        navController.navigate(
+                                            ManaRoutes.detailRoute(bangumiId),
+                                        ) {
+                                            launchSingleTop = true
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -249,27 +320,11 @@ fun ManaNavHost(
                     arguments = listOf(
                         navArgument(ManaRoutes.ARG_BANGUMI_ID) { type = NavType.StringType },
                     ),
-                    // 对齐旧版（master `18aab06`）的 Activity 场景转场（复刻映射见下）：
-                    // - 旧版 `BangumiDetailsActivity` 用 `ActivityOptionsCompat.makeSceneTransitionAnimation`
-                    //   启动，主题链最终继承 `android:Theme.Material`，因此拿到平台默认
-                    //   `windowEnterTransition=@android:transition/fade`（Fade，300ms，FastOutSlowIn）
-                    //   与 `windowSharedElementEnterTransition/ExitTransition=@android:transition/move`
-                    //   （ChangeBounds+ChangeTransform+ChangeClipBounds+ChangeImageTransform，300ms）。
-                    // - 这里用同一条 `fadeIn(tween(300, FastOutSlowInEasing))` 复刻「整页淡入」：
-                    //   详情整条路由（含不透明底）从 0 淡到 1，透过它看到被 KeepUntilTransitionsFinished
-                    //   保留的来源列表页 ⇒ 与旧版「新 Activity 淡入覆盖旧页面快照」同观感，同时这段真实
-                    //   动画让转场真的跑起来，bangumi-cover-{id} 才能配成 match、封面连续飞行。
-                    // - 不能用 `initialAlpha = 1f`（alpha 1→1 是空动画，Transition 不会启动，转场 0 时长，
-                    //   共享元素退化成两端静态封面）；也不要再引入「不可见时钟」类 hack。
                     enterTransition = {
                         fadeIn(
                             animationSpec = tween(300, easing = FastOutSlowInEasing),
                         )
                     },
-                    // 旧版没有单独设 `windowExitTransition` / `windowReturnTransition`，
-                    // 框架默认返回 = 进入的 reverse（`@android:transition/fade`，300ms，FastOutSlowIn）。
-                    // 这里显式补同参数 `fadeOut`：详情淡出 300ms，共享元素同用 300ms `BoundsTransform`
-                    // 飞回被点条目，两个方向都对齐旧版。
                     popExitTransition = {
                         fadeOut(
                             animationSpec = tween(300, easing = FastOutSlowInEasing),
@@ -277,26 +332,14 @@ fun ManaNavHost(
                     },
                 ) { entry ->
                     val bangumiId = entry.arguments?.getString(ManaRoutes.ARG_BANGUMI_ID).orEmpty()
-                    // 从搜索键盘里进入详情时收起 IME，避免详情页底下残留键盘（用户验收遗留项）。
                     val keyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(Unit) { keyboard?.hide() }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // 这里不再铺一层不透明主题底：`BangumiDetailsScreen` 的根 Box 已经用
-                            // 同一个 `MaterialTheme.colorScheme.background` 铺满整页（含状态栏区域），
-                            // 且与详情内容在同一帧绘制，来源页文字透不过来（MANA-24 不回退）；
-                            // 重复一层底色只会多一次整页绘制，没有任何视觉收益。
-                            // **也不要在这里叠内容 alpha 淡入**：alpha 从 0 起会让底色单独暴露
-                            // 2–5 帧，浅色模式就是「整页白闪」（含状态栏区域，真机实测），
-                            // 深色模式只是恰好看不出来。页面级 300ms 淡入 / 淡出由本 route 的
-                            // `enterTransition` / `popExitTransition` 提供，共享元素只负责封面飞行，
-                            // 其起点已在列表页侧修到与被点条目一致
-                            // （`initialAlpha = 1f` 是旧口径，已随 `cb17c36` 移除）。
-                            // 高于搜索（2f）：搜索→详情时详情始终画在来源页之上，不出现来源文字透出。
                             .zIndex(3f),
                     ) {
-                        ProvideTransitionScope {
+                        CompositionLocalProvider(LocalCoverAnchorRoute provides ManaRoutes.DETAIL) {
                             BangumiDetailsRoute(
                                 bangumiId = bangumiId,
                                 onBack = { navController.popBackStack() },
@@ -305,17 +348,19 @@ fun ManaNavHost(
                     }
                 }
             }
+
+            BangumiCoverFlightOverlay(
+                controller = coverFlightController,
+                modifier = Modifier.zIndex(10f),
+            )
         }
     }
 }
 
-/** 把当前目的地的 `AnimatedContentScope` 下传，列表项与详情头图据此挂共享元素。 */
-@Composable
-private fun AnimatedContentScope.ProvideTransitionScope(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalManaAnimatedContentScope provides this) {
-        content()
-    }
-}
+private fun resolveBangumiCoverUrl(host: String, entity: BangumiEntity): String? =
+    (entity.image ?: entity.coverImage?.url)
+        ?.takeIf { it.isNotBlank() }
+        ?.let { HostUtil.makeUp(host, it) }
 
 /**
  * 列表页（首页 / 收藏 / 搜索结果）在**进入详情**时的退出转场。

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MANA-89 Gap-3 (Option D - Kinetic Wordmark): Splash theme color and icon tokens.
+  Background, wordmark, rule color, rule peak alpha, and system bar icon appearance
+  are resolved from theme attrs (or injected via Compose parameters), never hardcoded.
+  Defaults live in Theme.Mana.Splash.Kinetic (brand red #F12B22, white wordmark/rule).
+-->
+<resources>
+    <attr name="manaSplashBackground" format="color|reference" />
+    <attr name="manaSplashWordmark" format="color|reference" />
+    <attr name="manaSplashRule" format="color|reference" />
+    <attr name="manaSplashRuleAlpha" format="float" />
+    <attr name="manaSplashLightSystemBarIcons" format="boolean" />
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MANA-89 OQ-D1 (S-D1): Night overrides for splash semantic color aliases.
+-->
+<resources>
+    <color name="mana_splash_background">@color/mana_splash_background_dark</color>
+    <color name="mana_splash_wordmark">@color/mana_splash_wordmark_dark</color>
+    <color name="mana_splash_rule">@color/mana_splash_rule_dark</color>
+</resources>

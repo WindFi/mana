@@ -227,9 +227,18 @@ internal fun reduceBangumiAndFavorite(
     )
 }
 
+/** Pure re-entry guard for 2a-A favorite status selection. */
+internal fun shouldAcceptFavoriteStatusUpdate(
+    isFavoriteUpdating: Boolean,
+    previousStatus: Int,
+    requestedStatus: Int,
+): Boolean = !isFavoriteUpdating && requestedStatus != previousStatus
+
 /**
- * 收藏切换的归约：成功保持新状态，失败回滚到 [previousStatus] 并记录提示
- * （对位基线「失败回滚 + Toast」）。
+ * Reduces favorite status updates using 2a-A semantics:
+ * - LOADING keeps [previousStatus] while flagging `isFavoriteUpdating = true`;
+ * - SUCCESS switches to server-confirmed `resource.data` (falling back to [requestedStatus]);
+ * - ERROR retains [previousStatus] and exposes the error message.
  */
 internal fun reduceFavoriteState(
     previous: BangumiDetailsUiState,
@@ -238,13 +247,13 @@ internal fun reduceFavoriteState(
     resource: Resource<Int>,
 ): BangumiDetailsUiState = when (resource.code) {
     Status.LOADING -> previous.copy(
-        favoriteStatus = requestedStatus,
+        favoriteStatus = previousStatus,
         isFavoriteUpdating = true,
         errorMessage = null,
     )
 
     Status.SUCCESS -> previous.copy(
-        favoriteStatus = requestedStatus,
+        favoriteStatus = resource.data ?: requestedStatus,
         isFavoriteUpdating = false,
         errorMessage = null,
     )
@@ -264,6 +273,39 @@ internal fun reduceFavoriteState(
  * `reconcileDownloads` / `toggleDownload(episode, bangumi)`）全部保留，语义不变；本单只新增
  * Compose 侧入口，不退场旧 API（旧页面文件留在 `main`，改写归 T7）。
  */
+/**
+ * Pure helper deciding whether a debounced local-media discovery scan should run.
+ */
+internal fun shouldTriggerLocalDiscovery(
+    previousKey: String?,
+    previousAtMs: Long,
+    currentKey: String,
+    nowMs: Long,
+    force: Boolean,
+    debounceMs: Long = BangumiDetailsViewModel.DISCOVERY_DEBOUNCE_MS,
+): Boolean {
+    if (force) return true
+    if (previousKey != currentKey) return true
+    return nowMs - previousAtMs >= debounceMs
+}
+
+internal fun buildLocalDiscoveryKey(
+    bangumiId: UUID,
+    storageRootUri: String?,
+    episodeIds: List<UUID>,
+): String = buildString {
+    append(bangumiId)
+    append('|')
+    append(storageRootUri.orEmpty())
+    append('|')
+    append(episodeIds.size)
+    append('|')
+    episodeIds.sortedBy { it.toString() }.forEach {
+        append(it)
+        append(',')
+    }
+}
+
 @HiltViewModel
 class BangumiDetailsViewModel @Inject constructor(
     private val repository: BangumiRepository,
@@ -271,6 +313,10 @@ class BangumiDetailsViewModel @Inject constructor(
     private val downloadPathGateway: DownloadPathGateway,
     @Named("userName") private val userName: String,
 ) : ViewModel() {
+
+    companion object {
+        internal const val DISCOVERY_DEBOUNCE_MS = 2_000L
+    }
 
     private val _uiState = MutableStateFlow(BangumiDetailsUiState())
     val uiState: StateFlow<BangumiDetailsUiState> = _uiState.asStateFlow()
@@ -282,11 +328,16 @@ class BangumiDetailsViewModel @Inject constructor(
     private var currentBangumiId: UUID? = null
     private var latestRows: List<EpisodeAndWatchprogress> = emptyList()
     private var latestDownloadTasks: Map<UUID, DownloadTaskEntity> = emptyMap()
+    private var lastDiscoveryKey: String? = null
+    private var lastDiscoveryAtMs: Long = 0L
+    private var lastObservedPathRootUri: String? = null
+    private var hasObservedPathConfig: Boolean = false
 
     private var loadJob: Job? = null
     private var downloadJob: Job? = null
     private var favoriteJob: Job? = null
     private var bangumiJob: Job? = null
+    private var pathConfigJob: Job? = null
 
     /**
      * 进入详情（幂等）：同一番剧不重复订阅；换番剧时取消旧的集 / 下载订阅。
@@ -299,22 +350,31 @@ class BangumiDetailsViewModel @Inject constructor(
         currentBangumiId = bangumiId
         latestRows = emptyList()
         latestDownloadTasks = emptyMap()
+        lastDiscoveryKey = null
+        lastDiscoveryAtMs = 0L
+        hasObservedPathConfig = false
+        lastObservedPathRootUri = null
         _uiState.value = BangumiDetailsUiState(
             bangumiId = bangumiId.toString(),
             isLoading = true,
         )
         loadJob?.cancel()
         downloadJob?.cancel()
+        pathConfigJob?.cancel()
         observeDownloads(bangumiId)
+        observePathConfig(bangumiId)
         observeEpisodes(bangumiId)
         loadBangumiAndFavorite(bangumiId)
         downloadRepository.ensureInitialized()
         downloadRepository.reconcileBangumiTasks(bangumiId)
     }
 
-    /** 回到前台：对账下载任务（旧 `onResume` 的 `reconcileDownloads`）。 */
+    /** 回到前台: 对账下载任务并触发一次本地已下载发现 (OQ-1A). */
     fun onResume() {
-        currentBangumiId?.let { downloadRepository.reconcileBangumiTasks(it) }
+        currentBangumiId?.let { bangumiId ->
+            downloadRepository.reconcileBangumiTasks(bangumiId)
+            triggerDiscoveryIfReady(bangumiId, force = false)
+        }
     }
 
     /** 错误态重试：重新订阅集列表与番剧本体，保留当前下载态。 */
@@ -328,13 +388,21 @@ class BangumiDetailsViewModel @Inject constructor(
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
     }
 
-    /** 收藏切换：先乐观更新，成功后保持；失败回滚（TC-055）。 */
+    /** Updates favorite status using 2a-A semantics with re-entry guard while syncing. */
     fun selectFavoriteStatus(status: Int) {
         val bangumiId = currentBangumiId ?: return
         val previousStatus = _uiState.value.favoriteStatus
-        if (status == previousStatus) return
+        if (
+            !shouldAcceptFavoriteStatusUpdate(
+                isFavoriteUpdating = _uiState.value.isFavoriteUpdating,
+                previousStatus = previousStatus,
+                requestedStatus = status,
+            )
+        ) {
+            return
+        }
         _uiState.update {
-            it.copy(favoriteStatus = status, isFavoriteUpdating = true, errorMessage = null)
+            it.copy(isFavoriteUpdating = true, errorMessage = null)
         }
         favoriteJob?.cancel()
         favoriteJob = viewModelScope.launch {
@@ -372,6 +440,9 @@ class BangumiDetailsViewModel @Inject constructor(
                         resource = resource,
                         downloadTasks = latestDownloadTasks,
                     )
+                    if (!resource.data.isNullOrEmpty()) {
+                        triggerDiscoveryIfReady(bangumiId, force = false)
+                    }
                     if (resource.code == Status.SUCCESS) {
                         loadBangumiAndFavorite(bangumiId)
                     }
@@ -394,6 +465,7 @@ class BangumiDetailsViewModel @Inject constructor(
                 .collect { data ->
                     if (data != null) {
                         _uiState.value = reduceBangumiAndFavorite(_uiState.value, data)
+                        triggerDiscoveryIfReady(bangumiId, force = false)
                     } else {
                         // 尚未建立收藏记录时：离线仍可从 `bangumi` 表读到列表缓存过的元信息。
                         repository.queryBangumiById(bangumiId)
@@ -407,6 +479,7 @@ class BangumiDetailsViewModel @Inject constructor(
                                             state
                                         }
                                     }
+                                    triggerDiscoveryIfReady(bangumiId, force = false)
                                 }
                             }
                     }
@@ -424,6 +497,48 @@ class BangumiDetailsViewModel @Inject constructor(
                     _uiState.value = reduceDownloadTasks(_uiState.value, latestDownloadTasks)
                 }
         }
+    }
+
+    private fun observePathConfig(bangumiId: UUID) {
+        pathConfigJob?.cancel()
+        pathConfigJob = viewModelScope.launch {
+            downloadRepository.pathConfig
+                .asFlow()
+                .collect { config ->
+                    val rootUri = config.activeStorageRootUri
+                    if (!hasObservedPathConfig) {
+                        hasObservedPathConfig = true
+                        lastObservedPathRootUri = rootUri
+                        return@collect
+                    }
+                    if (rootUri != lastObservedPathRootUri) {
+                        lastObservedPathRootUri = rootUri
+                        triggerDiscoveryIfReady(bangumiId, force = true)
+                    }
+                }
+        }
+    }
+
+    private fun triggerDiscoveryIfReady(bangumiId: UUID, force: Boolean) {
+        val bangumi = _uiState.value.bangumi ?: return
+        if (bangumi.id != bangumiId) return
+        val episodes = latestRows.map { it.episodeEntity }
+        if (episodes.isEmpty()) return
+        val rootUri = downloadRepository.getPathConfig().activeStorageRootUri
+        val key = buildLocalDiscoveryKey(bangumiId, rootUri, episodes.map { it.id })
+        val now = System.currentTimeMillis()
+        if (!shouldTriggerLocalDiscovery(lastDiscoveryKey, lastDiscoveryAtMs, key, now, force)) {
+            return
+        }
+        lastDiscoveryKey = key
+        lastDiscoveryAtMs = now
+        downloadRepository.discoverDownloadedEpisodes(bangumi, episodes)
+    }
+
+    override fun onCleared() {
+        pathConfigJob?.cancel()
+        pathConfigJob = null
+        super.onCleared()
     }
 
     // ------------------------------------------------------------ 旧页面入口（保留）
@@ -446,6 +561,9 @@ class BangumiDetailsViewModel @Inject constructor(
     fun ensureDownloadsInitialized() = downloadRepository.ensureInitialized()
 
     fun reconcileDownloads(bangumiId: UUID) = downloadRepository.reconcileBangumiTasks(bangumiId)
+
+    fun discoverDownloadedEpisodes(bangumi: BangumiEntity, episodes: List<EpisodeEntity>) =
+        downloadRepository.discoverDownloadedEpisodes(bangumi, episodes)
 
     fun toggleDownload(episode: EpisodeEntity, bangumi: BangumiEntity) =
         downloadRepository.enqueueOrToggle(EpisodeDownloadRequest.from(episode, bangumi))

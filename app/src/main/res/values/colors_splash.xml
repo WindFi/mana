@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MANA-89 Gap-3 (Option D): Default splash wordmark and rule colors.
+  Override via ThemeOverlay or inject SplashThemeTokens in Compose for multi-theme support.
+-->
+<resources>
+    <!-- Light (default brand red) -->
+    <color name="mana_splash_background_light">@color/ic_launcher_background</color>
+    <color name="mana_splash_wordmark_light">#FFFFFFFF</color>
+    <color name="mana_splash_rule_light">#FFFFFFFF</color>
+
+    <!-- Dark (locked S-D1, aligned with ManaDarkColorScheme) -->
+    <color name="mana_splash_background_dark">#FF141218</color>
+    <color name="mana_splash_wordmark_dark">#FFE6E0E9</color>
+    <color name="mana_splash_rule_dark">#FFFFB4A8</color>
+
+    <!-- DayNight semantic aliases (default = Light) -->
+    <color name="mana_splash_background">@color/mana_splash_background_light</color>
+    <color name="mana_splash_wordmark">@color/mana_splash_wordmark_light</color>
+    <color name="mana_splash_rule">@color/mana_splash_rule_light</color>
+</resources>
