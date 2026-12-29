@@ -32,10 +32,10 @@ android {
     buildToolsVersion build_versions.build_tools
     defaultConfig {
         applicationId "me.sunzheng.mana"
-        minSdk build_versions.min_sdk
-        targetSdk build_versions.target_sdk
-        versionCode 20409
-        versionName "2.4.9"
+        minSdkVersion build_versions.min_sdk
+        targetSdkVersion build_versions.target_sdk
+        versionCode 20602
+        versionName "2.6.2"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         vectorDrawables.useSupportLibrary = true
         signingConfig signingConfigs.release
