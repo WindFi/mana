@@ -1,0 +1,262 @@
+name: Deploy to Google Play
+
+on:
+  workflow_run:
+    workflows: ["Build Android APK"]
+    types: [completed]
+    # 严禁配置 branches 过滤，否则 tag 推送触发的 run 不会命中本工作流
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "上游 Build Android APK 的 Workflow Run ID（用于手动补传/演练）"
+        required: true
+        type: string
+      track:
+        description: "Google Play 发布轨道"
+        required: true
+        default: "production"
+        type: choice
+        options: [production, internal, alpha, beta]
+      status:
+        description: "发布状态（draft=草稿不自动发版，completed=立即提交发布）"
+        required: true
+        default: "draft"
+        type: choice
+        options: [draft, completed]
+      changes_not_sent_for_review:
+        description: "仅当 Play Console 存在待处理审核/前台服务声明报错时设为 true"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: deploy-google-play
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate release artifact & master lineage
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
+    outputs:
+      should_deploy: ${{ steps.check.outputs.should_deploy }}
+      run_id: ${{ steps.check.outputs.run_id }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      run_url: ${{ steps.check.outputs.run_url }}
+    steps:
+      - name: Check upstream release artifact, tag & master lineage
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          WR_RUN_ID: ${{ github.event.workflow_run.id }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_HTML_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          ARTIFACT_NAME="release-apk"
+
+          # 1. 解析上游 run 元数据
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if ! printf '%s' "${INPUT_RUN_ID}" | grep -qE '^[0-9]+$'; then
+              echo "❌ 错误：run_id 必须为纯数字，当前为 '${INPUT_RUN_ID}'"
+              exit 1
+            fi
+            RUN_ID="${INPUT_RUN_ID}"
+            RUN_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
+            RUN_PATH=$(printf '%s' "${RUN_JSON}" | jq -r '.path // ""')
+            if [ "${RUN_PATH}" != ".github/workflows/build-apk.yml" ]; then
+              echo "❌ 错误：Run ${RUN_ID} 所属工作流为 '${RUN_PATH}'（预期 '.github/workflows/build-apk.yml'），终止补传。"
+              exit 1
+            fi
+            RUN_CONCLUSION=$(printf '%s' "${RUN_JSON}" | jq -r '.conclusion // ""')
+            if [ "${RUN_CONCLUSION}" != "success" ]; then
+              echo "❌ 错误：上游 Run ${RUN_ID} 状态为 '${RUN_CONCLUSION}'（需为 success），终止补传。"
+              exit 1
+            fi
+            HEAD_SHA=$(printf '%s' "${RUN_JSON}" | jq -r '.head_sha')
+            HEAD_BRANCH=$(printf '%s' "${RUN_JSON}" | jq -r '.head_branch // ""')
+            RUN_URL=$(printf '%s' "${RUN_JSON}" | jq -r '.html_url')
+          else
+            RUN_ID="${WR_RUN_ID}"
+            HEAD_SHA="${WR_HEAD_SHA}"
+            HEAD_BRANCH="${WR_HEAD_BRANCH}"
+            RUN_URL="${WR_HTML_URL}"
+          fi
+
+          # 2. 核验上游是否产出了未过期的 release-apk（普通 push master 与 --follow-tags 跳过分支均无此产物）
+          HAS_ARTIFACT=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq "[.artifacts[] | select(.name == \"${ARTIFACT_NAME}\" and .expired == false)] | length")
+          if [ "${HAS_ARTIFACT}" -eq 0 ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "❌ 错误：Run ${RUN_ID} 未找到可用的 ${ARTIFACT_NAME} 产物（非 tag 发布构建或已超 30 天过期）。"
+              exit 1
+            fi
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "⏭️ Run ${RUN_ID} 未产出 ${ARTIFACT_NAME}（非 tag 发布构建），安全跳过 Google Play 上传。"
+            echo "⏭️ 上游 Run [#${RUN_ID}](${RUN_URL}) 非 tag 发布构建（无 \`${ARTIFACT_NAME}\`），已跳过 Google Play 上传。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 3. 核验指向 HEAD_SHA 的合法 vX.Y.Z tag（支持全量分页，优先匹配 HEAD_BRANCH）
+          MATCHED_TAGS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/tags?per_page=100" \
+            | jq -s -r --arg sha "${HEAD_SHA}" 'add | [.[] | select(.commit.sha == $sha and (.name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))] | .[].name')
+          TAG=""
+          if printf '%s' "${HEAD_BRANCH}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            && printf '%s\n' "${MATCHED_TAGS}" | grep -qxF "${HEAD_BRANCH}"; then
+            TAG="${HEAD_BRANCH}"
+          else
+            TAG=$(printf '%s\n' "${MATCHED_TAGS}" | sort -V | tail -n 1)
+          fi
+          if [ -z "${TAG}" ]; then
+            echo "❌ 安全拦截：Run ${RUN_ID} 对应提交 ${HEAD_SHA} 未命中合法 vX.Y.Z tag（可能 tag 已被删除）。"
+            exit 1
+          fi
+
+          # 4. 强制校验 master 血缘：tag 所指 commit 必须在 master 历史中
+          COMPARE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${HEAD_SHA}...master" 2>/dev/null \
+            || echo '{"status":"error","behind_by":1}')
+          COMPARE_STATUS=$(printf '%s' "${COMPARE_JSON}" | jq -r '.status // "error"')
+          BEHIND_BY=$(printf '%s' "${COMPARE_JSON}" | jq -r '.behind_by // 1')
+          if [ "${BEHIND_BY}" != "0" ] || { [ "${COMPARE_STATUS}" != "identical" ] && [ "${COMPARE_STATUS}" != "ahead" ]; }; then
+            echo "❌ 安全拦截：tag ${TAG} 指向的提交 ${HEAD_SHA} 不在 master 历史中（compare status=${COMPARE_STATUS}, behind_by=${BEHIND_BY}），已拒绝上传 Google Play。"
+            {
+              echo "### 🛑 已拦截非 master 历史标签上传"
+              echo ""
+              echo "- Tag：\`${TAG}\`"
+              echo "- Commit：\`${HEAD_SHA}\`"
+              echo "- Compare 结果：\`status=${COMPARE_STATUS}\`, \`behind_by=${BEHIND_BY}\`"
+              echo "- 原因：仅允许合入 \`master\` 历史的提交发布至 Google Play。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "✅ Preflight 通过：tag=${TAG}, commit=${HEAD_SHA}, master compare=${COMPARE_STATUS}"
+          {
+            echo "should_deploy=true"
+            echo "run_id=${RUN_ID}"
+            echo "release_tag=${TAG}"
+            echo "run_url=${RUN_URL}"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Upload APK to Google Play
+    needs: preflight
+    if: needs.preflight.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    # 不启用 Required reviewers；仅用于隔离 GOOGLE_PLAY_SERVICE_ACCOUNT_JSON 与记录 GitHub Deployments
+    environment: google-play
+    steps:
+      - name: Verify Google Play service account secret
+        env:
+          SA_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SA_JSON}" ]; then
+            echo "❌ 错误：GitHub Environment 'google-play' 中未配置 Secret 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON'。"
+            echo "💡 请前往仓库 Settings -> Environments -> google-play 添加服务账号 JSON 密钥。"
+            exit 1
+          fi
+          if ! python3 -c 'import json, os, sys; d = json.loads(os.environ["SA_JSON"]); sys.exit(0 if isinstance(d, dict) and d.get("client_email") and d.get("private_key") else 1)' 2>/dev/null; then
+            echo "❌ 错误：Secret 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON' 不是有效的 Google Service Account JSON（缺少 client_email 或 private_key）。"
+            exit 1
+          fi
+
+      - name: Download signed release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: release-apk
+          path: ./release-artifact
+          run-id: ${{ needs.preflight.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Locate & verify single signed APK
+        id: locate
+        run: |
+          set -euo pipefail
+          mapfile -t APKS < <(find ./release-artifact -maxdepth 2 -type f -name '*.apk' | sort)
+          if [ "${#APKS[@]}" -ne 1 ]; then
+            echo "❌ 错误：预期在 release-apk 中找到恰好 1 个 .apk 文件，实际找到 ${#APKS[@]} 个。"
+            printf '  - %s\n' "${APKS[@]}" || true
+            exit 1
+          fi
+          APK_PATH="${APKS[0]}"
+          if [ ! -s "${APK_PATH}" ]; then
+            echo "❌ 错误：APK 文件为空：${APK_PATH}"
+            exit 1
+          fi
+          APK_DIR="$(dirname "${APK_PATH}")"
+          APK_NAME="$(basename "${APK_PATH}")"
+          if [ -f "${APK_DIR}/SHA256SUMS" ]; then
+            echo "🔐 校验 SHA256SUMS 完整性..."
+            (cd "${APK_DIR}" && sha256sum -c SHA256SUMS)
+          else
+            echo "ℹ️ 当前 release-apk 未附带 SHA256SUMS（兼容历史构建），跳过校验。"
+          fi
+          echo "📦 待上传 APK：${APK_NAME}"
+          ls -lh "${APK_PATH}"
+          {
+            echo "apk_path=${APK_PATH}"
+            echo "apk_name=${APK_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release notes (<= 500 chars)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p whatsnew
+          NOTES=$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""' 2>/dev/null || true)
+          # Google Play 单语种发布说明上限 500 字符（按 Unicode 字符截断，避免截断 UTF-8）
+          printf '%s' "${NOTES}" \
+            | python3 -c 'import os, sys; s = sys.stdin.read().strip() or ("Release " + os.environ["RELEASE_TAG"]); print(s[:497] + "..." if len(s) > 500 else s)' \
+            > whatsnew/whatsnew-en-US
+
+      - name: Upload to Google Play Store
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: me.sunzheng.mana
+          releaseFiles: ${{ steps.locate.outputs.apk_path }}
+          releaseName: ${{ needs.preflight.outputs.release_tag }}
+          track: ${{ inputs.track || 'production' }}
+          status: ${{ inputs.status || 'draft' }}
+          whatsNewDirectory: whatsnew
+          changesNotSentForReview: ${{ inputs.changes_not_sent_for_review == true }}
+
+      - name: Write deployment summary
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          RUN_ID: ${{ needs.preflight.outputs.run_id }}
+          RUN_URL: ${{ needs.preflight.outputs.run_url }}
+          APK_NAME: ${{ steps.locate.outputs.apk_name }}
+          TARGET_TRACK: ${{ inputs.track || 'production' }}
+          TARGET_STATUS: ${{ inputs.status || 'draft' }}
+          CHANGES_NOT_SENT: ${{ inputs.changes_not_sent_for_review == true }}
+        run: |
+          {
+            echo "### 🚀 已上传至 Google Play Console"
+            echo ""
+            echo "| 字段 | 值 |"
+            echo "| :--- | :--- |"
+            echo "| 版本标签 | \`${RELEASE_TAG}\` |"
+            echo "| 上传文件 | \`${APK_NAME}\` |"
+            echo "| 上游构建 | [#${RUN_ID}](${RUN_URL}) |"
+            echo "| 发布轨道 | \`${TARGET_TRACK}\` |"
+            echo "| 发布状态 | \`${TARGET_STATUS}\` |"
+            echo "| 跳过自动送审 | \`${CHANGES_NOT_SENT}\` |"
+            echo ""
+            if [ "${TARGET_STATUS}" = "draft" ]; then
+              echo "👉 当前为 **草稿态（draft）**，不会自动向用户推送。请前往 Google Play Console → 正式版（Production）检查无误后手动点击发布。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
