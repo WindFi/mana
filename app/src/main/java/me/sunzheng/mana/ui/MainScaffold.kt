@@ -69,8 +69,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigationevent.NavigationEventTransitionState
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ui.components.LocalManaImageLoader
 import me.sunzheng.mana.ui.components.ManaBrandTopAppBar
@@ -137,6 +141,16 @@ private val ShellNavRailWidth = 80.dp
 
 /** Epsilon used to determine when the collapsing top bar has settled at its minimum height. */
 internal const val TOP_BAR_SETTLED_COLLAPSED_EPSILON_PX = 0.5f
+
+/**
+ * Duration to keep shell chrome composed after a cancelled predictive back gesture returns
+ * `transitionState` to [NavigationEventTransitionState.Idle], covering the
+ * `SeekableTransitionState` spring-back animation of secondary routes (detail popExit is 300ms).
+ */
+internal const val PREDICTIVE_BACK_CANCEL_SETTLE_MS = 320L
+
+private val IdleNavEventTransitionState: StateFlow<NavigationEventTransitionState> =
+    MutableStateFlow(NavigationEventTransitionState.Idle)
 
 /**
  * 三栏模型：顺序固定为 首页 / 收藏 / 我的（架构 7.2），图标选中态实心、未选中态线性。
@@ -229,6 +243,44 @@ internal fun shellChromeInteractive(
     visibleRoutes: List<String?>,
     tabRoutes: List<String> = ShellTab.entries.map { it.route },
 ): Boolean = visibleRoutes.none { route -> route != null && route !in tabRoutes }
+
+/**
+ * Returns whether [state] represents an active predictive back gesture.
+ */
+internal fun isPredictiveBackTransition(state: NavigationEventTransitionState): Boolean =
+    state is NavigationEventTransitionState.InProgress &&
+        state.direction == NavigationEventTransitionState.TRANSITIONING_BACK
+
+/**
+ * Returns the primary tab route behind the current secondary route while a predictive back gesture
+ * is running, or `null` when idle, already on a primary tab, or revealing a non-tab route.
+ */
+internal fun resolvePredictiveBackTabRoute(
+    currentRoute: String?,
+    previousRoute: String?,
+    isPredictiveBackInProgress: Boolean,
+    tabRoutes: List<String> = ShellTab.entries.map { it.route },
+): String? {
+    if (!isPredictiveBackInProgress) return null
+    if (currentRoute == null || currentRoute in tabRoutes) return null
+    if (previousRoute == null || previousRoute !in tabRoutes) return null
+    return previousRoute
+}
+
+/**
+ * Merges [predictiveBackRoute] into [visibleRoutes] so shell chrome composes and binds to the
+ * revealed primary tab during predictive back gestures, even though Navigation Compose's
+ * `prepareForTransition` does not add the previous entry to `NavController.visibleEntries`.
+ */
+internal fun effectiveShellVisibleRoutes(
+    visibleRoutes: List<String?>,
+    predictiveBackRoute: String?,
+): List<String?> =
+    if (predictiveBackRoute != null && predictiveBackRoute !in visibleRoutes) {
+        visibleRoutes + predictiveBackRoute
+    } else {
+        visibleRoutes
+    }
 
 /**
  * Computes [LocalShellTabInsets] for primary tab pages across narrow and wide layouts.
@@ -502,10 +554,40 @@ fun MainScaffold(
     val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
     val tabRoutes = remember { ShellTab.entries.map { it.route } }
     val visibleRoutes = remember(visibleEntries) { visibleEntries.map { it.destination.route } }
-    val composeChrome = shouldComposeShellChrome(currentRoute, visibleRoutes, tabRoutes)
+    val navEventDispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
+    val navEventTransitionState by (navEventDispatcher?.transitionState ?: IdleNavEventTransitionState)
+        .collectAsStateWithLifecycle()
+    val previousBackStackRoute = navController.previousBackStackEntry?.destination?.route
+    val predictiveBackTabRoute = resolvePredictiveBackTabRoute(
+        currentRoute = currentRoute,
+        previousRoute = previousBackStackRoute,
+        isPredictiveBackInProgress = isPredictiveBackTransition(navEventTransitionState),
+        tabRoutes = tabRoutes,
+    )
+    var heldPredictiveBackRoute by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(predictiveBackTabRoute, currentRoute, previousBackStackRoute) {
+        if (predictiveBackTabRoute != null) {
+            heldPredictiveBackRoute = predictiveBackTabRoute
+        } else if (heldPredictiveBackRoute != null) {
+            if (currentRoute in tabRoutes || heldPredictiveBackRoute != previousBackStackRoute) {
+                heldPredictiveBackRoute = null
+            } else {
+                delay(PREDICTIVE_BACK_CANCEL_SETTLE_MS)
+                heldPredictiveBackRoute = null
+            }
+        }
+    }
+    val effectivePredictiveBackRoute = predictiveBackTabRoute
+        ?: heldPredictiveBackRoute?.takeIf {
+            currentRoute !in tabRoutes && it == previousBackStackRoute
+        }
+    val effectiveVisibleRoutes = remember(visibleRoutes, effectivePredictiveBackRoute) {
+        effectiveShellVisibleRoutes(visibleRoutes, effectivePredictiveBackRoute)
+    }
+    val composeChrome = shouldComposeShellChrome(currentRoute, effectiveVisibleRoutes, tabRoutes)
     // 栏内容按「可见的一级页」派生：进入二级页的 300ms 淡入期间 currentRoute 已是详情，但栏还画在
     // 页面栈之下被逐渐盖住，标题 / 搜索 / 底栏选中态必须继续显示来源栏（见 [shellChromeTabRoute]）。
-    val chromeTab = shellChromeTabRoute(currentRoute, visibleRoutes, tabRoutes)
+    val chromeTab = shellChromeTabRoute(currentRoute, effectiveVisibleRoutes, tabRoutes)
         ?.let { route -> ShellTab.entries.firstOrNull { it.route == route } }
     // 壳层栏在二级页转场期间仍画在页面栈之下（可见但正被页面盖住）：此时它的可点区域若保持可交互，
     // 点详情页的空白处会透传到下面的首页搜索 / 底栏切栏。因此只有「可见返回栈里没有二级页」时
