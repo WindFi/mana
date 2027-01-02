@@ -1,6 +1,7 @@
 package me.sunzheng.mana.videoplayer.floating
 
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * Active playback session snapshot used to safely restore or reuse the singleTask
@@ -45,6 +46,26 @@ data class SafeBounds(
 data class WindowSize(val widthPx: Int, val heightPx: Int)
 
 data class WindowPosition(val x: Int, val y: Int)
+
+/**
+ * Proportional resize constraints locking the window to a clamped video aspect ratio.
+ */
+data class ResizeBounds(
+    val minWidthPx: Int,
+    val maxWidthPx: Int,
+    val maxHeightPx: Int,
+    val aspectRatio: Float
+) {
+    /** Computes the aspect-locked height for widthPx, clamped within [1, maxHeightPx]. */
+    fun heightForWidth(widthPx: Int): Int =
+        (widthPx / aspectRatio).roundToInt().coerceIn(1, maxHeightPx.coerceAtLeast(1))
+}
+
+/** Combined floating window size and screen-space top-left position. */
+data class WindowGeometry(
+    val size: WindowSize,
+    val position: WindowPosition
+)
 
 /**
  * Four corner snap anchors for the floating mini player window.

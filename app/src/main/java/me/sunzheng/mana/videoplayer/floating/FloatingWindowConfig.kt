@@ -12,6 +12,9 @@ object FloatingWindowConfig {
     /** Default SharedPreferences key for persisted floating window snap corner. */
     const val PREF_KEY_FLOATING_WINDOW_CORNER = "floating_window_snap_corner"
 
+    /** Default SharedPreferences key for persisted global floating window scale factor. */
+    const val PREF_KEY_FLOATING_WINDOW_SCALE = "floating_window_scale_factor"
+
     /** Default SharedPreferences key for background playback switch. */
     const val PREF_KEY_BACKGROUND_PLAYBACK = VideoPlayerConfig.PREF_KEY_BACKGROUND_PLAYBACK
 

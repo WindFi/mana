@@ -329,7 +329,7 @@ object FloatingWindowCompat {
         return if (ratio.isFinite() && ratio > 0f) ratio else DEFAULT_ASPECT_RATIO
     }
 
-    private fun resolveClampedAspectRatio(
+    internal fun resolveClampedAspectRatio(
         videoWidth: Int,
         videoHeight: Int,
         pixelWidthHeightRatio: Float
