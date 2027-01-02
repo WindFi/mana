@@ -9,6 +9,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventTransitionState
 import me.sunzheng.mana.ui.components.manaImageSemantics
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import org.junit.Assert.assertEquals
@@ -823,5 +825,109 @@ class ShellChromeCompositionTest {
         assertFalse(state.isTopBarSearchClickable(density))
         offsetPx.floatValue = -128f
         assertFalse(state.isTopBarSearchClickable(density))
+    }
+
+    @Test
+    fun isPredictiveBackTransitionMatchesOnlyActiveBackDirection() {
+        val backEvent = NavigationEvent(progress = 0.25f)
+        assertFalse(isPredictiveBackTransition(NavigationEventTransitionState.Idle))
+        assertTrue(
+            isPredictiveBackTransition(
+                NavigationEventTransitionState.InProgress(
+                    latestEvent = backEvent,
+                    direction = NavigationEventTransitionState.TRANSITIONING_BACK,
+                ),
+            ),
+        )
+        assertFalse(
+            isPredictiveBackTransition(
+                NavigationEventTransitionState.InProgress(
+                    latestEvent = backEvent,
+                    direction = NavigationEventTransitionState.TRANSITIONING_FORWARD,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun resolvePredictiveBackTabRouteReturnsPreviousTabOnlyFromSecondaryDuringGesture() {
+        assertEquals(
+            ManaRoutes.FAVORITES,
+            resolvePredictiveBackTabRoute(
+                currentRoute = detailRoute,
+                previousRoute = ManaRoutes.FAVORITES,
+                isPredictiveBackInProgress = true,
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertEquals(
+            ManaRoutes.HOME,
+            resolvePredictiveBackTabRoute(
+                currentRoute = detailRoute,
+                previousRoute = ManaRoutes.HOME,
+                isPredictiveBackInProgress = true,
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertNull(
+            resolvePredictiveBackTabRoute(
+                currentRoute = detailRoute,
+                previousRoute = ManaRoutes.FAVORITES,
+                isPredictiveBackInProgress = false,
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertNull(
+            resolvePredictiveBackTabRoute(
+                currentRoute = detailRoute,
+                previousRoute = ManaRoutes.SEARCH,
+                isPredictiveBackInProgress = true,
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertNull(
+            resolvePredictiveBackTabRoute(
+                currentRoute = ManaRoutes.HOME,
+                previousRoute = ManaRoutes.FAVORITES,
+                isPredictiveBackInProgress = true,
+                tabRoutes = tabRoutes,
+            ),
+        )
+        assertNull(
+            resolvePredictiveBackTabRoute(
+                currentRoute = detailRoute,
+                previousRoute = null,
+                isPredictiveBackInProgress = true,
+                tabRoutes = tabRoutes,
+            ),
+        )
+    }
+
+    @Test
+    fun predictiveBackFromDetailComposesRevealedTabChromeWithoutOpeningClickGate() {
+        val visibleRoutes = listOf(detailRoute)
+        val predictiveBackTabRoute = resolvePredictiveBackTabRoute(
+            currentRoute = detailRoute,
+            previousRoute = ManaRoutes.FAVORITES,
+            isPredictiveBackInProgress = true,
+            tabRoutes = tabRoutes,
+        )
+        val effectiveVisibleRoutes = effectiveShellVisibleRoutes(visibleRoutes, predictiveBackTabRoute)
+        assertTrue(shouldComposeShellChrome(detailRoute, effectiveVisibleRoutes, tabRoutes))
+        assertEquals(
+            ManaRoutes.FAVORITES,
+            shellChromeTabRoute(detailRoute, effectiveVisibleRoutes, tabRoutes),
+        )
+        assertFalse(shellChromeInteractive(visibleRoutes, tabRoutes))
+
+        // Avoid duplicating routes already present in visibleEntries.
+        assertEquals(
+            listOf(detailRoute, ManaRoutes.HOME),
+            effectiveShellVisibleRoutes(listOf(detailRoute, ManaRoutes.HOME), ManaRoutes.HOME),
+        )
+        assertEquals(
+            listOf(detailRoute),
+            effectiveShellVisibleRoutes(listOf(detailRoute), null),
+        )
     }
 }
