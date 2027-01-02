@@ -1,6 +1,7 @@
 package me.sunzheng.mana.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -9,21 +10,34 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -33,6 +47,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -55,6 +70,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -66,6 +82,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.sunzheng.mana.R
 import me.sunzheng.mana.ThemeMode
 import me.sunzheng.mana.ui.components.manaImageSemantics
+import me.sunzheng.mana.ui.motion.LocalReducedMotion
+import me.sunzheng.mana.ui.motion.SharedPillState
+import me.sunzheng.mana.ui.motion.ShellNavMotionSpec
+import me.sunzheng.mana.ui.motion.ShellPillAxis
+import me.sunzheng.mana.ui.motion.ShellTabIcon
+import me.sunzheng.mana.ui.motion.ShellTabMotionKind
+import me.sunzheng.mana.ui.motion.drawSharedPill
+import me.sunzheng.mana.ui.motion.rememberSharedPillState
+import me.sunzheng.mana.ui.motion.rememberShellNavMotionColors
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 import me.sunzheng.mana.ui.theme.ManaTheme
 import org.junit.Assert.assertEquals
@@ -104,12 +129,13 @@ class MainScaffoldTest {
     private fun setShell(
         wideWindow: Boolean = false,
         homeItemCount: Int = 60,
+        themeMode: ThemeMode = ThemeMode.LIGHT,
         onHomeItemClick: (() -> Unit)? = null,
         onHomeListPositioned: ((LayoutCoordinates) -> Unit)? = null,
         onHomeRecompose: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
-            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+            ManaTheme(themeMode = themeMode, dynamicColor = false) {
                 val shell: @Composable () -> Unit = {
                     val controller = rememberNavController()
                     navController = controller
@@ -860,6 +886,389 @@ class MainScaffoldTest {
         assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.ContentDescription))
         assertEquals(null, decorativeConfig.getOrNull(SemanticsProperties.Role))
     }
+
+    @Test
+    fun narrowBottomBarHeightRemainsConstantAt80DpAcrossTabSwitches() {
+        var navBarInsetDp = 0f
+        composeRule.setContent {
+            val density = LocalDensity.current
+            navBarInsetDp = with(density) {
+                WindowInsets.navigationBars.getBottom(this).toDp().value
+            }
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                val controller = rememberNavController()
+                navController = controller
+                MainScaffold(navController = controller) { navHostController ->
+                    NavHost(
+                        navController = navHostController,
+                        startDestination = ManaRoutes.HOME,
+                    ) {
+                        composable(ManaRoutes.HOME) {
+                            TabPage(ManaRoutes.HOME) { FakeHomePage() }
+                        }
+                        composable(ManaRoutes.FAVORITES) {
+                            TabPage(ManaRoutes.FAVORITES) { FakeFavoritesPage() }
+                        }
+                        composable(ManaRoutes.PROFILE) {
+                            TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val expectedHeightDp = 80f + navBarInsetDp
+        val initialHeight =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).getUnclippedBoundsInRoot().height.value
+        assertEquals(expectedHeightDp, initialHeight, 1.0f)
+
+        listOf(ManaRoutes.FAVORITES, ManaRoutes.PROFILE, ManaRoutes.HOME).forEach { route ->
+            selectTab(route)
+            val currentHeight = composeRule.onNodeWithTag(ShellTestTags.NAV_BAR)
+                .getUnclippedBoundsInRoot().height.value
+            assertEquals(expectedHeightDp, currentHeight, 1.0f)
+            assertEquals(initialHeight, currentHeight, 0.5f)
+        }
+    }
+
+    @Test
+    fun rapidTabSwitchMidFlightReversalSettlesOnFinalTab() {
+        // Mirror ManaNavHost's instant tab transitions (EnterTransition.None / ExitTransition.None)
+        // so the exiting TabPage's full-screen Initial-pass touch blocker does not swallow the
+        // +150ms mid-flight reversal click (NavHost otherwise defaults to a 700ms crossfade).
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                val controller = rememberNavController()
+                navController = controller
+                MainScaffold(navController = controller) { navHostController ->
+                    NavHost(
+                        navController = navHostController,
+                        startDestination = ManaRoutes.HOME,
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None },
+                    ) {
+                        composable(ManaRoutes.HOME) {
+                            TabPage(ManaRoutes.HOME) { FakeHomePage() }
+                        }
+                        composable(ManaRoutes.FAVORITES) {
+                            TabPage(ManaRoutes.FAVORITES) { FakeFavoritesPage() }
+                        }
+                        composable(ManaRoutes.PROFILE) {
+                            TabPage(ManaRoutes.PROFILE) { FakeProfilePage() }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).performClick()
+            composeRule.mainClock.advanceTimeBy(150L)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).performClick()
+            composeRule.mainClock.advanceTimeBy(1_000L)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+
+        assertOnlyTabOnBackStack(ManaRoutes.FAVORITES)
+        composeRule.onNodeWithTag(FakeFavoritesListTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.FAVORITES)).assertIsSelected()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsNotSelected()
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.PROFILE)).assertIsNotSelected()
+    }
+
+    @Test
+    fun reclickingSelectedTabIsIdempotent() {
+        var homeRecomposeCount = 0
+        setShell(onHomeRecompose = { homeRecomposeCount += 1 })
+        composeRule.waitForIdle()
+        val initialCount = homeRecomposeCount
+
+        repeat(3) {
+            composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).performClick()
+            composeRule.waitForIdle()
+        }
+
+        assertOnlyTabOnBackStack(ManaRoutes.HOME)
+        assertEquals(initialCount, homeRecomposeCount)
+        composeRule.onNodeWithTag(ShellTestTags.navItem(ManaRoutes.HOME)).assertIsSelected()
+    }
+
+    @Test
+    fun wideWindowNavigationRailSwitchesTabsWithConstantWidth() {
+        setShell(wideWindow = true)
+        composeRule.waitForIdle()
+
+        val initialWidth =
+            composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot().width.value
+        composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
+
+        listOf(ManaRoutes.PROFILE, ManaRoutes.FAVORITES, ManaRoutes.HOME).forEach { route ->
+            selectTab(route)
+            assertOnlyTabOnBackStack(route)
+            val width =
+                composeRule.onNodeWithTag(ShellTestTags.NAV_RAIL).getBoundsInRoot().width.value
+            assertEquals(initialWidth, width, 0.5f)
+            composeRule.onNodeWithTag(ShellTestTags.NAV_BAR).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun darkThemeSwitchesTabsCleanly() {
+        setShell(themeMode = ThemeMode.DARK)
+        composeRule.waitForIdle()
+
+        listOf(ManaRoutes.FAVORITES, ManaRoutes.PROFILE, ManaRoutes.HOME).forEach { route ->
+            selectTab(route)
+            assertOnlyTabOnBackStack(route)
+            composeRule.onNodeWithTag(ShellTestTags.navItem(route)).assertIsSelected()
+        }
+    }
+
+    @Test
+    fun reducedMotionShellTabIconRendersCleanly() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                ManaTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
+                    val colors = rememberShellNavMotionColors()
+                    ShellTabIcon(
+                        kind = ShellTabMotionKind.Favorites,
+                        selected = true,
+                        selectedIcon = ShellIcons.FavoriteFilled,
+                        unselectedIcon = ShellIcons.FavoriteOutlined,
+                        colors = colors,
+                        reducedMotion = true,
+                        modifier = Modifier.testTag("reduced-motion-icon"),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reduced-motion-icon").assertIsDisplayed()
+    }
+
+    @Test
+    fun reducedMotionRestoreDoesNotReplaySelectedIconMotion() {
+        var reducedMotion by mutableStateOf(true)
+        var selected by mutableStateOf(true)
+
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .testTag("icon-motion-probe"),
+                ) {
+                    val colors = rememberShellNavMotionColors()
+                    ShellTabIcon(
+                        kind = ShellTabMotionKind.Favorites,
+                        selected = selected,
+                        selectedIcon = ShellIcons.FavoriteFilled,
+                        unselectedIcon = ShellIcons.FavoriteOutlined,
+                        colors = colors,
+                        reducedMotion = reducedMotion,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val probeNode = composeRule.onNodeWithTag("icon-motion-probe")
+        val restingPixels = probeNode.captureToImage()
+
+        // Restore reducedMotion (true -> false) without changing selection; Favorites must stay resting.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.runOnIdle { reducedMotion = false }
+            composeRule.mainClock.advanceTimeBy(115L)
+            composeRule.mainClock.advanceTimeByFrame()
+            val afterRestorePixels = probeNode.captureToImage()
+            assertImagesEqual(
+                "Favorites icon must not replay when reducedMotion changes true -> false",
+                restingPixels,
+                afterRestorePixels,
+            )
+
+            // Sanity check: a real selection change (false -> true) does animate pixels at peak (115ms).
+            composeRule.runOnIdle { selected = false }
+            composeRule.mainClock.advanceTimeBy(400L)
+            composeRule.runOnIdle { selected = true }
+            composeRule.mainClock.advanceTimeBy(115L)
+            composeRule.mainClock.advanceTimeByFrame()
+            val afterRealSelectPixels = probeNode.captureToImage()
+            assertTrue(
+                "Expected real selection change to animate Favorites icon pixels at peak",
+                !imagesEqual(restingPixels, afterRealSelectPixels),
+            )
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun sharedPillHasNoRedStrokeDuringMotionOrAtRest() {
+        var surfaceColor = Color.Unspecified
+        var pillFillColor = Color.Unspecified
+        var pillState: SharedPillState? = null
+        var restWidthPx = 0f
+
+        composeRule.setContent {
+            ManaTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                val density = LocalDensity.current
+                val colors = rememberShellNavMotionColors()
+                val surface = MaterialTheme.colorScheme.surface
+                val state = rememberSharedPillState(
+                    axis = ShellPillAxis.Horizontal,
+                    reducedMotion = false,
+                )
+                surfaceColor = surface
+                pillFillColor = colors.pillFill
+                pillState = state
+                restWidthPx = with(density) { ShellNavMotionSpec.NarrowPillRestWidth.toPx() }
+                val crossCenterPx = with(density) { 40.dp.toPx() }
+                val homeCenterPx = with(density) { 60.dp.toPx() }
+                val favoritesCenterPx = with(density) { 160.dp.toPx() }
+                val profileCenterPx = with(density) { 260.dp.toPx() }
+
+                LaunchedEffect(state) {
+                    state.registerSlot(ManaRoutes.HOME, homeCenterPx, crossCenterPx, restWidthPx, ManaRoutes.HOME)
+                    state.registerSlot(ManaRoutes.FAVORITES, favoritesCenterPx, crossCenterPx, restWidthPx, ManaRoutes.HOME)
+                    state.registerSlot(ManaRoutes.PROFILE, profileCenterPx, crossCenterPx, restWidthPx, ManaRoutes.HOME)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(width = 320.dp, height = 80.dp)
+                        .background(surface)
+                        .drawSharedPill(state = state, colors = colors, density = density)
+                        .testTag("pill-stroke-probe"),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val probeNode = composeRule.onNodeWithTag("pill-stroke-probe")
+        val restBitmap = probeNode.captureToImage()
+        val restSpan = assertOnlyPillFillAndGetSpanX(
+            bitmap = restBitmap,
+            surface = surfaceColor,
+            pillFill = pillFillColor,
+            label = "horizontal rest",
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.runOnIdle {
+                requireNotNull(pillState).animateToRoute(ManaRoutes.PROFILE, restWidthPx)
+            }
+            composeRule.mainClock.advanceTimeBy(120L)
+            composeRule.mainClock.advanceTimeByFrame()
+            val movingBitmap = probeNode.captureToImage()
+            val movingSpan = assertOnlyPillFillAndGetSpanX(
+                bitmap = movingBitmap,
+                surface = surfaceColor,
+                pillFill = pillFillColor,
+                label = "horizontal moving",
+            )
+            assertTrue(
+                "Expected moving pill pixel span ($movingSpan) > resting span ($restSpan)",
+                movingSpan > restSpan,
+            )
+
+            composeRule.mainClock.advanceTimeBy(1_000L)
+            composeRule.mainClock.advanceTimeByFrame()
+            val settledBitmap = probeNode.captureToImage()
+            val settledSpan = assertOnlyPillFillAndGetSpanX(
+                bitmap = settledBitmap,
+                surface = surfaceColor,
+                pillFill = pillFillColor,
+                label = "horizontal settled",
+            )
+            assertEquals(restSpan.toFloat(), settledSpan.toFloat(), 2f)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
+}
+
+/**
+ * Verifies every pixel in [bitmap] belongs solely to the [surface] <-> [pillFill] blend interval
+ * (rejecting any primary/red speed stroke), ensures non-empty fill, and returns horizontal span.
+ */
+private fun assertOnlyPillFillAndGetSpanX(
+    bitmap: ImageBitmap,
+    surface: Color,
+    pillFill: Color,
+    label: String,
+): Int {
+    val map = bitmap.toPixelMap()
+    val tolerance = 0.04f
+    val minR = minOf(surface.red, pillFill.red) - tolerance
+    val maxR = maxOf(surface.red, pillFill.red) + tolerance
+    val minG = minOf(surface.green, pillFill.green) - tolerance
+    val maxG = maxOf(surface.green, pillFill.green) + tolerance
+    val minB = minOf(surface.blue, pillFill.blue) - tolerance
+    val maxB = maxOf(surface.blue, pillFill.blue) + tolerance
+
+    var pillPixels = 0
+    var minX = Int.MAX_VALUE
+    var maxX = Int.MIN_VALUE
+    var unexpectedCount = 0
+    var firstUnexpected = ""
+
+    for (y in 0 until bitmap.height) {
+        for (x in 0 until bitmap.width) {
+            val px = map[x, y]
+            val inInterval = px.red in minR..maxR && px.green in minG..maxG && px.blue in minB..maxB
+            if (!inInterval) {
+                unexpectedCount += 1
+                if (firstUnexpected.isEmpty()) {
+                    firstUnexpected = "($x,$y)=(r=${px.red},g=${px.green},b=${px.blue})"
+                }
+            }
+            val distToFill = kotlin.math.abs(px.red - pillFill.red) +
+                kotlin.math.abs(px.green - pillFill.green) +
+                kotlin.math.abs(px.blue - pillFill.blue)
+            if (distToFill < 0.06f) {
+                pillPixels += 1
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+            }
+        }
+    }
+    assertTrue("Expected non-empty pill fill pixels for $label", pillPixels > 0)
+    assertEquals(
+        "Unexpected non-fill/stroke pixels detected for $label (first=$firstUnexpected)",
+        0,
+        unexpectedCount,
+    )
+    return maxX - minX + 1
+}
+
+private fun imagesEqual(first: ImageBitmap, second: ImageBitmap): Boolean {
+    if (first.width != second.width || first.height != second.height) return false
+    val firstMap = first.toPixelMap()
+    val secondMap = second.toPixelMap()
+    for (y in 0 until first.height) {
+        for (x in 0 until first.width) {
+            if (firstMap[x, y] != secondMap[x, y]) return false
+        }
+    }
+    return true
+}
+
+private fun assertImagesEqual(message: String, expected: ImageBitmap, actual: ImageBitmap) {
+    assertEquals("$message (width)", expected.width, actual.width)
+    assertEquals("$message (height)", expected.height, actual.height)
+    assertTrue(message, imagesEqual(expected, actual))
 }
 
 /** 等待系统退场动画把 Activity 带到 finish / DESTROYED 的上限。 */

@@ -15,12 +15,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -75,12 +80,21 @@ import me.sunzheng.mana.ui.motion.BOTTOM_BAR_SETTLED_SHOWN_THRESHOLD
 import me.sunzheng.mana.ui.motion.BottomBarRouteTransition
 import me.sunzheng.mana.ui.motion.LocalReducedMotion
 import me.sunzheng.mana.ui.motion.LocalShellBottomBarController
+import me.sunzheng.mana.ui.motion.ShellNavMotionSpec
+import me.sunzheng.mana.ui.motion.ShellPillAxis
+import me.sunzheng.mana.ui.motion.ShellTabIcon
+import me.sunzheng.mana.ui.motion.ShellTabMotionKind
 import me.sunzheng.mana.ui.motion.animatedBottomInset
+import me.sunzheng.mana.ui.motion.drawSharedPill
 import me.sunzheng.mana.ui.motion.isReducedMotionEnabled
+import me.sunzheng.mana.ui.motion.rememberSharedPillState
 import me.sunzheng.mana.ui.motion.rememberShellBottomBarMotionState
+import me.sunzheng.mana.ui.motion.rememberShellNavMotionColors
 import me.sunzheng.mana.ui.motion.resolveBottomBarRouteTransition
 import me.sunzheng.mana.ui.motion.shellBottomBarSemantics
 import me.sunzheng.mana.ui.motion.shellBottomBarTranslation
+import me.sunzheng.mana.ui.motion.shellPillHost
+import me.sunzheng.mana.ui.motion.shellPillSlot
 import me.sunzheng.mana.ui.navigation.ManaNavHost
 import me.sunzheng.mana.ui.navigation.ManaRoutes
 
@@ -130,24 +144,28 @@ internal const val TOP_BAR_SETTLED_COLLAPSED_EPSILON_PX = 0.5f
 internal enum class ShellTab(
     val route: String,
     @StringRes val labelRes: Int,
+    val motionKind: ShellTabMotionKind,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
     Home(
         route = ManaRoutes.HOME,
         labelRes = R.string.compose_shell_tab_home,
+        motionKind = ShellTabMotionKind.Home,
         selectedIcon = ShellIcons.HomeFilled,
         unselectedIcon = ShellIcons.HomeOutlined,
     ),
     Favorites(
         route = ManaRoutes.FAVORITES,
         labelRes = R.string.title_activity_favorites,
+        motionKind = ShellTabMotionKind.Favorites,
         selectedIcon = ShellIcons.FavoriteFilled,
         unselectedIcon = ShellIcons.FavoriteOutlined,
     ),
     Profile(
         route = ManaRoutes.PROFILE,
         labelRes = R.string.compose_shell_tab_profile,
+        motionKind = ShellTabMotionKind.Profile,
         selectedIcon = ShellIcons.PersonFilled,
         unselectedIcon = ShellIcons.PersonOutlined,
     ),
@@ -784,7 +802,12 @@ fun MainScaffold(
                     )
                 }
                 if (shellChrome && !isWide) {
-                    NavigationBar(
+                    ShellNavigationBar(
+                        selectedRoute = chromeTab?.route,
+                        chromeInteractive = chromeInteractive,
+                        bottomBarHidden = bottomBarState.isHidden || bottomBarState.isHiddenForSemantics,
+                        reducedMotion = reducedMotion,
+                        onSelectTab = ::navigateToTab,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             // Apply graphicsLayer before testTag so NAV_BAR bounds reflect
@@ -799,40 +822,16 @@ fun MainScaffold(
                                     tabInsetsState.bottomInset = measured
                                 }
                             },
-                    ) {
-                        ShellTab.entries.forEach { tab ->
-                            val selected = tab.route == chromeTab?.route
-                            NavigationBarItem(
-                                modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                                selected = selected,
-                                // Guard against clicks during secondary transitions or while the
-                                // bottom bar is hidden/sliding out (FIX-1 / FIX-6).
-                                onClick = {
-                                    val canClick = chromeInteractive &&
-                                        !bottomBarState.isHidden &&
-                                        !bottomBarState.isHiddenForSemantics &&
-                                        !selected
-                                    if (canClick) navigateToTab(tab.route)
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) {
-                                            tab.selectedIcon
-                                        } else {
-                                            tab.unselectedIcon
-                                        },
-                                        contentDescription = null,
-                                    )
-                                },
-                                label = { Text(text = stringResource(tab.labelRes)) },
-                            )
-                        }
-                    }
+                    )
                 }
             }
 
             if (shellChrome && isWide) {
-                NavigationRail(
+                ShellNavigationRail(
+                    selectedRoute = chromeTab?.route,
+                    chromeInteractive = chromeInteractive,
+                    reducedMotion = reducedMotion,
+                    onSelectTab = ::navigateToTab,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .clipToBounds()
@@ -861,29 +860,7 @@ fun MainScaffold(
                                 tabInsetsState.startInset = measured
                             }
                         },
-                ) {
-                    ShellTab.entries.forEach { tab ->
-                        val selected = tab.route == chromeTab?.route
-                        NavigationRailItem(
-                            modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
-                            selected = selected,
-                            onClick = {
-                                if (chromeInteractive && !selected) navigateToTab(tab.route)
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) {
-                                        tab.selectedIcon
-                                    } else {
-                                        tab.unselectedIcon
-                                    },
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(text = stringResource(tab.labelRes)) },
-                        )
-                    }
-                }
+                )
             }
 
             // (2) 页面栈：显式叠在 Scaffold 与 NavigationRail 之上。BoxWithConstraints 子节点按声明顺序绘制，
@@ -911,6 +888,164 @@ fun MainScaffold(
                     LocalContentColor provides MaterialTheme.colorScheme.onBackground,
                 ) {
                     navHostContent(navController)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellNavigationBar(
+    selectedRoute: String?,
+    chromeInteractive: Boolean,
+    bottomBarHidden: Boolean,
+    reducedMotion: Boolean,
+    onSelectTab: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val pillColors = rememberShellNavMotionColors()
+    val pillState = rememberSharedPillState(
+        axis = ShellPillAxis.Horizontal,
+        reducedMotion = reducedMotion,
+    )
+    val restWidthPx = with(density) { ShellNavMotionSpec.NarrowPillRestWidth.toPx() }
+    val containerColor = NavigationBarDefaults.containerColor
+
+    LaunchedEffect(selectedRoute, reducedMotion) {
+        if (reducedMotion) {
+            pillState.snapToRoute(selectedRoute, restWidthPx)
+        } else {
+            pillState.animateToRoute(selectedRoute, restWidthPx)
+        }
+    }
+
+    // Keep the outer Surface carrying containerColor/tonalElevation and existing modifiers;
+    // inner NavigationBar clears tonalElevation and explicitly preserves baseline contentColor (FIX-3).
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+        tonalElevation = NavigationBarDefaults.Elevation,
+    ) {
+        Box(
+            modifier = Modifier
+                .shellPillHost(pillState)
+                .drawSharedPill(state = pillState, colors = pillColors, density = density),
+        ) {
+            NavigationBar(
+                containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.contentColorFor(containerColor),
+                tonalElevation = 0.dp,
+            ) {
+                ShellTab.entries.forEach { tab ->
+                    val selected = tab.route == selectedRoute
+                    NavigationBarItem(
+                        modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                        selected = selected,
+                        colors = NavigationBarItemDefaults.colors(
+                            indicatorColor = Color.Transparent,
+                        ),
+                        // Guard against clicks during secondary transitions or while the
+                        // bottom bar is hidden/sliding out.
+                        onClick = {
+                            val canClick = chromeInteractive &&
+                                !bottomBarHidden &&
+                                !selected
+                            if (canClick) onSelectTab(tab.route)
+                        },
+                        icon = {
+                            ShellTabIcon(
+                                kind = tab.motionKind,
+                                selected = selected,
+                                selectedIcon = tab.selectedIcon,
+                                unselectedIcon = tab.unselectedIcon,
+                                colors = pillColors,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.shellPillSlot(
+                                    state = pillState,
+                                    route = tab.route,
+                                    restLengthPx = restWidthPx,
+                                    selectedRoute = selectedRoute,
+                                ),
+                            )
+                        },
+                        label = { Text(text = stringResource(tab.labelRes)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellNavigationRail(
+    selectedRoute: String?,
+    chromeInteractive: Boolean,
+    reducedMotion: Boolean,
+    onSelectTab: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val pillColors = rememberShellNavMotionColors()
+    val pillState = rememberSharedPillState(
+        axis = ShellPillAxis.Vertical,
+        reducedMotion = reducedMotion,
+    )
+    val restHeightPx = with(density) { ShellNavMotionSpec.WidePillRestHeight.toPx() }
+    val containerColor = NavigationRailDefaults.ContainerColor
+
+    LaunchedEffect(selectedRoute, reducedMotion) {
+        if (reducedMotion) {
+            pillState.snapToRoute(selectedRoute, restHeightPx)
+        } else {
+            pillState.animateToRoute(selectedRoute, restHeightPx)
+        }
+    }
+
+    // Outer Surface keeps the existing clipToBounds/layout/testTag/onSizeChanged chain;
+    // inner NavigationRail preserves baseline contentColor (FIX-3).
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+    ) {
+        Box(
+            modifier = Modifier
+                .shellPillHost(pillState)
+                .drawSharedPill(state = pillState, colors = pillColors, density = density),
+        ) {
+            NavigationRail(
+                containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.contentColorFor(containerColor),
+            ) {
+                ShellTab.entries.forEach { tab ->
+                    val selected = tab.route == selectedRoute
+                    NavigationRailItem(
+                        modifier = Modifier.testTag(ShellTestTags.navItem(tab.route)),
+                        selected = selected,
+                        colors = NavigationRailItemDefaults.colors(
+                            indicatorColor = Color.Transparent,
+                        ),
+                        onClick = {
+                            if (chromeInteractive && !selected) onSelectTab(tab.route)
+                        },
+                        icon = {
+                            ShellTabIcon(
+                                kind = tab.motionKind,
+                                selected = selected,
+                                selectedIcon = tab.selectedIcon,
+                                unselectedIcon = tab.unselectedIcon,
+                                colors = pillColors,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.shellPillSlot(
+                                    state = pillState,
+                                    route = tab.route,
+                                    restLengthPx = restHeightPx,
+                                    selectedRoute = selectedRoute,
+                                ),
+                            )
+                        },
+                        label = { Text(text = stringResource(tab.labelRes)) },
+                    )
                 }
             }
         }
