@@ -187,6 +187,7 @@
     <string name="mini_player_pause">一時停止</string>
     <string name="mini_player_maximize">最大化</string>
     <string name="mini_player_close">閉じる</string>
+    <string name="mini_player_resize">サイズ変更</string>
 
     <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
     <string name="compose_shell_tab_home">ホーム</string>

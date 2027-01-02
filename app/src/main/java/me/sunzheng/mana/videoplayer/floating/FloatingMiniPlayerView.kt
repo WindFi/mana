@@ -1,7 +1,9 @@
 package me.sunzheng.mana.videoplayer.floating
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Outline
+import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.Gravity
@@ -15,6 +17,7 @@ import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import androidx.appcompat.widget.AppCompatImageButton
+import androidx.appcompat.widget.AppCompatImageView
 import androidx.core.content.ContextCompat
 import me.sunzheng.mana.R
 import kotlin.math.roundToInt
@@ -30,6 +33,14 @@ internal interface FloatingMiniPlayerActionListener {
 
     /** Reports screen-space release velocity (px/s) when a drag gesture finishes. */
     fun onDragEnd(velocityX: Float, velocityY: Float)
+
+    fun onResizeStart()
+
+    /** Reports screen-raw resize handle displacement (deltaRawX, deltaRawY) relative to touch down. */
+    fun onResizeOffset(deltaRawX: Int, deltaRawY: Int)
+    fun onResizeEnd()
+    fun onResizeCancel()
+
     fun onSingleTapSurface()
     fun onDoubleTapSurface()
 }
@@ -52,15 +63,20 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     private val btnMaximize: AppCompatImageButton
     private val btnClose: AppCompatImageButton
     private val btnPlayPause: AppCompatImageButton
+    private val btnResize: AppCompatImageView
     private val progressPlayback: ProgressBar
 
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
     private val maxFlingVelocity: Float =
         ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
+    private val handleHitRect = Rect()
     private var actionListener: FloatingMiniPlayerActionListener? = null
 
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var downRawX: Float = 0f
     private var downRawY: Float = 0f
+    private var downOnResizeHandle: Boolean = false
+    private var isResizing: Boolean = false
     private var isDragging: Boolean = false
     private var velocityTracker: VelocityTracker? = null
     private var lastTrackedEventTime: Long = -1L
@@ -91,6 +107,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
         btnMaximize = findViewById(R.id.btn_mini_maximize)
         btnClose = findViewById(R.id.btn_mini_close)
         btnPlayPause = findViewById(R.id.btn_mini_play_pause)
+        btnResize = findViewById(R.id.btn_mini_resize)
         progressPlayback = findViewById(R.id.progress_mini_playback)
 
         applyRoundedOutline()
@@ -100,6 +117,26 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
 
     internal fun setActionListener(listener: FloatingMiniPlayerActionListener?) {
         actionListener = listener
+    }
+
+    /**
+     * Positions the resize handle at the inward-facing bottom corner and mirrors its diagonal
+     * arrow horizontally to align with the expansion direction for the current snap corner.
+     */
+    @SuppressLint("RtlHardcoded")
+    fun updateResizeHandleCorner(corner: FloatingWindowCorner) {
+        val isLeft = FloatingWindowResizeMath.isResizeHandleOnLeft(corner)
+        val isMirrored = FloatingWindowResizeMath.isResizeHandleMirrored(corner)
+        val targetGravity = Gravity.BOTTOM or if (isLeft) Gravity.LEFT else Gravity.RIGHT
+        val params = btnResize.layoutParams as? LayoutParams
+        if (params != null && params.gravity != targetGravity) {
+            params.gravity = targetGravity
+            btnResize.layoutParams = params
+        }
+        val targetScaleX = if (isMirrored) -1f else 1f
+        if (btnResize.scaleX != targetScaleX) {
+            btnResize.scaleX = targetScaleX
+        }
     }
 
     fun render(state: FloatingMiniPlayerUiState) {
@@ -112,6 +149,7 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
         )
         btnMaximize.contentDescription = context.getString(R.string.mini_player_maximize)
         btnClose.contentDescription = context.getString(R.string.mini_player_close)
+        btnResize.contentDescription = context.getString(R.string.mini_player_resize)
         progressBuffering.visibility = if (state.isBuffering) View.VISIBLE else View.GONE
         groupControls.visibility = if (state.controlsVisible) View.VISIBLE else View.GONE
         progressPlayback.progress = state.progressPermille.coerceIn(0, MAX_PROGRESS_PERMILLE)
@@ -148,18 +186,20 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         return when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downRawX = ev.rawX
-                downRawY = ev.rawY
-                isDragging = false
-                initVelocityTracker(ev)
+                beginTouchSession(ev)
                 false
             }
 
-            MotionEvent.ACTION_MOVE -> handleInterceptMove(ev)
+            MotionEvent.ACTION_MOVE -> {
+                if (downOnResizeHandle) {
+                    false
+                } else {
+                    handleInterceptMove(ev)
+                }
+            }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isDragging = false
-                recycleVelocityTracker()
+                resetTouchState()
                 false
             }
 
@@ -182,7 +222,13 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> handleTouchDown(event)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Ignore extra pointers during single-pointer handle resize; no pinch zoom (1C).
+                if (downOnResizeHandle) true else super.onTouchEvent(event)
+            }
+
             MotionEvent.ACTION_MOVE -> handleTouchMove(event)
+            MotionEvent.ACTION_POINTER_UP -> handlePointerUp(event)
             MotionEvent.ACTION_UP -> {
                 if (handleTouchUp(event)) {
                     performClick()
@@ -201,15 +247,56 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        isDragging = false
-        recycleVelocityTracker()
+        resetTouchState()
         super.onDetachedFromWindow()
     }
 
-    private fun handleTouchDown(event: MotionEvent): Boolean {
+    private fun beginTouchSession(event: MotionEvent) {
+        activePointerId = event.getPointerId(0)
         downRawX = event.rawX
         downRawY = event.rawY
         isDragging = false
+        isResizing = false
+        downOnResizeHandle = isHitOnResizeHandle(event)
+        if (downOnResizeHandle) {
+            btnResize.isPressed = true
+            recycleVelocityTracker()
+        } else {
+            btnResize.isPressed = false
+            initVelocityTracker(event)
+        }
+    }
+
+    private fun endResizePointerSession() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        isResizing = false
+        btnResize.isPressed = false
+        recycleVelocityTracker()
+    }
+
+    private fun resetTouchState() {
+        endResizePointerSession()
+        downOnResizeHandle = false
+        isDragging = false
+    }
+
+    private fun isHitOnResizeHandle(event: MotionEvent): Boolean {
+        if (!btnResize.isShown || btnResize.width <= 0 || btnResize.height <= 0) {
+            return false
+        }
+        handleHitRect.set(0, 0, btnResize.width, btnResize.height)
+        offsetDescendantRectToMyCoords(btnResize, handleHitRect)
+        return handleHitRect.contains(event.x.roundToInt(), event.y.roundToInt())
+    }
+
+    private fun handleTouchDown(event: MotionEvent): Boolean {
+        if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+            beginTouchSession(event)
+        }
+        if (downOnResizeHandle) {
+            // Do not feed handle touches to GestureDetector so taps do not toggle controls or pause.
+            return true
+        }
         if (velocityTracker == null) {
             initVelocityTracker(event)
         }
@@ -218,6 +305,9 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
     }
 
     private fun handleTouchMove(event: MotionEvent): Boolean {
+        if (downOnResizeHandle) {
+            return handleResizeMove(event)
+        }
         trackVelocityMovement(event)
         val dx = event.rawX - downRawX
         val dy = event.rawY - downRawY
@@ -232,23 +322,79 @@ class FloatingMiniPlayerView @JvmOverloads constructor(
         return true
     }
 
+    private fun handleResizeMove(event: MotionEvent): Boolean {
+        if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+            return true
+        }
+        // Only follow the initial pointer (index 0) so event.rawX/rawY stay valid across API 24-36.
+        if (event.findPointerIndex(activePointerId) != 0) {
+            return true
+        }
+        val dx = event.rawX - downRawX
+        val dy = event.rawY - downRawY
+        if (!isResizing) {
+            if (!btnResize.isShown) {
+                endResizePointerSession()
+                return true
+            }
+            if (!FloatingWindowCompat.isDragExceededSlop(dx, dy, touchSlop)) {
+                return true
+            }
+            isResizing = true
+            actionListener?.onResizeStart()
+        }
+        actionListener?.onResizeOffset(dx.roundToInt(), dy.roundToInt())
+        return true
+    }
+
+    private fun handlePointerUp(event: MotionEvent): Boolean {
+        if (!downOnResizeHandle) {
+            return super.onTouchEvent(event)
+        }
+        val liftedPointerId = event.getPointerId(event.actionIndex)
+        if (liftedPointerId == activePointerId) {
+            if (isResizing) {
+                actionListener?.onResizeEnd()
+            }
+            // Keep downOnResizeHandle true so residual pointers are ignored until final UP/CANCEL.
+            endResizePointerSession()
+        }
+        return true
+    }
+
     private fun handleTouchUp(event: MotionEvent): Boolean {
+        if (downOnResizeHandle) {
+            if (activePointerId != MotionEvent.INVALID_POINTER_ID && isResizing) {
+                actionListener?.onResizeEnd()
+            }
+            resetTouchState()
+            return false
+        }
         if (isDragging) {
             trackVelocityMovement(event)
             finishDragSession(computeFlingVelocity = true)
+            activePointerId = MotionEvent.INVALID_POINTER_ID
             return false
         }
-        recycleVelocityTracker()
+        resetTouchState()
         gestureDetector.onTouchEvent(event)
         return true
     }
 
     private fun handleTouchCancel(event: MotionEvent): Boolean {
-        if (isDragging) {
-            finishDragSession(computeFlingVelocity = false)
+        if (downOnResizeHandle) {
+            if (activePointerId != MotionEvent.INVALID_POINTER_ID && isResizing) {
+                actionListener?.onResizeCancel()
+            }
+            resetTouchState()
             return true
         }
-        recycleVelocityTracker()
+        if (isDragging) {
+            finishDragSession(computeFlingVelocity = false)
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            return true
+        }
+        resetTouchState()
         gestureDetector.onTouchEvent(event)
         return true
     }

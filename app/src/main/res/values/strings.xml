@@ -343,6 +343,7 @@
     <string name="mini_player_pause">Pause</string>
     <string name="mini_player_maximize">Maximize</string>
     <string name="mini_player_close">Close</string>
+    <string name="mini_player_resize">Resize</string>
 
     <!-- MANA-13 T6：T1–T5 各单 strings_compose_*.xml 统一归并到本文件（资源名不变）。 -->
     <!-- T1：Compose 底座 -->
